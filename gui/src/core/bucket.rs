@@ -13,7 +13,9 @@
 //!   copies used least recently go ([`Cache::tidy`]), never ones the user asked to
 //!   keep ([`Buckets::pin`]).
 //! - **Access keys** are in the OS keychain ([`Keychain`]), never in the database.
-//!   A read-only key is all that's needed: nothing is ever written to a bucket.
+//!   A read-only key is all that's needed, unless the user lets earshot change the
+//!   bucket (`S3Config::writable`): then what earshot writes into a downloaded
+//!   track's tags is uploaded over its object ([`sync`]).
 //!
 //! A track's file is its object's URL, `s3://<bucket>/<key>`. The bucket's name finds
 //! its source ([`Buckets::set_sources`]), and with it the service and the key.
@@ -121,6 +123,8 @@ pub struct BucketForm {
     pub prefix: String,
     pub access_key_id: String,
     pub secret_access_key: String,
+    /// Let earshot change the bucket (`S3Config::writable`).
+    pub writable: bool,
 }
 
 impl std::fmt::Debug for BucketForm {
@@ -132,6 +136,7 @@ impl std::fmt::Debug for BucketForm {
             .field("region", &self.region)
             .field("bucket", &self.bucket)
             .field("prefix", &self.prefix)
+            .field("writable", &self.writable)
             .finish_non_exhaustive()
     }
 }
@@ -145,9 +150,10 @@ impl BucketForm {
         BucketForm {
             name: source.name.clone(),
             endpoint: s3.endpoint.unwrap_or_default(),
-            region: s3.region,
+            region: s3.region.clone(),
             bucket: at.as_ref().map(|a| a.bucket.clone()).unwrap_or_default(),
             prefix: at.map(|a| a.prefix).unwrap_or_default(),
+            writable: s3.writable,
             ..Default::default()
         }
     }
@@ -182,7 +188,11 @@ impl BucketForm {
             ("", Some(_)) => "auto".to_string(),
             (r, _) => r.to_string(),
         };
-        S3Config { endpoint, region }
+        S3Config {
+            endpoint,
+            region,
+            writable: self.writable,
+        }
     }
 
     /// The key typed, if both halves were.
@@ -344,7 +354,7 @@ fn runtime() -> &'static tokio::runtime::Runtime {
     })
 }
 
-/// A connection to one bucket. Reads only: nothing here writes to a bucket.
+/// A connection to one bucket.
 pub struct Client {
     store: AmazonS3,
 }
@@ -468,6 +478,113 @@ impl Client {
             Ok(size)
         })
     }
+}
+
+/// What an upload ([`Client::put`]) may replace.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Expect {
+    /// The object as it was last seen, by its ETag: if it has changed since (or
+    /// gone), nothing is written.
+    Is(String),
+    /// Nothing: if there's an object of that key already, nothing is written. (For
+    /// uploading tracks to a bucket, which nothing does yet.)
+    #[allow(dead_code)]
+    New,
+}
+
+/// Why an upload didn't happen.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PutError {
+    /// The object isn't the one expected: the bucket refused, and has what it had.
+    Changed,
+    Failed(String),
+}
+
+impl Client {
+    /// Upload the file `from` as the object `key`, whole, in one request: the bucket
+    /// either takes all of it or keeps what it had. Only if the object is as
+    /// `expect`ed, which the bucket checks as it writes (`If-Match`), so nothing
+    /// another program wrote meanwhile is overwritten. Returns the object's new ETag.
+    pub fn put(&self, key: &str, from: &Path, expect: Expect) -> Result<Option<String>, PutError> {
+        use object_store::{Attribute, Attributes, PutMode, PutOptions, UpdateVersion};
+        let failed = |e: String| PutError::Failed(e);
+        let name = key.to_string();
+        let key = Client::key(key).map_err(failed)?;
+        let bytes = std::fs::read(from).map_err(|e| failed(format!("{}: {e}", from.display())))?;
+        let mut attributes = Attributes::new();
+        if let Some(kind) = content_type(&name) {
+            attributes.insert(Attribute::ContentType, kind.into());
+        }
+        let options = PutOptions {
+            mode: match expect {
+                Expect::Is(e_tag) => PutMode::Update(UpdateVersion {
+                    e_tag: Some(e_tag),
+                    version: None,
+                }),
+                Expect::New => PutMode::Create,
+            },
+            attributes,
+            ..Default::default()
+        };
+        runtime().block_on(async {
+            match self.store.put_opts(&key, bytes.into(), options).await {
+                Ok(put) => Ok(put.e_tag),
+                Err(
+                    object_store::Error::Precondition { .. }
+                    | object_store::Error::AlreadyExists { .. }
+                    | object_store::Error::NotFound { .. },
+                ) => Err(PutError::Changed),
+                Err(e) => Err(failed(explain(&e))),
+            }
+        })
+    }
+
+    /// Remove an object. (Removing one that isn't there is no error.)
+    pub fn delete(&self, key: &str) -> Result<(), String> {
+        let key = Client::key(key)?;
+        runtime().block_on(async {
+            match self.store.delete(&key).await {
+                Ok(()) | Err(object_store::Error::NotFound { .. }) => Ok(()),
+                Err(e) => Err(explain(&e)),
+            }
+        })
+    }
+
+    /// Whether this key can write under `prefix`: a small hidden object is put there
+    /// and removed again.
+    pub fn check_writing(&self, prefix: &str) -> Result<(), String> {
+        let unique = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let name = format!(".earshot-write-check-{unique:x}");
+        let key = match prefix.trim_matches('/') {
+            "" => name,
+            p => format!("{p}/{name}"),
+        };
+        let parsed = Client::key(&key)?;
+        runtime().block_on(async {
+            self.store
+                .put(&parsed, Bytes::from_static(b"earshot").into())
+                .await
+                .map_err(|e| explain(&e))
+        })?;
+        self.delete(&key)
+    }
+}
+
+/// The `Content-Type` an object of this name is uploaded with.
+fn content_type(key: &str) -> Option<&'static str> {
+    let ext = Location::Url(format!("s3://b/{key}")).extension()?;
+    Some(match ext.as_str() {
+        "mp3" => "audio/mpeg",
+        "flac" => "audio/flac",
+        "wav" => "audio/wav",
+        "aif" | "aiff" => "audio/aiff",
+        "m4a" | "mp4" => "audio/mp4",
+        "aac" => "audio/aac",
+        "ogg" => "audio/ogg",
+        _ => return None,
+    })
 }
 
 /// Whether a request failed because the service couldn't be reached at all (no
@@ -693,6 +810,8 @@ pub struct Cache {
     usage: AtomicU64,
     /// URLs whose copies are never removed to make room.
     pinned: RwLock<HashSet<String>>,
+    /// URLs whose copies have changes the bucket hasn't got yet: not removed either.
+    unsent: RwLock<HashSet<String>>,
 }
 
 /// A download that isn't finished: `<name>.part`, renamed when it's all there.
@@ -705,6 +824,7 @@ impl Cache {
             limit: AtomicU64::new(limit),
             usage: AtomicU64::new(0),
             pinned: RwLock::default(),
+            unsent: RwLock::default(),
         }
     }
 
@@ -833,6 +953,7 @@ impl Cache {
             .read()
             .unwrap()
             .iter()
+            .chain(self.unsent.read().unwrap().iter())
             .map(|u| self.path(u))
             .collect();
         let mut files = self.files();
@@ -917,6 +1038,8 @@ pub enum BucketEvent {
     Fetched { done: usize, failed: Vec<String> },
     /// Downloads were removed from the cache (its limit changed).
     CacheChanged,
+    /// What was waiting for an object was uploaded over it, or wasn't ([`sync`]).
+    Uploaded { url: String, outcome: sync::Outcome },
 }
 
 /// What a scan of a bucket found.
@@ -1179,6 +1302,23 @@ impl Buckets {
         self.cache.set_pinned(urls);
     }
 
+    /// These objects' copies have changes the bucket hasn't got yet: they aren't
+    /// removed for room either.
+    pub fn set_unsent(&self, urls: HashSet<String>) {
+        *self.cache.unsent.write().unwrap() = urls;
+    }
+
+    /// The source an object is in, if it's one of the app's buckets.
+    pub fn source_of(&self, url: &str) -> Option<SourceId> {
+        let (e, _) = entry_for(url).ok()?;
+        (e.owner == self.owner).then_some(e.source)
+    }
+
+    /// Whether earshot may change this source's bucket.
+    pub fn writable(&self, source: SourceId) -> bool {
+        self.entry(source).is_ok_and(|e| e.config.writable)
+    }
+
     /// Download these objects to the cache, one after another, in the background:
     /// "make available offline". Answered with [`BucketEvent::Fetched`].
     pub fn download(&self, urls: Vec<String>) {
@@ -1237,6 +1377,17 @@ pub fn save(
     Client::new(&at, &config, &keys)?
         .check(&at.prefix)
         .map_err(|e| format!("Couldn't list {}: {e}", at.url()))?;
+    if config.writable {
+        Client::new(&at, &config, &keys)?
+            .check_writing(&at.prefix)
+            .map_err(|e| {
+                format!(
+                    "This key can't write to {}: {e}. Give one that can, or leave \
+                     changing the bucket off.",
+                    at.url()
+                )
+            })?;
+    }
     let acct = account(&at, &config);
     buckets.secrets.set(&acct, &keys)?;
     let new = super::sources::NewSource {
@@ -1419,6 +1570,8 @@ fn read_object(client: &Arc<Client>, at: &BucketAt, o: &Object) -> Option<Scanne
         tag_hash,
     })
 }
+
+pub mod sync;
 
 #[cfg(test)]
 pub(crate) mod tests;

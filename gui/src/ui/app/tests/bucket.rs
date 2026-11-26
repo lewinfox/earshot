@@ -531,3 +531,193 @@ fn the_same_track_in_a_folder_and_a_bucket_is_one_track() {
     assert!(!h.state().index.is_hidden(cloud.0));
     assert_eq!(h.state().index.hidden_count(), 1);
 }
+
+/// An MP3 that decodes (to silence): `frames` MPEG-1 layer III frames at 128 kb/s
+/// and 44.1 kHz, with nothing in them but `salt`, where a decoder doesn't look, so
+/// each salt is other audio as far as the audio hash goes. No tags.
+fn silent_mp3(frames: usize, salt: &str) -> Vec<u8> {
+    let mut out = vec![];
+    for _ in 0..frames {
+        let mut frame = vec![0u8; 417];
+        frame[..4].copy_from_slice(&[0xFF, 0xFB, 0x90, 0x00]);
+        frame[100..100 + salt.len()].copy_from_slice(salt.as_bytes());
+        out.extend(frame);
+    }
+    out
+}
+
+/// A bucket earshot may change: a downloaded track gets its audio hash stamped and
+/// what's shown written into its tags, and goes back up by itself; what the bucket
+/// has wins over what was waiting; a track that isn't downloaded can't be edited.
+#[test]
+fn a_writable_buckets_tracks_are_stamped_tagged_and_uploaded() {
+    use crate::core::edit::{EditCmd, Field, Value};
+    use crate::core::{hash, tagger};
+    use std::time::Duration;
+
+    let mut h = start("bucket-write");
+    h.state_mut().uploads.delay = Duration::ZERO;
+    let service = fake::Service::start("test-app-bucket-write");
+    service.put("sets/Tune.mp3", &silent_mp3(40, "tune"));
+    service.put("sets/Other.mp3", &silent_mp3(40, "other"));
+    let form = BucketForm {
+        name: "Gig box".into(),
+        endpoint: service.endpoint.clone(),
+        bucket: service.bucket.clone(),
+        prefix: "sets".into(),
+        access_key_id: fake::KEY_ID.into(),
+        secret_access_key: fake::SECRET.into(),
+        writable: true,
+        ..Default::default()
+    };
+    h.state_mut()
+        .dispatch(BucketCmd::Save { form, source: None }.into());
+    settle_until(&mut h, |a| in_buckets(a).len() == 2);
+    let cloud = in_buckets(h.state());
+    let (other, _) = cloud[0].clone();
+    let (tune, url) = cloud[1].clone();
+    assert!(url.ends_with("Tune.mp3"));
+    // Saving it checked the key can write, and left nothing behind; nothing has
+    // been changed by finding the tracks.
+    let asked = service.asked();
+    assert!(
+        asked
+            .iter()
+            .any(|a| a.what == "PUT" && a.key.contains(".earshot-write-check"))
+    );
+    assert_eq!(
+        service.get("sets/Tune.mp3").unwrap(),
+        silent_mp3(40, "tune")
+    );
+
+    // Not downloaded: its metadata can't be edited.
+    let blocked =
+        |a: &EarshotApp, ids: &[i64]| crate::ui::panels::status::edit_blocked(&a.index, ids);
+    assert!(
+        blocked(h.state(), &[tune])
+            .unwrap()
+            .contains("download this track")
+    );
+
+    // Downloaded: it's hashed, the hash is stamped into the copy, and the copy goes
+    // up over the object.
+    h.state_mut()
+        .dispatch(BucketCmd::Download(vec![tune]).into());
+    let stamped = |service: &fake::Service| {
+        // (Read from a file: that's what the hash reader takes.)
+        let at = scratch_dir("bucket-write-seen.mp3");
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(&at, service.get("sets/Tune.mp3").unwrap()).unwrap();
+        hash::tag_hash(&at.as_path().into())
+    };
+    settle_until(&mut h, |_| stamped(&service).is_some());
+    settle(&mut h);
+    let copy = Location::Url(url.clone()).here().expect("its copy");
+    assert_eq!(
+        stamped(&service),
+        Some(hash::content_hash(&copy.as_path().into()).unwrap())
+    );
+    assert_eq!(
+        service.get("sets/Tune.mp3").unwrap(),
+        std::fs::read(&copy).unwrap()
+    );
+    assert!(h.state().uploads.waiting.is_empty());
+    assert_eq!(blocked(h.state(), &[tune]), None);
+    assert!(
+        blocked(h.state(), &[tune, other])
+            .unwrap()
+            .contains("1 of these 2")
+    );
+    // The other one, not downloaded, is as it was.
+    assert_eq!(
+        service.get("sets/Other.mp3").unwrap(),
+        silent_mp3(40, "other")
+    );
+    // The object earshot uploaded is the one it knows: reading the bucket again
+    // reads nothing of it, and keeps the copy.
+    service.asked();
+    let source = h
+        .state()
+        .sources
+        .iter()
+        .find(|s| s.kind.is_bucket())
+        .unwrap()
+        .id;
+    h.state_mut().dispatch(BucketCmd::Scan(source).into());
+    settle(&mut h);
+    assert!(service.asked().iter().all(|a| a.what == "LIST"));
+    assert!(downloaded(&url));
+
+    // An edit goes into the copy and up.
+    let set = |h: &mut H, title: &str| {
+        h.state_mut().dispatch(
+            EditCmd::Set {
+                tracks: vec![tune],
+                values: vec![(Field::Title, Some(Value::Text(title.into())))],
+            }
+            .into(),
+        );
+    };
+    let has = |service: &fake::Service, text: &str| {
+        let bytes = service.get("sets/Tune.mp3").unwrap();
+        bytes.windows(text.len()).any(|w| w == text.as_bytes())
+    };
+    set(&mut h, "Renamed");
+    settle_until(&mut h, |_| has(&service, "Renamed"));
+    settle(&mut h);
+    assert!(stamped(&service).is_some());
+
+    // With the wait on, a written copy waits (and shows on the bucket's icon).
+    h.state_mut().uploads.delay = Duration::from_secs(3600);
+    set(&mut h, "Later");
+    settle_until(&mut h, |a| a.uploads.waiting == [url.clone()]);
+    settle(&mut h);
+    assert!(!has(&service, "Later"));
+    // The track's mark in the list is the clock, by that.
+    let waiting = |a: &EarshotApp| a.index.unsent(a.index.get(tune).unwrap());
+    assert!(waiting(h.state()));
+    // Its pane says so too, and its window has the switch.
+    h.get_by_label("1 track waiting to be uploaded");
+    let bucket = h
+        .state()
+        .sources
+        .iter()
+        .find(|s| s.id == source)
+        .unwrap()
+        .clone();
+    h.state_mut().panels.library.buckets.edit(&bucket);
+    steps(&mut h, 3);
+    h.get_by_label(crate::ui::panels::library::buckets::WRITABLE);
+    render(&mut h, "bucket-write");
+    h.get_by_label("Cancel").click();
+    steps(&mut h, 2);
+    let tip = |a: &EarshotApp| a.panels.library.buckets.stack_items()[0].tip.to_string();
+    assert!(
+        tip(h.state()).contains("1 track waiting to be uploaded"),
+        "{}",
+        tip(h.state())
+    );
+
+    // Meanwhile the object changes in the bucket (another computer wrote it): read
+    // through, what the bucket has wins. Nothing is waiting, nothing goes up over
+    // it, and its title is the bucket's, not the one set here.
+    let theirs = scratch_dir("bucket-write-theirs.mp3");
+    std::fs::create_dir_all(theirs.parent().unwrap()).unwrap();
+    std::fs::write(&theirs, silent_mp3(40, "tune")).unwrap();
+    tagger::write(
+        &theirs,
+        &tagger::Wanted {
+            title: Some("Theirs".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    service.put("sets/Tune.mp3", &std::fs::read(&theirs).unwrap());
+    h.state_mut().dispatch(BucketCmd::Scan(source).into());
+    settle_until(&mut h, |a| a.index.get(tune).unwrap().title == "Theirs");
+    settle(&mut h);
+    assert!(h.state().uploads.waiting.is_empty());
+    assert!(!waiting(h.state()));
+    assert!(has(&service, "Theirs") && !has(&service, "Later"));
+    assert!(!tip(h.state()).contains("waiting"));
+}

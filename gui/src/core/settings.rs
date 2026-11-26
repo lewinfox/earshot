@@ -48,6 +48,10 @@ pub const IMPORT_WITHOUT_ASKING: &str = "import.without_asking";
 /// (`library::QuickAnalyser`). On until it's turned off.
 pub const QUICK_ANALYSE_NEW: &str = "analysis.quick_new_tracks";
 
+/// Look through the music folders and the buckets for what's new or changed when
+/// the app starts. On until it's turned off.
+pub const SCAN_AT_START: &str = "library.scan_at_start";
+
 /// What was saved, read once at startup.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Settings {
@@ -64,6 +68,7 @@ pub struct Settings {
     pub s3_cache_gb: f64,
     pub s3_offline: Vec<CollectionId>,
     pub quick_analyse_new: bool,
+    pub scan_at_start: bool,
     pub sampler: Bank,
 }
 
@@ -103,6 +108,7 @@ impl Settings {
             s3_cache_gb: read(reader, S3_CACHE_GB).unwrap_or(super::bucket::CACHE_GB_DEFAULT),
             s3_offline: read(reader, S3_OFFLINE).unwrap_or_default(),
             quick_analyse_new: read(reader, QUICK_ANALYSE_NEW).unwrap_or(true),
+            scan_at_start: read(reader, SCAN_AT_START).unwrap_or(true),
             sampler: read(reader, SAMPLER).unwrap_or_default(),
         }
     }

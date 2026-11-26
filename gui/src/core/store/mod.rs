@@ -13,7 +13,8 @@
 //! order when the database opens: a new one gets them all, an older one the ones it
 //! hasn't had (after a backup copy). `000_init.sql` is the baseline; a database made
 //! before an edit to it is refused (its fingerprint, [`init_fingerprint`], doesn't
-//! match), so changes to the schema go in a migration after it (`001_s3.sql` …).
+//! match), so once it stops being edited in place, changes to the schema go in a
+//! migration after it (`001_….sql`).
 
 mod read;
 mod write;
@@ -28,7 +29,8 @@ use earshot_engine::media::Location;
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 
 pub use read::{
-    CueRow, JobRow, LibTrack, Memory, PlaySession, Preview, ResultState, Sources, TrackCues,
+    CueRow, JobRow, LibTrack, Memory, ObjectRow, PlaySession, Preview, ResultState, Sources,
+    TrackCues,
 };
 pub use write::{AnalysisSave, GridSave, ScannedFile, ScannedObject, Writer, grid_bpm};
 
@@ -50,11 +52,7 @@ pub const FILE_NAME: &str = "library.db";
 /// The migrations, in order: a database's `user_version` is how many it has had.
 /// Add one at the end to change the schema (once `000_init.sql` stops being edited
 /// in place).
-pub const MIGRATIONS: &[&str] = &[
-    include_str!("../../../migrations/000_init.sql"),
-    include_str!("../../../migrations/001_s3.sql"),
-    include_str!("../../../migrations/002_album_genre.sql"),
-];
+pub const MIGRATIONS: &[&str] = &[include_str!("../../../migrations/000_init.sql")];
 
 /// `application_id` of a database made by [`MIGRATIONS`] (ASCII "ears"). Development
 /// databases from before there were migrations don't have it, and are refused.
@@ -241,12 +239,14 @@ pub enum StoreCmd {
         track: i64,
         grid: Arc<earshot_engine::beatgrid::Beatgrid>,
     },
-    /// A quick grid for a track that has no grid (else nothing is saved), and where
-    /// its beats start.
+    /// A quick grid, and where its beats start. For a track that has no grid, else
+    /// nothing is saved: unless `replace` (the user asked for it again), which takes
+    /// the place of whatever grid there is.
     SaveQuickGrid {
         track: i64,
         grid: Arc<earshot_engine::beatgrid::Beatgrid>,
         first_beat: f64,
+        replace: bool,
     },
     /// A waveform worked out on load (the track list shows its thumbnail).
     SaveWaveform {
@@ -282,6 +282,8 @@ pub enum StoreCmd {
         model: String,
         vector: Vec<f32>,
     },
+    /// A bucket object's copy here has changes the bucket hasn't got yet.
+    MarkUnsent(String),
     /// The audio hash of a file, worked out in the background.
     SetContentHash {
         file: i64,
@@ -474,6 +476,13 @@ pub enum StoreEvent {
     Collections(Vec<Collection>),
     /// The play sessions with plays, newest first.
     Sessions(Vec<PlaySession>),
+    /// The bucket objects whose cached copies have changes the bucket hasn't got yet
+    /// (`all`: their URLs), whenever that changes. `written`: the one whose copy was
+    /// just written, if that's why.
+    Unsent {
+        all: Vec<String>,
+        written: Option<String>,
+    },
     /// What each metadata source says for these tracks (track → field → sources,
     /// strongest first): from [`Store::request_meta`].
     MetaSources(std::collections::HashMap<i64, std::collections::HashMap<String, Sources>>),
@@ -862,7 +871,6 @@ impl Reader {
     }
 
     /// Every track in the library, as `StoreEvent::Library` lists them.
-    #[cfg(test)]
     pub fn library(&self) -> Result<Vec<LibTrack>> {
         self.with(|c| read::tracks(c, None))
     }
@@ -1002,6 +1010,33 @@ impl Reader {
         root: &str,
     ) -> Result<std::collections::HashMap<String, (i64, Option<String>)>> {
         self.with(|c| read::objects(c, root))
+    }
+
+    /// The bucket objects whose cached copies have changes the bucket hasn't got
+    /// yet: their URLs.
+    pub fn unsent(&self) -> Result<Vec<String>> {
+        self.with(read::unsent)
+    }
+
+    /// A bucket object as the library last saw it: (its track, its ETag, its audio
+    /// hash, whether its cached copy has changes not uploaded yet).
+    pub fn object(&self, url: &str) -> Result<Option<ObjectRow>> {
+        self.with(|c| read::object(c, url))
+    }
+
+    /// The audio hash of the file at `path` (or the object at that URL), if known.
+    pub fn file_hash(&self, path: &[u8]) -> Result<Option<[u8; 32]>> {
+        self.with(|c| {
+            let hash: Option<Vec<u8>> = c
+                .query_row(
+                    "SELECT content_hash FROM files WHERE path = ?1",
+                    [path],
+                    |r| r.get(0),
+                )
+                .optional()?
+                .flatten();
+            Ok(hash.and_then(|h| h.try_into().ok()))
+        })
     }
 
     /// A file's (size, mtime in ns) as the library last saw it.

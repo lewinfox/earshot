@@ -160,7 +160,10 @@ impl EarshotApp {
             }
             StoreEvent::NewTracks(ids) => {
                 if self.settings.quick_analyse_new {
-                    self.quick.send(ids);
+                    self.quick.send(Quick {
+                        tracks: ids,
+                        again: false,
+                    });
                 }
             }
             StoreEvent::TracksChanged(tracks) => {
@@ -203,6 +206,7 @@ impl EarshotApp {
                 self.refresh_downloads();
             }
             StoreEvent::Merged { from, into } => self.tracks_merged(from, into),
+            StoreEvent::Unsent { all, written } => self.unsent_changed(all, written),
             StoreEvent::Deleted(ids) => {
                 if self.flow().flow.is_some_and(|id| ids.contains(&id)) {
                     self.flow().load(None, None);

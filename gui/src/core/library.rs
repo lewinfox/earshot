@@ -263,35 +263,45 @@ pub fn start_hasher(store: Store) -> Hasher {
     })
 }
 
-/// Where to send new tracks (their ids) to be quick-analysed
-/// ([`start_quick_analyser`]).
-pub type QuickAnalyser = Mailbox<Vec<i64>>;
+/// Tracks (their ids) to be quick-analysed ([`start_quick_analyser`]).
+pub struct Quick {
+    pub tracks: Vec<i64>,
+    /// The user asked (a track menu's Analyse): again for a track that has a grid
+    /// or a key, replacing them. Otherwise only what's missing.
+    pub again: bool,
+}
 
-/// A background worker that gives tracks new to the library their quick grid
-/// ([`quick_analyse`]), one at a time at idle priority: decoding each is most of the
-/// work. Send it what `StoreEvent::NewTracks` lists. What's waiting when the app
-/// closes isn't kept: those tracks stay unanalysed until the user analyses them.
+/// Where to send tracks to be quick-analysed ([`start_quick_analyser`]).
+pub type QuickAnalyser = Mailbox<Quick>;
+
+/// A background worker that gives tracks their quick analysis ([`quick_analyse`]:
+/// the grid and the key), one at a time at idle priority: decoding each is most of
+/// the work. This is the analysis every track gets: send it what
+/// `StoreEvent::NewTracks` lists, and what the user asks to analyse. What's waiting
+/// when the app closes isn't kept: those tracks stay unanalysed until the user
+/// analyses them, or loads them.
 ///
-/// A machine short of resources doesn't hold this back (`Analyser::set_held`): quick
-/// analysis is what still runs then, for the tracks whose full analysis has to wait.
+/// A machine short of resources doesn't hold this back (`Analyser::set_held`).
 pub fn start_quick_analyser(store: Store) -> QuickAnalyser {
-    background::serve("earshot-quick", idle_priority, move |tracks: Vec<i64>| {
-        for id in tracks {
-            if let Err(e) = quick_analyse(&store, id) {
+    background::serve("earshot-quick", idle_priority, move |q: Quick| {
+        for id in q.tracks {
+            if let Err(e) = quick_analyse(&store, id, q.again) {
                 eprintln!("quick analysis of track {id}: {e}");
             }
         }
     })
 }
 
-/// Work out a track's quick grid (`audio::quick`: Rust, no worker) and save it as
-/// `GridSource::Quick`, unless the track has a grid already or its beat isn't clear
-/// enough for one (it stays unanalysed). Returns whether a grid was sent to be
-/// saved. Blocking (it decodes the file).
-pub fn quick_analyse(store: &Store, id: i64) -> Result<bool, String> {
+/// Work out a track's quick grid (`audio::quick`) and its key (`engine::key`), both
+/// Rust with no worker, and save them: the grid as `GridSource::Quick`. Not `again`:
+/// only for a track with no grid, and only a key it hasn't got. A track whose beat
+/// isn't clear enough for a grid keeps the grid it has (or none: it stays
+/// unanalysed, for the detailed analysis to try). Returns whether a grid was sent to
+/// be saved. Blocking (it decodes the file).
+pub fn quick_analyse(store: &Store, id: i64, again: bool) -> Result<bool, String> {
     let reader = &store.reader;
     // Analysed, fixed or removed since it was found.
-    if reader.active_grid(id).map_err(|e| e.to_string())?.is_some() {
+    if !again && reader.active_grid(id).map_err(|e| e.to_string())?.is_some() {
         return Ok(false);
     }
     let at = reader.track_location(id).map_err(|e| e.to_string())?;
@@ -301,14 +311,27 @@ pub fn quick_analyse(store: &Store, id: i64) -> Result<bool, String> {
         return Ok(false);
     }
     let (audio, tags) = decode::decode(&at)?;
+    if (again
+        || reader
+            .analysed_key(id)
+            .map_err(|e| e.to_string())?
+            .is_none())
+        && let Some(k) = earshot_engine::key::key(&audio)
+    {
+        store.send(StoreCmd::SaveFeatures {
+            track: id,
+            features: crate::core::keys::features(&k).to_vec(),
+        });
+    }
     let Some((grid, first_beat)) = super::player::quick_grid(&tags, &audio) else {
         return Ok(false);
     };
-    // The Store saves it only if the track still has no grid.
+    // Not `again`: the Store saves it only if the track still has no grid.
     store.send(StoreCmd::SaveQuickGrid {
         track: id,
         grid: std::sync::Arc::new(grid),
         first_beat,
+        replace: again,
     });
     Ok(true)
 }

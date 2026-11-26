@@ -39,7 +39,7 @@ use crate::core::edit;
 use crate::core::history::{DeckNow, History, PlayEvent};
 use crate::core::index::{LibraryCmd, LibraryIndex};
 use crate::core::keymap::{self, Keymap};
-use crate::core::library::{self, Library};
+use crate::core::library::{self, Library, Quick};
 use crate::core::midi::{self, Midi};
 use crate::core::notice::{self, Notices};
 use crate::core::player::{self, AudioSettings, DECKS, Player};
@@ -134,6 +134,8 @@ pub struct EarshotApp {
     /// Buckets being read through that the user didn't ask to be (at startup): a
     /// failure is logged, not shown (there may just be no connection).
     bucket_quiet: std::collections::HashSet<crate::core::sources::SourceId>,
+    /// What's waiting to be uploaded to buckets, and when it goes.
+    uploads: uploads::Uploads,
     /// The computer is online (`core::online`). While it isn't, bucket tracks that
     /// aren't downloaded are left out of the lists.
     online: bool,
@@ -479,6 +481,7 @@ impl EarshotApp {
             offline: settings.s3_offline.iter().copied().collect(),
             offline_asked: Default::default(),
             bucket_quiet: Default::default(),
+            uploads: Default::default(),
             online,
             index: LibraryIndex::default(),
             collections: Collections::default(),
@@ -561,11 +564,24 @@ impl EarshotApp {
             );
         }
         app.restore_flow();
-        app.rescan();
+        // What's new or changed in the music folders and the buckets, unless that's
+        // been turned off (Settings > Analysis).
+        let scan = app.settings.scan_at_start;
+        if scan {
+            app.rescan();
+        } else if let Ok(tracks) = app.lib.store.reader.library() {
+            app.store_event(StoreEvent::Library(tracks));
+        }
         // The buckets are listed again too: quietly, as there may be no connection.
         app.sources = app.lib.store.reader.sources().unwrap_or_default();
         app.buckets.set_sources(&app.sources);
-        app.scan_buckets(true);
+        // What was waiting to be uploaded when the app last closed goes once its
+        // bucket has been read through (or after the usual wait, if it can't be).
+        let waiting = app.lib.store.reader.unsent().unwrap_or_default();
+        app.unsent_changed(waiting, None);
+        if scan {
+            app.scan_buckets(true);
+        }
         // Sources' path rules whose folders have gone are dropped: the next read
         // looks for those files again.
         for mut s in app.lib.store.reader.sources().unwrap_or_default() {
@@ -1166,6 +1182,12 @@ impl EarshotApp {
                     .store
                     .send(settings::save(settings::QUICK_ANALYSE_NEW, &on));
             }
+            Command::App(AppCmd::ScanAtStart(on)) => {
+                self.settings.scan_at_start = on;
+                self.lib
+                    .store
+                    .send(settings::save(settings::SCAN_AT_START, &on));
+            }
             Command::App(AppCmd::ReloadKeymap) => self.reload_keymap(),
             Command::App(AppCmd::DismissNotice(id)) => self.notices.dismiss(id),
             Command::App(c @ (AppCmd::CountStale | AppCmd::QueueStale)) => {
@@ -1557,6 +1579,7 @@ impl EarshotApp {
         if let Some(next) = self.notices.expire(Instant::now()) {
             ctx.request_repaint_after(next.saturating_duration_since(Instant::now()));
         }
+        self.tick_uploads(ctx);
         let mut out: Vec<Command> = vec![];
         // What's on the decks shown.
         let players = self.prefs.decks();
@@ -1628,6 +1651,10 @@ impl EarshotApp {
                     undo: self.edits.next_undo().map(|e| e.label()),
                     redo: self.edits.next_redo().map(|e| e.label()),
                     selected: self.panels.library.browser.selected(),
+                    edit_blocked: crate::ui::panels::status::edit_blocked(
+                        &self.index,
+                        &self.panels.library.browser.selected(),
+                    ),
                 }
                 .ui(ui, &mut cx)
             });
@@ -1664,6 +1691,7 @@ impl EarshotApp {
             mode: self.prefs.mode,
             analysis: AnalysisEnv {
                 quick_new: self.settings.quick_analyse_new,
+                scan_at_start: self.settings.scan_at_start,
                 workers: self.background_workers,
                 cores: analysis::cores(),
                 stale: &self.stale,
@@ -1844,3 +1872,4 @@ mod tempo_lock;
 #[cfg(test)]
 mod tests;
 mod trim;
+mod uploads;

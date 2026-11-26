@@ -19,7 +19,6 @@ use earshot_engine::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::analysis::Mode;
 use super::command::Lane;
 use super::library::Library;
 use super::session::{self, Change, DeckSession, PreviewSession, SLOTS};
@@ -519,11 +518,11 @@ pub fn load_track(
                 src.label().to_string(),
             ),
             None => {
-                // No analysed, hand-fixed or sidecar grid: analyse in the background,
-                // starting now. The deck goes on with no grid, gets an estimated one a
-                // moment later, and the analysed one when it arrives.
-                lib.analyser
-                    .queue(id, Some(audio.clone()), false, false, Mode::Static);
+                // No grid of any kind (the quick analyser hasn't got to it, or found
+                // it no clear beat). The deck goes on with no grid and gets an
+                // estimated one a moment later: the quick grid, which is saved as the
+                // track's, or failing that the BPM tag's placeholder until the
+                // detailed analysis, queued then, brings its own.
                 estimate = true;
                 (None, NO_GRID_YET_LABEL.into())
             }
@@ -569,7 +568,18 @@ pub fn load_track(
     )?;
     super::stems::attach(player, deck, generation, audio.clone(), at);
     if estimate {
-        estimate_grid_later(player, deck, generation, tags, audio);
+        let (store, queue, for_queue) =
+            (lib.store.clone(), lib.analyser.deck_queuer(), audio.clone());
+        let found = move |quick: Option<(Arc<Beatgrid>, f64)>| match quick {
+            Some((grid, first_beat)) => store.send(StoreCmd::SaveQuickGrid {
+                track: id,
+                grid,
+                first_beat,
+                replace: false,
+            }),
+            None => queue(id, for_queue),
+        };
+        estimate_grid_later(player, deck, generation, tags, audio, Some(Box::new(found)));
     }
     Ok(())
 }
@@ -770,7 +780,7 @@ fn load_outside(
         },
     )?;
     if estimate {
-        estimate_grid_later(player, deck, generation, tags, audio);
+        estimate_grid_later(player, deck, generation, tags, audio, None);
     }
     Ok(())
 }
@@ -917,20 +927,33 @@ pub const NO_GRID_YET_LABEL: &str = "none yet";
 /// setting says so (the engine does that only if nothing has played, moved or cued
 /// the deck since the load). Not if the deck has had a newer load (`generation`) or
 /// has a grid by then (analysis was faster): that one is better.
+///
+/// `found` is told the quick grid and its first beat, or `None` if the track's beat
+/// wasn't clear enough for one: whatever has become of the deck meanwhile.
 fn estimate_grid_later(
     player: &Player,
     deck: DeckId,
     generation: u64,
     tags: decode::TrackTags,
     audio: Arc<TrackAudio>,
+    found: Option<QuickFound>,
 ) {
     let player = player.clone();
     super::background::spawn("earshot-estimate-grid", move || {
-        estimate_grid(&player, deck, generation, &tags, &audio)
+        let mut est = estimated_grid(&tags, &audio);
+        let grid = est.grid.take().map(Arc::new);
+        if let Some(found) = found {
+            found(grid.clone().zip(est.first_beat));
+        }
+        give_estimate(&player, deck, generation, grid, est.source, est.first_beat)
     });
 }
 
-/// [`estimate_grid_later`]'s work.
+/// What [`estimate_grid_later`] tells of the quick grid.
+type QuickFound = Box<dyn FnOnce(Option<(Arc<Beatgrid>, f64)>) + Send>;
+
+/// [`estimate_grid_later`]'s work, without the telling.
+#[cfg(test)]
 fn estimate_grid(
     player: &Player,
     deck: DeckId,
@@ -943,13 +966,31 @@ fn estimate_grid(
         source,
         first_beat,
     } = estimated_grid(tags, audio);
+    give_estimate(
+        player,
+        deck,
+        generation,
+        grid.map(Arc::new),
+        source,
+        first_beat,
+    )
+}
+
+/// Give a deck its estimated grid, if it's still that load and has no grid yet.
+fn give_estimate(
+    player: &Player,
+    deck: DeckId,
+    generation: u64,
+    grid: Option<Arc<Beatgrid>>,
+    source: String,
+    first_beat: Option<f64>,
+) {
     let mut inner = player.lock().unwrap();
     let slot = &inner.decks[deck.index()];
     if slot.generation != generation || slot.grid.is_some() {
         return;
     }
     let cue_saved = slot.cue_saved;
-    let grid = grid.map(Arc::new);
     if grid.is_some()
         && inner
             .send(Command::SetGrid {

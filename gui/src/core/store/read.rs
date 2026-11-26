@@ -628,6 +628,47 @@ pub fn objects(c: &Connection, root: &str) -> Result<HashMap<String, (i64, Optio
         .collect())
 }
 
+/// The bucket objects with changes not uploaded yet (`files.unsent`): their URLs.
+pub fn unsent(c: &Connection) -> Result<Vec<String>> {
+    let mut st = c.prepare(
+        "SELECT path FROM files WHERE unsent != 0 AND missing_since IS NULL ORDER BY path",
+    )?;
+    Ok(st
+        .query_map([], |r| r.get::<_, Vec<u8>>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?
+        .into_iter()
+        .map(|p| String::from_utf8_lossy(&p).into_owned())
+        .collect())
+}
+
+/// A bucket object, as the library last saw it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ObjectRow {
+    pub track: i64,
+    pub etag: Option<String>,
+    pub hash: Option<[u8; 32]>,
+    /// Its cached copy has changes the bucket hasn't got yet.
+    pub unsent: bool,
+}
+
+pub fn object(c: &Connection, url: &str) -> Result<Option<ObjectRow>> {
+    Ok(c.query_row(
+        "SELECT track_id, etag, content_hash, unsent FROM files
+         WHERE path = ?1 AND missing_since IS NULL",
+        [url.as_bytes()],
+        |r| {
+            let hash: Option<Vec<u8>> = r.get(2)?;
+            Ok(ObjectRow {
+                track: r.get(0)?,
+                etag: r.get(1)?,
+                hash: hash.and_then(|h| h.try_into().ok()),
+                unsent: r.get(3)?,
+            })
+        },
+    )
+    .optional()?)
+}
+
 /// A file of earshot's with this audio (`core::hash`), that's still there.
 pub fn file_with_hash(c: &Connection, hash: &[u8]) -> Result<Option<PathBuf>> {
     let path: Option<Vec<u8>> = c

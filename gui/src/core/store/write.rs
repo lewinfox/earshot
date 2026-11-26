@@ -201,7 +201,10 @@ impl Writer {
                 track,
                 grid,
                 first_beat,
-            } => self.save_quick_grid(track, &grid, first_beat).map(|_| ()),
+                replace,
+            } => self
+                .save_quick_grid(track, &grid, first_beat, replace)
+                .map(|_| ()),
             StoreCmd::SaveWaveform { track, data } => self.save_waveform(track, &data),
             StoreCmd::SaveFileCache {
                 key: (path, size, mtime),
@@ -250,6 +253,7 @@ impl Writer {
                 model,
                 vector,
             } => self.save_embedding(track, &model, &vector),
+            StoreCmd::MarkUnsent(url) => self.mark_unsent(&url),
             StoreCmd::SetContentHash { file, hash } => {
                 self.set_content_hash(file, &hash).map(|_| ())
             }
@@ -460,6 +464,11 @@ impl Writer {
         if !redundant.is_empty() {
             self.emit(StoreEvent::Redundant(redundant));
         }
+        // A bucket's object, hashed now it's downloaded: the hash can be stamped
+        // into its tags (`core::tagger`, which hears of tracks that changed).
+        if remote {
+            self.tracks_changed(&[merged.map_or(track, |m| m.1)])?;
+        }
         Ok(merged)
     }
 
@@ -567,17 +576,19 @@ impl Writer {
     }
 
     /// A quick grid (`GridSource::Quick`), made active with the track's BPM from it,
-    /// and where its beats start (the initial cue). Only for a track with no grid:
-    /// it never replaces one, so analysis or a hand fix that got there first stays.
-    /// Returns the grid's id if it was saved.
+    /// and where its beats start (the initial cue). Only for a track with no grid,
+    /// so analysis or a hand fix that got there first stays: unless `replace` (the
+    /// user asked to analyse it again), which takes the place of any grid. The grid
+    /// it replaces stays as a row. Returns the grid's id if it was saved.
     pub fn save_quick_grid(
         &mut self,
         track: i64,
         grid: &Beatgrid,
         first_beat: f64,
+        replace: bool,
     ) -> Result<Option<i64>> {
         let tx = self.conn.transaction()?;
-        if read::active_grid(&tx, track)?.is_some() {
+        if !replace && read::active_grid(&tx, track)?.is_some() {
             return Ok(None);
         }
         let id = insert_grid(&tx, track, grid, GridSource::Quick, None)?;

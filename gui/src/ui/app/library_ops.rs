@@ -19,6 +19,10 @@ impl EarshotApp {
                 dynamic,
                 asked,
             } => self.analyse(tracks, dynamic, asked),
+            LibraryCmd::QuickAnalyse(tracks) => self.quick.send(Quick {
+                tracks,
+                again: true,
+            }),
             LibraryCmd::PickRoots => {
                 // The picker blocks, so on its own thread; what's picked comes back as
                 // a command.
@@ -493,9 +497,13 @@ impl EarshotApp {
         for &id in &ids {
             self.lib.analyser.queue(id, None, asked, true, mode);
         }
-        // The full analysis has to wait: a quick grid for those with none, meanwhile.
+        // The detailed analysis has to wait: a quick grid for those with none,
+        // meanwhile.
         if self.hud.low_resource {
-            self.quick.send(ids);
+            self.quick.send(Quick {
+                tracks: ids,
+                again: false,
+            });
         }
     }
 }

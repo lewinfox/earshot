@@ -108,17 +108,27 @@ impl EarshotApp {
                     .find(|s| s.id == source)
                     .map_or("the bucket".to_string(), |s| s.name.clone());
                 match result {
-                    Ok(_) => {}
+                    // What was waiting for it can go up now, and what's downloaded
+                    // from it is looked at for tags to write.
+                    Ok(_) => {
+                        self.upload_after_scan(source);
+                        self.retag_bucket(source);
+                    }
                     Err(e) if quiet => eprintln!("s3: reading {name}: {e}"),
                     Err(e) => self.notify(Level::Warning, format!("Couldn't read {name}: {e}")),
                 }
             }
             // Its audio can be hashed now (and matched with the same audio elsewhere).
             // (Making room for it may have removed other downloads.)
-            BucketEvent::Downloaded { .. } => {
+            // (Hashed before, downloaded again: the tag writer is told here.)
+            BucketEvent::Downloaded { url } => {
                 self.hasher.send(());
                 self.refresh_downloads();
+                if let Some(t) = self.index.tracks().iter().find(|t| t.path == url) {
+                    self.tagger.send(vec![t.id]);
+                }
             }
+            BucketEvent::Uploaded { url, outcome } => self.uploaded(url, outcome),
             BucketEvent::Fetched { done, failed } => {
                 self.refresh_downloads();
                 if let n @ 1.. = failed.len() {

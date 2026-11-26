@@ -56,6 +56,8 @@ pub struct BucketsUi {
     /// The artists and genres of the bucket whose pane is open, as of a library
     /// revision ([`BucketsUi::facets`]).
     facets: Option<(SourceId, u64, Rc<Facets>)>,
+    /// How many of each bucket's tracks have changes waiting to be uploaded.
+    unsent: HashMap<SourceId, usize>,
 }
 
 /// A bucket's artists and genres, each with how many of its tracks have it: its
@@ -167,6 +169,11 @@ impl BucketsUi {
     }
 
     /// The computer went offline, or is online again.
+    /// How many of each bucket's tracks have changes waiting to be uploaded.
+    pub fn set_unsent(&mut self, counts: HashMap<SourceId, usize>) {
+        self.unsent = counts;
+    }
+
     pub fn set_online(&mut self, online: bool) {
         self.offline = !online;
     }
@@ -219,10 +226,19 @@ impl BucketsUi {
             .map(|(i, s)| StackItem {
                 id: Pane::Bucket(s.id),
                 icon: Cow::Owned(initials(&s.name)),
-                tip: Cow::Owned(format!("{}: a bucket", s.name)),
+                tip: Cow::Owned(match self.unsent.get(&s.id) {
+                    Some(&n) if n > 0 => {
+                        format!("{}: a bucket. {} waiting to be uploaded", s.name, tracks(n))
+                    }
+                    _ => format!("{}: a bucket", s.name),
+                }),
                 enabled: true,
-                // Reading it through now.
-                light: self.scanning.contains(&s.id).then_some(THEME.warn),
+                // Reading it through now; else, changes waiting to go up to it.
+                light: match self.unsent.get(&s.id) {
+                    _ if self.scanning.contains(&s.id) => Some(THEME.warn),
+                    Some(&n) if n > 0 => Some(THEME.accent),
+                    _ => None,
+                },
                 gap: i == 0,
                 menu: true,
             })
@@ -255,7 +271,7 @@ impl BucketsUi {
     }
 
     /// Open the window to change a bucket's name, service or key.
-    fn edit(&mut self, s: &Source) {
+    pub fn edit(&mut self, s: &Source) {
         self.dialog = Some(Dialog {
             source: Some(s.id),
             form: BucketForm::of(s),
@@ -364,6 +380,12 @@ impl BucketsUi {
                         ),
                     },
                 );
+                if let Some(&n) = self.unsent.get(&s.id).filter(|n| **n > 0) {
+                    muted(ui, format!("{} waiting to be uploaded", tracks(n))).on_hover_text(
+                        "earshot wrote their tags here; each goes up to the bucket once \
+                         it has been left alone for a couple of minutes and is off the decks",
+                    );
+                }
                 ui.add_space(4.0);
                 if self.offline {
                     ui.add(
@@ -607,12 +629,29 @@ impl BucketsUi {
                 .collapsible(false),
             |ui| {
                 ui.set_width(420.0);
-                ui.add_enabled_ui(!d.checking, |ui| fields(ui, &mut d.form, new));
+                ui.add_enabled_ui(!d.checking, |ui| {
+                    fields(ui, &mut d.form, new);
+                    ui.add_space(6.0);
+                    ui.checkbox(&mut d.form.writable, WRITABLE).on_hover_text(
+                        "Off: earshot only lists the bucket and downloads from it. On: \
+                         what earshot writes into a downloaded track's tags (its key, \
+                         BPM, what you set in Edit metadata…, and its audio hash, so \
+                         another computer knows the track without downloading it) is \
+                         uploaded over the track in the bucket, by itself.",
+                    );
+                });
                 ui.add_space(6.0);
                 muted(
                     ui,
-                    "A read-only key is enough: earshot only lists and downloads. The key \
-                     is kept in the system keychain, not in earshot's library.",
+                    if d.form.writable {
+                        "This needs a key that can write (put and delete objects); it's \
+                         checked when you save. Tracks are replaced in the bucket: \
+                         there's no undo there unless the bucket keeps versions. The key \
+                         is kept in the system keychain, not in earshot's library."
+                    } else {
+                        "A read-only key is enough: earshot only lists and downloads. The \
+                         key is kept in the system keychain, not in earshot's library."
+                    },
                 );
                 if let Some(e) = &d.error {
                     ui.add_space(4.0);
@@ -642,7 +681,7 @@ impl BucketsUi {
                         close = true;
                     }
                     if d.checking {
-                        busy_line(ui, "", "Checking the bucket can be listed…");
+                        busy_line(ui, "", "Checking the bucket…");
                     }
                 });
             },
@@ -652,6 +691,9 @@ impl BucketsUi {
         }
     }
 }
+
+/// The switch that lets earshot write to a bucket (`S3Config::writable`).
+pub const WRITABLE: &str = "Let earshot change this bucket";
 
 /// What removing a bucket does, for its buttons' hover text.
 const REMOVE_TIP: &str = "Its tracks leave the library, its downloads are deleted and its \

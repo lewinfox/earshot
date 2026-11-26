@@ -22,7 +22,7 @@ pub(crate) mod fake {
     /// A request it answered.
     #[derive(Clone, Debug, PartialEq)]
     pub struct Asked {
-        /// "LIST", or "GET" of an object.
+        /// "LIST", or "GET", "PUT" or "DELETE" of an object.
         pub what: &'static str,
         /// The prefix listed, or the object's key.
         pub key: String,
@@ -37,6 +37,17 @@ pub(crate) mod fake {
         asked: Vec<Asked>,
         /// Answer every request with an error.
         down: bool,
+        /// The key can't write: uploads and deletes are refused.
+        read_only: bool,
+    }
+
+    /// What an upload asked to be true of the object it replaces.
+    #[derive(Default)]
+    struct Condition {
+        /// `If-Match`: its ETag.
+        is: Option<String>,
+        /// `If-None-Match: *`: there's none.
+        new: bool,
     }
 
     /// The access key it accepts.
@@ -92,6 +103,17 @@ pub(crate) mod fake {
             self.state.lock().unwrap().down = down;
         }
 
+        /// Refuse uploads and deletes from now on, as for a read-only key (or not).
+        pub fn set_read_only(&self, read_only: bool) {
+            self.state.lock().unwrap().read_only = read_only;
+        }
+
+        /// An object's bytes, as the bucket has them.
+        pub fn get(&self, key: &str) -> Option<Vec<u8>> {
+            let state = self.state.lock().unwrap();
+            state.objects.get(key).map(|o| o.0.clone())
+        }
+
         /// What it's been asked since the last call.
         pub fn asked(&self) -> Vec<Asked> {
             std::mem::take(&mut self.state.lock().unwrap().asked)
@@ -111,6 +133,7 @@ pub(crate) mod fake {
                     parts.next().unwrap_or("").to_string(),
                 );
                 let (mut range, mut auth, mut length) = (None, String::new(), 0usize);
+                let mut condition = Condition::default();
                 loop {
                     let mut h = String::new();
                     reader.read_line(&mut h)?;
@@ -131,12 +154,19 @@ pub(crate) mod fake {
                         }
                         "authorization" => auth = value.to_string(),
                         "content-length" => length = value.parse().unwrap_or(0),
+                        "if-match" => condition.is = Some(value.to_string()),
+                        "if-none-match" => condition.new = value == "*",
                         _ => {}
                     }
                 }
                 let mut body = vec![0; length];
                 reader.read_exact(&mut body)?;
-                let (status, headers, body) = self.answer(&method, &target, range, &auth);
+                let (status, headers, body) = match method.as_str() {
+                    "PUT" | "DELETE" | "POST" => {
+                        self.change(&method, &target, &auth, &condition, body)
+                    }
+                    _ => self.answer(&method, &target, range, &auth),
+                };
                 let mut out = format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\n", body.len());
                 for (k, v) in headers {
                     out.push_str(&format!("{k}: {v}\r\n"));
@@ -148,6 +178,98 @@ pub(crate) mod fake {
                 }
                 stream.flush()?;
             }
+        }
+
+        /// An upload or a delete. An upload with `If-Match` only replaces the object
+        /// with that ETag; with `If-None-Match: *`, only makes a new one.
+        fn change(
+            &self,
+            method: &str,
+            target: &str,
+            auth: &str,
+            condition: &Condition,
+            body: Vec<u8>,
+        ) -> (&'static str, Vec<(&'static str, String)>, Vec<u8>) {
+            let error = |status: &'static str, code: &str| {
+                let xml = format!(
+                    "<?xml version=\"1.0\"?><Error><Code>{code}</Code><Message>{code}</Message></Error>"
+                );
+                (
+                    status,
+                    vec![("Content-Type", "application/xml".to_string())],
+                    xml.into_bytes(),
+                )
+            };
+            let (down, read_only) = {
+                let state = self.state.lock().unwrap();
+                (state.down, state.read_only)
+            };
+            if down {
+                return error("400 Bad Request", "RequestTimeout");
+            }
+            if read_only || !auth.contains(&format!("Credential={KEY_ID}/")) {
+                return error("403 Forbidden", "AccessDenied");
+            }
+            let path = decode(target.split_once('?').map_or(target, |t| t.0));
+            let Some(rest) = path.strip_prefix(&format!("/{}", self.bucket)) else {
+                return error("404 Not Found", "NoSuchBucket");
+            };
+            let key = rest.trim_start_matches('/').to_string();
+            if method == "POST" {
+                // DeleteObjects: the keys are in the body.
+                let text = String::from_utf8_lossy(&body).into_owned();
+                let mut xml = String::from("<?xml version=\"1.0\"?><DeleteResult>");
+                for part in text.split("<Key>").skip(1) {
+                    let key = part.split("</Key>").next().unwrap_or("");
+                    let key = key
+                        .replace("&amp;", "&")
+                        .replace("&lt;", "<")
+                        .replace("&gt;", ">")
+                        .replace("&quot;", "\"")
+                        .replace("&apos;", "'");
+                    self.state.lock().unwrap().asked.push(Asked {
+                        what: "DELETE",
+                        key: key.clone(),
+                        range: None,
+                    });
+                    self.delete(&key);
+                    xml.push_str(&format!("<Deleted><Key>{}</Key></Deleted>", escape(&key)));
+                }
+                xml.push_str("</DeleteResult>");
+                return (
+                    "200 OK",
+                    vec![("Content-Type", "application/xml".to_string())],
+                    xml.into_bytes(),
+                );
+            }
+            let what = if method == "PUT" { "PUT" } else { "DELETE" };
+            self.state.lock().unwrap().asked.push(Asked {
+                what,
+                key: key.clone(),
+                range: None,
+            });
+            if method == "DELETE" {
+                self.delete(&key);
+                return ("204 No Content", vec![], vec![]);
+            }
+            let has = self
+                .state
+                .lock()
+                .unwrap()
+                .objects
+                .get(&key)
+                .map(|o| o.1.clone());
+            let refused = match (&condition.is, condition.new) {
+                (Some(etag), _) => has.as_ref() != Some(etag),
+                (None, true) => has.is_some(),
+                (None, false) => false,
+            };
+            if refused {
+                return error("412 Precondition Failed", "PreconditionFailed");
+            }
+            self.put(&key, &body);
+            let etag = self.state.lock().unwrap().objects[&key].1.clone();
+            ("200 OK", vec![("ETag", etag)], vec![])
         }
 
         fn answer(
@@ -370,6 +492,7 @@ impl Rig {
             prefix: prefix.into(),
             access_key_id: fake::KEY_ID.into(),
             secret_access_key: fake::SECRET.into(),
+            writable: false,
         }
     }
 
@@ -420,7 +543,8 @@ fn a_form_says_where_the_bucket_is_and_what_is_wrong_with_it() {
         f.config(),
         S3Config {
             endpoint: None,
-            region: "us-east-1".into()
+            region: "us-east-1".into(),
+            writable: false,
         }
     );
     f.endpoint = "abc.r2.cloudflarestorage.com/".into();
@@ -429,7 +553,8 @@ fn a_form_says_where_the_bucket_is_and_what_is_wrong_with_it() {
         f.config(),
         S3Config {
             endpoint: Some("https://abc.r2.cloudflarestorage.com".into()),
-            region: "auto".into()
+            region: "auto".into(),
+            writable: false,
         }
     );
     assert_eq!(f.display_name(), "Gig box");
@@ -778,4 +903,148 @@ fn objects_the_network_failed_on_are_left_for_the_next_scan() {
     assert!(rig.library().is_empty());
     assert_eq!(rig.scan(source).read, 1);
     assert_eq!(rig.library().len(), 1);
+}
+
+#[test]
+fn an_upload_only_replaces_the_object_it_expects() {
+    let rig = Rig::new("put");
+    let form = rig.form("Put", "");
+    let client = Client::new(&form.at(), &form.config(), &form.keys().unwrap()).unwrap();
+    let file = rig.dir.join("a.mp3");
+    std::fs::write(&file, b"one").unwrap();
+
+    // A new object: only if there's none of that name.
+    let first = client.put("a.mp3", &file, Expect::New).unwrap().unwrap();
+    assert_eq!(rig.service.get("a.mp3").unwrap(), b"one");
+    assert_eq!(
+        client.put("a.mp3", &file, Expect::New),
+        Err(PutError::Changed)
+    );
+
+    // Over the object as it was last seen.
+    std::fs::write(&file, b"two").unwrap();
+    let second = client
+        .put("a.mp3", &file, Expect::Is(first.clone()))
+        .unwrap()
+        .unwrap();
+    assert_ne!(first, second);
+    assert_eq!(rig.service.get("a.mp3").unwrap(), b"two");
+
+    // Not over one that has changed since, or has gone: the bucket keeps what it has.
+    std::fs::write(&file, b"three").unwrap();
+    assert_eq!(
+        client.put("a.mp3", &file, Expect::Is(first)),
+        Err(PutError::Changed)
+    );
+    assert_eq!(rig.service.get("a.mp3").unwrap(), b"two");
+    client.delete("a.mp3").unwrap();
+    assert_eq!(
+        client.put("a.mp3", &file, Expect::Is(second)),
+        Err(PutError::Changed)
+    );
+    assert_eq!(rig.service.get("a.mp3"), None);
+    // Deleting what isn't there is fine.
+    client.delete("a.mp3").unwrap();
+}
+
+#[test]
+fn changing_a_bucket_needs_a_key_that_can_write() {
+    let rig = Rig::new("writable");
+    rig.service.put("a.mp3", &mp3("v23_plain.mp3"));
+    let mut form = rig.form("Mine", "");
+    form.writable = true;
+
+    // A read-only key: refused there and then, and nothing is saved.
+    rig.service.set_read_only(true);
+    let refused = save(&rig.store, &rig.buckets, &form, None).unwrap_err();
+    assert!(refused.contains("can't write"), "{refused}");
+    assert!(
+        rig.store
+            .reader
+            .sources()
+            .unwrap()
+            .iter()
+            .all(|s| !s.kind.is_bucket())
+    );
+
+    // One that can: saved as writable, and the check leaves nothing behind.
+    rig.service.set_read_only(false);
+    let id = save(&rig.store, &rig.buckets, &form, None).unwrap();
+    let source = rig
+        .store
+        .reader
+        .sources()
+        .unwrap()
+        .into_iter()
+        .find(|s| s.id == id)
+        .unwrap();
+    assert!(source.config.s3.as_ref().unwrap().writable);
+    assert!(BucketForm::of(&source).writable);
+    let asked = rig.service.asked();
+    let changes: Vec<_> = asked.iter().filter(|a| a.what != "LIST").collect();
+    assert_eq!(changes.len(), 2, "{changes:?}");
+    assert!(changes[0].what == "PUT" && changes[1].what == "DELETE");
+    assert!(changes[0].key.starts_with(".earshot-write-check-"));
+    assert_eq!(rig.service.get(&changes[0].key), None);
+}
+
+/// The same, against a real service: services differ in how they take conditional
+/// uploads. Run it by hand with a key that can write, on a bucket of yours:
+/// `EARSHOT_S3_TEST_ENDPOINT=… EARSHOT_S3_TEST_BUCKET=… EARSHOT_S3_TEST_KEY_ID=…
+/// EARSHOT_S3_TEST_SECRET=… cargo test -p earshot-gui a_real_service -- --ignored`.
+/// It only touches objects under `.earshot-write-test/`, and removes them.
+#[test]
+#[ignore = "needs a real bucket and a key that can write"]
+fn a_real_service_takes_conditional_uploads_and_deletes() {
+    let var = |name: &str| std::env::var(format!("EARSHOT_S3_TEST_{name}")).ok();
+    let (Some(bucket), Some(id), Some(secret)) = (var("BUCKET"), var("KEY_ID"), var("SECRET"))
+    else {
+        panic!("set EARSHOT_S3_TEST_BUCKET, _KEY_ID and _SECRET (and _ENDPOINT, unless AWS)");
+    };
+    let form = BucketForm {
+        endpoint: var("ENDPOINT").unwrap_or_default(),
+        bucket,
+        prefix: ".earshot-write-test".into(),
+        access_key_id: id,
+        secret_access_key: secret,
+        writable: true,
+        ..Default::default()
+    };
+    let client = Client::new(&form.at(), &form.config(), &form.keys().unwrap()).unwrap();
+    client.check_writing(&form.at().prefix).unwrap();
+
+    let dir = std::env::temp_dir().join(format!("earshot-real-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("a.mp3");
+    let key = ".earshot-write-test/marker [1] & co.mp3";
+    client.delete(key).unwrap();
+    std::fs::write(&file, b"one").unwrap();
+    let first = client
+        .put(key, &file, Expect::New)
+        .unwrap()
+        .expect("an ETag");
+    assert_eq!(client.put(key, &file, Expect::New), Err(PutError::Changed));
+    // The ETag a listing gives is the one an upload answers with, and expects.
+    let listed = client.list(".earshot-write-test").unwrap();
+    let listed = listed.iter().find(|o| o.key == key).expect("listed");
+    assert_eq!(listed.etag.as_deref(), Some(first.as_str()));
+    std::fs::write(&file, b"two").unwrap();
+    let second = client
+        .put(key, &file, Expect::Is(first.clone()))
+        .unwrap()
+        .expect("an ETag");
+    assert_ne!(first, second);
+    std::fs::write(&file, b"three").unwrap();
+    assert_eq!(
+        client.put(key, &file, Expect::Is(first)),
+        Err(PutError::Changed)
+    );
+    assert_eq!(&client.range(key, 0..16).unwrap().0[..], b"two");
+    client.delete(key).unwrap();
+    assert_eq!(
+        client.put(key, &file, Expect::Is(second)),
+        Err(PutError::Changed)
+    );
+    assert!(client.list(".earshot-write-test").unwrap().is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
 }

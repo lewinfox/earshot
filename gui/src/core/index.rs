@@ -25,6 +25,9 @@ pub struct LibraryIndex {
     /// Bucket tracks that can't be played now: not downloaded, with the computer
     /// offline. Lists and suggestions leave them out.
     hidden: std::collections::HashSet<TrackId>,
+    /// Bucket objects (their URLs) whose copy here has changes waiting to be
+    /// uploaded (`files.unsent`).
+    unsent: std::collections::HashSet<String>,
     /// Bumped whenever track data changes, so views built from it know to refresh.
     rev: u64,
 }
@@ -98,6 +101,21 @@ impl LibraryIndex {
             self.hidden = hidden;
             self.rev += 1;
         }
+    }
+
+    /// Which bucket objects have changes here waiting to be uploaded.
+    pub fn set_unsent(&mut self, unsent: std::collections::HashSet<String>) {
+        if unsent != self.unsent {
+            self.unsent = unsent;
+            self.rev += 1;
+        }
+    }
+
+    /// The track's copy here has changes its bucket hasn't got yet.
+    pub fn unsent(&self, t: &Track) -> bool {
+        t.remote
+            .as_ref()
+            .is_some_and(|url| self.unsent.contains(url))
     }
 
     /// For a track in a bucket: whether it has been downloaded. `None`: a local file.
@@ -229,9 +247,13 @@ pub enum LibraryCmd {
     /// Onto Prepare's player in Prepare mode, else the first deck that isn't
     /// playing (a double-click).
     Load(TrackId),
-    /// Analyse the tracks (again, if they have been). `asked`: one at a time, from a
-    /// track menu, so they go ahead of background work, just after deck loads. Bulk
-    /// requests ("Analyse all", a folder's) are background work.
+    /// The quick analysis of the tracks (`library::quick_analyse`: the grid and the
+    /// key), in place of whatever grid and key they have.
+    QuickAnalyse(Vec<TrackId>),
+    /// The detailed analysis of the tracks (the worker's; again, if they have had
+    /// it), with one steady tempo or (`dynamic`) following it. `asked`: one at a
+    /// time, from a track menu, so they go ahead of background work, just after
+    /// deck loads. Bulk requests (a folder's) are background work.
     Analyse {
         tracks: Vec<TrackId>,
         dynamic: bool,

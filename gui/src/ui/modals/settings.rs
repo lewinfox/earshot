@@ -29,6 +29,8 @@ const TABS: [(SettingsTab, &str); 5] = [
 pub struct AnalysisEnv<'a> {
     /// New tracks get a quick grid.
     pub quick_new: bool,
+    /// The folders and buckets are looked through when the app starts.
+    pub scan_at_start: bool,
     /// Background workers allowed at once now.
     pub workers: usize,
     /// The most there can be (the CPU cores).
@@ -263,7 +265,22 @@ fn analysis(ui: &mut Ui, env: &AnalysisEnv) -> Vec<Command> {
     }
     muted(
         ui,
-        "A track new to the library gets a quick grid in the background: one steady          tempo, in a moment, shown amber in the status column. The full analysis is          yours to run (right-click, Analyse) and replaces it.",
+        "A track new to the library is analysed in the background: its beatgrid (one \
+         steady tempo) and its key, in a moment. The detailed analysis, which can \
+         follow a tempo that drifts, is yours to run (right-click a track).",
+    );
+    let mut scan = env.scan_at_start;
+    if ui
+        .checkbox(&mut scan, "Re-scan libraries at startup")
+        .changed()
+    {
+        out.push(Command::App(AppCmd::ScanAtStart(scan)));
+    }
+    muted(
+        ui,
+        "Look through the music folders and the buckets for new and changed tracks \
+         each time earshot starts. Off: only when you ask (the library's Rescan, a \
+         bucket's Read again).",
     );
     ui.separator();
     let mut n = env.workers;

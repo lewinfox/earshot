@@ -203,6 +203,8 @@ pub enum AppCmd {
     LoadWhilePlaying(bool),
     /// Quick-analyse tracks new to the library, or leave them unanalysed (and save it).
     QuickAnalyseNew(bool),
+    /// Look for new and changed tracks when the app starts, or don't (and save it).
+    ScanAtStart(bool),
     /// Read the user's keymap file again (the built-in one if there's none).
     ReloadKeymap,
     /// Count the tracks with stale analysis (answered with `Event::Stale`).

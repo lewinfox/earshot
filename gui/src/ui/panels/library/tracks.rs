@@ -120,7 +120,7 @@ pub fn status_mark(ui: &mut Ui, t: &Track, state: Option<&AnalysisState>) {
         ),
         None if t.dynamic() => (
             Mark::Text("~".into(), THEME.ok),
-            "Analysed (dynamic): the grid follows the tempo".into(),
+            "Detailed analysis (variable BPM): the grid follows the tempo".into(),
         ),
         None if t.drifts && t.needs_attention == Some(false) => (
             Mark::Dot(THEME.ok),
@@ -128,16 +128,15 @@ pub fn status_mark(ui: &mut Ui, t: &Track, state: Option<&AnalysisState>) {
         ),
         None if t.drifts => (
             Mark::Text("~".into(), THEME.bad),
-            "The tempo seems to drift: right-click, Analyse (dynamic), or Mark track as OK".into(),
+            "The tempo seems to drift: right-click, Detailed analysis (variable BPM), or \
+             Mark track as OK"
+                .into(),
         ),
         None if t.analysed() => (
             Mark::Dot(THEME.ok),
-            "Beatgrid analysed (static: one steady tempo)".into(),
+            "Detailed analysis (constant BPM), or a grid fixed by hand or imported".into(),
         ),
-        None if t.quick() => (
-            Mark::Dot(THEME.warn),
-            "Quick grid only: right-click, Analyse for the full analysis".into(),
-        ),
+        None if t.quick() => (Mark::Dot(THEME.ok), "Analysed (quick grid)".into()),
         None => (Mark::None, "Not analysed".into()),
     };
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 18.0), Sense::hover());
@@ -225,7 +224,8 @@ pub fn track_menu(ui: &mut Ui, sel: &[TrackId], v: &CoreView, at: MenuAt, out: &
         ui.close();
     }
     let edit = crate::ui::panels::status::edit_metadata_label(n);
-    if ui.button(edit).clicked() {
+    let blocked = crate::ui::panels::status::edit_blocked(v.lib, sel);
+    if crate::ui::widgets::menu_item(ui, edit, blocked.as_deref()) {
         out.push(EditCmd::Editor(sel.to_vec()).into());
         ui.close();
     }
@@ -472,47 +472,62 @@ fn title_case(s: &str) -> String {
         .unwrap_or_default()
 }
 
-/// Analyse, again, dynamically; for several, the unanalysed ones.
+/// The detailed analysis with one steady tempo, in a track menu.
+pub const DETAILED_CONSTANT: &str = "Detailed analysis (constant BPM)";
+/// The detailed analysis that follows the tempo, in a track menu.
+pub const DETAILED_VARIABLE: &str = "Detailed analysis (variable BPM)";
+
+/// Analyse (the quick analysis; again, if the track has a grid), and the detailed
+/// analysis with a constant or a variable BPM; for several, the unanalysed ones too.
 fn analyse_items(ui: &mut Ui, sel: &[TrackId], v: &CoreView, out: &mut Vec<Command>) {
+    enum How {
+        Quick,
+        Constant,
+        Variable,
+    }
     let n = sel.len();
-    let mut push = |ui: &mut Ui, tracks: Vec<TrackId>, dynamic| {
-        out.push(
-            LibraryCmd::Analyse {
+    let mut push = |ui: &mut Ui, tracks: Vec<TrackId>, how: How| {
+        out.push(match how {
+            How::Quick => LibraryCmd::QuickAnalyse(tracks).into(),
+            How::Constant | How::Variable => LibraryCmd::Analyse {
                 tracks,
-                dynamic,
+                dynamic: matches!(how, How::Variable),
                 asked: true,
             }
             .into(),
-        );
+        });
         ui.close();
     };
     if let [first] = *sel {
         let t = v.lib.get(first);
-        let label = if t.is_some_and(|t| t.analysed()) {
+        let label = if t.is_some_and(|t| t.has_grid()) {
             "Analyse again"
         } else {
             "Analyse"
         };
         if ui.button(label).clicked() {
-            push(ui, vec![first], false);
+            push(ui, vec![first], How::Quick);
+        }
+        if ui.button(DETAILED_CONSTANT).clicked() {
+            push(ui, vec![first], How::Constant);
         }
         let hint = if t.is_some_and(|t| t.drifts) {
             "  (suggested)"
         } else {
             ""
         };
-        if ui.button(format!("Analyse (dynamic){hint}")).clicked() {
-            push(ui, vec![first], true);
+        if ui.button(format!("{DETAILED_VARIABLE}{hint}")).clicked() {
+            push(ui, vec![first], How::Variable);
         }
         return;
     }
     let fresh: Vec<TrackId> = sel
         .iter()
         .copied()
-        .filter(|i| v.lib.get(*i).is_some_and(|t| !t.analysed()))
+        .filter(|i| v.lib.get(*i).is_some_and(|t| !t.has_grid()))
         .collect();
     if ui.button(format!("Analyse {n} tracks")).clicked() {
-        push(ui, sel.to_vec(), false);
+        push(ui, sel.to_vec(), How::Quick);
     }
     if ui
         .add_enabled(
@@ -521,9 +536,18 @@ fn analyse_items(ui: &mut Ui, sel: &[TrackId], v: &CoreView, out: &mut Vec<Comma
         )
         .clicked()
     {
-        push(ui, fresh, false);
+        push(ui, fresh, How::Quick);
     }
-    if ui.button(format!("Analyse {n} tracks (dynamic)")).clicked() {
-        push(ui, sel.to_vec(), true);
+    if ui
+        .button(format!("{DETAILED_CONSTANT}: {n} tracks"))
+        .clicked()
+    {
+        push(ui, sel.to_vec(), How::Constant);
+    }
+    if ui
+        .button(format!("{DETAILED_VARIABLE}: {n} tracks"))
+        .clicked()
+    {
+        push(ui, sel.to_vec(), How::Variable);
     }
 }

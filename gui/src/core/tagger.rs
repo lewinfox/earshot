@@ -2,8 +2,13 @@
 //! and genre, written into the file's tags as they change (analysis, a grid fixed by
 //! hand, the metadata editor, an undo), without asking.
 //!
-//! - Only files on this computer that can be written: a bucket's object is left as
-//!   it is, and so is a read-only file.
+//! - Only files that can be written: a read-only file is left as it is.
+//! - A bucket's track is written in its downloaded copy, once its audio has been
+//!   hashed, if the user lets earshot change the bucket (`S3Config::writable`); the
+//!   copy is then uploaded over the object (`bucket::sync`). Its audio hash is
+//!   stamped into it too (`TXXX:AUDIO_SHA256`, in an MP3's or AAC's tags), so
+//!   another computer knows the track without downloading it. One that isn't
+//!   downloaded, or whose bucket isn't to be changed, is left as it is.
 //! - A quick grid's BPM isn't written: it's a first guess that analysis replaces.
 //! - An Ogg file is left as it is: earshot knows a track by a hash of its audio,
 //!   which for Ogg takes in the tags.
@@ -28,15 +33,19 @@ use std::fs::File;
 use std::path::Path;
 
 use earshot_engine::decode::{self, TrackTags};
+use earshot_engine::media::Location;
 use lofty::config::{ParseOptions, WriteOptions};
 use lofty::file::{AudioFile, FileType};
-use lofty::id3::v2::{Frame, FrameId, Id3v2Tag, Id3v2Version, TextInformationFrame};
+use lofty::id3::v2::{
+    ExtendedTextFrame, Frame, FrameId, Id3v2Tag, Id3v2Version, TextInformationFrame,
+};
 use lofty::mp4::{Atom, AtomData, AtomIdent};
 use lofty::ogg::tag::VorbisComments;
 use lofty::probe::Probe;
 use lofty::{TextEncoding, aac, flac, iff, mp4, mpeg};
 
 use super::background::{self, Mailbox};
+use super::bucket::sync;
 use super::hash;
 use super::keys::{Camelot, key_name, parse_key};
 use super::library::{idle_priority, stamp};
@@ -55,6 +64,8 @@ pub struct Wanted {
     pub artist: Option<String>,
     pub album: Option<String>,
     pub genre: Option<String>,
+    /// The file's audio hash, to stamp into its ID3 tags (`hash::AUDIO_HASH`).
+    pub stamp: Option<hash::Hash>,
 }
 
 impl Wanted {
@@ -82,16 +93,31 @@ pub fn start(store: Store) -> Tagger {
 
 /// Bring one track's file in line with what's shown. Returns whether it was written.
 fn retag(store: &Store, id: i64, written: &mut HashMap<i64, Wanted>) -> Result<bool, String> {
+    let text = |e: super::store::StoreError| e.to_string();
     // Removed since: nothing to do.
     let Ok(track) = store.reader.track(id) else {
         return Ok(false);
     };
-    let Ok(path) = store.reader.track_path(id) else {
-        return Ok(false); // in a bucket
+    let Ok(at) = store.reader.track_location(id) else {
+        return Ok(false);
     };
-    let meta = store.reader.meta(id).map_err(|e| e.to_string())?;
+    // A bucket's object: its downloaded copy, if the bucket is one to change.
+    let object = match &at {
+        Location::Url(url) if sync::writable(url) => Some(url.clone()),
+        Location::Url(_) => return Ok(false),
+        Location::File(_) => None,
+    };
+    let Some(path) = at.here() else {
+        return Ok(false); // not downloaded
+    };
+    let known = store.reader.file_hash(&at.to_bytes()).map_err(text)?;
+    // Not hashed yet (it's just arrived): it's written when it has been.
+    if object.is_some() && known.is_none() {
+        return Ok(false);
+    }
+    let meta = store.reader.meta(id).map_err(text)?;
     let shown = shown(&track, &meta);
-    if shown.is_empty() || written.get(&id) == Some(&shown) {
+    if object.is_none() && (shown.is_empty() || written.get(&id) == Some(&shown)) {
         return Ok(false);
     }
     let file = std::fs::metadata(&path).map_err(|e| e.to_string())?;
@@ -99,21 +125,42 @@ fn retag(store: &Store, id: i64, written: &mut HashMap<i64, Wanted>) -> Result<b
         return Ok(false);
     }
     // Changed since the library looked: the next scan's to read, not ours to write.
-    if store.reader.file_stamp(&path).map_err(|e| e.to_string())? != Some(stamp(&file)) {
+    // (A downloaded copy has no time of its own to go by: the cache marks its uses
+    // with it.)
+    if object.is_none() && store.reader.file_stamp(&path).map_err(text)? != Some(stamp(&file)) {
         return Ok(false);
     }
-    let has = decode::read_tags(&path.as_path().into())?;
-    let wanted = differing(&shown, &has);
-    if wanted.is_empty() {
+    let here: Location = path.as_path().into();
+    let has = decode::read_tags(&here)?;
+    let mut wanted = differing(&shown, &has);
+    // The stamp: with whatever else is written, and for a bucket's copy by itself.
+    let stampable = matches!(here.extension().as_deref(), Some("mp3" | "aac"));
+    if stampable && (object.is_some() || !wanted.is_empty()) && hash::tag_hash(&here).is_none() {
+        wanted.stamp = known;
+    }
+    if wanted.is_empty() || (object.is_some() && written.get(&id) == Some(&wanted)) {
         return Ok(false);
     }
     write(&path, &wanted)?;
-    written.insert(id, shown);
-    let (size, mtime_ns) = stamp(&std::fs::metadata(&path).map_err(|e| e.to_string())?);
-    // Before the next track: it may be this one again (an edit, then its undo).
-    store
-        .call(move |w| w.retagged(&path, size, mtime_ns))
-        .map_err(|e| e.to_string())?;
+    match object {
+        Some(url) => {
+            written.insert(id, wanted);
+            store.call(move |w| w.mark_unsent(&url)).map_err(text)?;
+        }
+        None => {
+            written.insert(id, shown);
+            let (size, mtime_ns) = stamp(&std::fs::metadata(&path).map_err(|e| e.to_string())?);
+            // Before the next track: it may be this one again (an edit, then its undo).
+            store
+                .call(move |w| w.retagged(&path, size, mtime_ns))
+                .map_err(text)?;
+            // The same audio in a bucket that's to be changed: its object gets this
+            // file's tags too.
+            if let Some(url) = track.remote.filter(|url| sync::writable(url)) {
+                store.call(move |w| w.mark_unsent(&url)).map_err(text)?;
+            }
+        }
+    }
     Ok(true)
 }
 
@@ -137,6 +184,7 @@ pub fn shown(t: &LibTrack, meta: &HashMap<String, Sources>) -> Wanted {
         artist: text("artist"),
         album: text("album"),
         genre: text("genre"),
+        stamp: None,
     }
 }
 
@@ -162,6 +210,7 @@ fn differing(shown: &Wanted, has: &TrackTags) -> Wanted {
         artist: text(&shown.artist, &has.artist),
         album: text(&shown.album, &has.album),
         genre: text(&shown.genre, &has.genre),
+        stamp: None,
     }
 }
 
@@ -188,6 +237,9 @@ pub fn write(path: &Path, wanted: &Wanted) -> Result<(), String> {
         let after = hash::content_hash(&copy.as_path().into()).map_err(|e| e.to_string())?;
         if before != after {
             return Err("the audio would have changed; left as it was".to_string());
+        }
+        if wanted.stamp.is_some_and(|stamp| stamp != before) {
+            return Err("the hash to stamp isn't its audio's; left as it was".to_string());
         }
         File::open(&copy)
             .and_then(|f| f.sync_all())
@@ -327,6 +379,14 @@ fn set_id3(tag: &mut Id3v2Tag, wanted: &Wanted, v24: bool) {
             text,
         )));
     };
+    if let Some(stamp) = &wanted.stamp {
+        // As cratelib and music-sync stamp it, and `hash::tag_hash` reads it.
+        tag.insert(Frame::UserText(ExtendedTextFrame::new(
+            TextEncoding::Latin1,
+            hash::AUDIO_HASH,
+            hash::to_hex(stamp),
+        )));
+    }
     if let Some(bpm) = wanted.bpm {
         set(tag, "TBPM", bpm_text(bpm));
     }
@@ -349,8 +409,17 @@ fn set_id3(tag: &mut Id3v2Tag, wanted: &Wanted, v24: bool) {
     }
 }
 
-fn text(e: impl std::fmt::Display) -> String {
-    e.to_string()
+/// An error with what caused it: lofty's own message only names the file type
+/// ("failed to parse Mpeg file"), and the frame at fault is further down.
+fn text(e: impl std::error::Error) -> String {
+    let mut out = e.to_string();
+    let mut cause = e.source();
+    while let Some(c) = cause {
+        out.push_str(": ");
+        out.push_str(&c.to_string());
+        cause = c.source();
+    }
+    out
 }
 
 #[cfg(test)]

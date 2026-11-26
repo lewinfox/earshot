@@ -399,7 +399,7 @@ impl LibraryUi {
             .shown
             .iter()
             .copied()
-            .filter(|id| v.lib.get(*id).is_some_and(|t| !t.analysed()))
+            .filter(|id| v.lib.get(*id).is_some_and(|t| !t.has_grid()))
             .collect();
     }
 
@@ -712,18 +712,13 @@ impl LibraryUi {
                 };
                 if ui
                     .add_enabled(n > 0, egui::Button::new(label))
-                    .on_hover_text("Analyse every unanalysed track in this list (static mode)")
+                    .on_hover_text(
+                        "The quick analysis (grid and key) of every track in this list \
+                         that has no grid",
+                    )
                     .clicked()
                 {
-                    let tracks = self.unanalysed.clone();
-                    out.push(
-                        LibraryCmd::Analyse {
-                            tracks,
-                            dynamic: false,
-                            asked: false,
-                        }
-                        .into(),
-                    );
+                    out.push(LibraryCmd::QuickAnalyse(self.unanalysed.clone()).into());
                 }
                 let count = if self.scanning {
                     "scanning…".into()
@@ -927,20 +922,22 @@ fn folder_menu(ui: &mut Ui, path: &str, root: bool, v: &CoreView, out: &mut Vec<
         .collect();
     let fresh: Vec<TrackId> = inside
         .iter()
-        .filter(|t| !t.analysed())
+        .filter(|t| !t.has_grid())
         .map(|t| t.id)
         .collect();
     let drifting: Vec<TrackId> = inside.iter().filter(|t| t.drifts).map(|t| t.id).collect();
     let all: Vec<TrackId> = inside.iter().map(|t| t.id).collect();
-    let mut analyse = |ui: &mut Ui, tracks: Vec<TrackId>, dynamic: bool| {
-        out.push(
-            LibraryCmd::Analyse {
+    // `None`: the quick analysis. Else the detailed one, following the tempo or not.
+    let mut analyse = |ui: &mut Ui, tracks: Vec<TrackId>, dynamic: Option<bool>| {
+        out.push(match dynamic {
+            None => LibraryCmd::QuickAnalyse(tracks).into(),
+            Some(dynamic) => LibraryCmd::Analyse {
                 tracks,
                 dynamic,
                 asked: false,
             }
             .into(),
-        );
+        });
         ui.close();
     };
     if ui
@@ -950,25 +947,36 @@ fn folder_menu(ui: &mut Ui, path: &str, root: bool, v: &CoreView, out: &mut Vec<
         )
         .clicked()
     {
-        analyse(ui, fresh, false);
+        analyse(ui, fresh, None);
     }
     if ui
         .button(format!("Analyse all {} tracks again", all.len()))
         .clicked()
     {
-        analyse(ui, all, false);
+        analyse(ui, all.clone(), None);
+    }
+    if ui
+        .button(format!(
+            "{}: all {} tracks",
+            super::tracks::DETAILED_CONSTANT,
+            all.len()
+        ))
+        .clicked()
+    {
+        analyse(ui, all, Some(false));
     }
     if ui
         .add_enabled(
             !drifting.is_empty(),
             egui::Button::new(format!(
-                "Analyse {} drifting tracks (dynamic)",
+                "{}: {} drifting tracks",
+                super::tracks::DETAILED_VARIABLE,
                 drifting.len()
             )),
         )
         .clicked()
     {
-        analyse(ui, drifting, true);
+        analyse(ui, drifting, Some(true));
     }
     if root {
         ui.separator();

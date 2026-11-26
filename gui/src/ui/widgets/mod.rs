@@ -67,6 +67,20 @@ pub const LABEL_SIZE: f32 = 9.0;
 
 // What a knob or fader controls lives with the control registry, in core.
 pub use crate::core::bus::Range;
+
+/// A menu's item. `unavailable`: why it can't be used just now, if it can't: it's
+/// shown greyed out, and says why when the pointer is on it. Returns whether it was
+/// clicked.
+pub fn menu_item(ui: &mut egui::Ui, label: impl Into<String>, unavailable: Option<&str>) -> bool {
+    let item = ui.add_enabled(unavailable.is_none(), egui::Button::new(label.into()));
+    match unavailable {
+        Some(why) => {
+            item.on_disabled_hover_text(why);
+            false
+        }
+        None => item.clicked(),
+    }
+}
 #[cfg(test)]
 use crate::core::bus::{fmt_db, fmt_filter};
 

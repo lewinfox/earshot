@@ -339,8 +339,9 @@ pub const COLUMNS: [ColumnDef; 22] = [
     ),
 ];
 
-/// A bucket track's download mark: a tick once it's downloaded (it plays without a
-/// connection), a cloud while it's only in its bucket. Nothing for a local file.
+/// A bucket track's mark: a cloud while it's only in its bucket, a tick once it's
+/// downloaded and the same as the bucket's copy, a clock while its copy here has
+/// changes waiting to be uploaded. Nothing for a local file.
 fn download_cell(ui: &mut Ui, c: &mut Cell<'_>) {
     // In a bucket, and a file on this computer too (the same audio): it's played
     // from here, and needs no download.
@@ -352,7 +353,16 @@ fn download_cell(ui: &mut Ui, c: &mut Cell<'_>) {
     };
     let (rect, r) = ui.allocate_exact_size(egui::vec2(16.0, 12.0), egui::Sense::hover());
     let p = ui.painter();
-    if local_too {
+    if c.v.lib.unsent(c.t) {
+        // A clock: a face and two hands.
+        let (at, stroke) = (rect.center(), egui::Stroke::new(1.3_f32, THEME.warn));
+        p.circle_stroke(at, 5.0, stroke);
+        p.line_segment([at, at + egui::vec2(0.0, -3.2)], stroke);
+        p.line_segment([at, at + egui::vec2(2.4, 1.2)], stroke);
+        r.on_hover_text(
+            "Changed on this computer (its tags): waiting to be uploaded to its bucket",
+        );
+    } else if local_too {
         // A dot: here already.
         p.circle_filled(rect.center(), 3.0, THEME.ok);
         r.on_hover_text(
@@ -369,7 +379,9 @@ fn download_cell(ui: &mut Ui, c: &mut Cell<'_>) {
         let stroke = egui::Stroke::new(1.6_f32, THEME.ok);
         p.line_segment([a, b], stroke);
         p.line_segment([b, d], stroke);
-        r.on_hover_text("Downloaded: plays without a connection");
+        r.on_hover_text(
+            "Downloaded, and the same as the bucket's copy: plays without a connection",
+        );
     } else {
         // A cloud, drawn (the fonts' own is a blob at this size): three bumps on a
         // flat base.
@@ -388,8 +400,8 @@ fn download_cell(ui: &mut Ui, c: &mut Cell<'_>) {
         p.circle_filled(egui::pos2(c0.x + 0.4, base - 4.4), 3.4, colour);
         p.circle_filled(egui::pos2(c0.x + 3.6, base - 2.4), 2.4, colour);
         r.on_hover_text(
-            "In its bucket: downloaded when it's loaded or analysed \
-             (right-click > Download to fetch it now)",
+            "In its bucket, not on this computer: downloaded when it's loaded or \
+             analysed (right-click > Download to fetch it now)",
         );
     }
 }
@@ -1432,9 +1444,9 @@ fn bpm_cell(ui: &mut Ui, c: &mut Cell) {
             egui::Label::new(if t.has_grid() { text } else { text.italics() }).selectable(false),
         )
         .on_hover_text(if t.analysed() {
-            "Analysed"
+            "From the detailed analysis, or a grid fixed by hand or imported"
         } else if t.quick() {
-            "From the quick grid (not fully analysed)"
+            "From the quick grid"
         } else {
             "From the file's tag (not analysed)"
         });

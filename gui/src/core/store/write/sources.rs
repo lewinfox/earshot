@@ -2,7 +2,9 @@
 
 use rusqlite::{OptionalExtension, params};
 
-use super::{ScannedFile, ScannedObject, Writer, last_track, new_tracks, record_at, reindex};
+use super::{
+    ScannedFile, ScannedObject, Writer, last_track, new_tracks, put_meta, record_at, reindex,
+};
 use crate::core::sources::{NewSource, Source, SourceId, SourceKind};
 use crate::core::store::{Result, StoreError, StoreEvent, now, path_bytes, read};
 
@@ -134,11 +136,27 @@ impl Writer {
                 tags: o.tags.clone(),
                 tag_hash: o.tag_hash,
             };
+            // What its tags said before, if it's an object that changed.
+            let before = tag_values(&tx, o.url.as_bytes())?;
             let track = record_at(&tx, o.url.as_bytes(), &as_file, t)?;
+            // The bucket's copy wins: changes waiting to be uploaded over the old
+            // one are dropped ...
             tx.execute(
-                "UPDATE files SET etag = ?2 WHERE path = ?1",
+                "UPDATE files SET etag = ?2, unsent = 0 WHERE path = ?1",
                 params![o.url.as_bytes(), o.etag],
             )?;
+            // ... and so is what the user set here for a field the bucket's copy
+            // now says something new for (else two computers with the same bucket
+            // would each keep writing their own value over the other's).
+            if let Some(before) = before {
+                let after = tag_values(&tx, o.url.as_bytes())?.unwrap_or_default();
+                for (field, value) in &after {
+                    if before.get(field) != Some(value) {
+                        put_meta(&tx, track, field, "user", None, t)?;
+                    }
+                }
+                reindex(&tx, track)?;
+            }
             tx.execute(
                 "INSERT INTO track_sources(source_id, external_id, track_id, synced_at)
                  VALUES (?1, ?2, ?3, ?4)
@@ -151,6 +169,40 @@ impl Writer {
         tx.commit()?;
         self.emit_library()?;
         self.emit_new_tracks(new);
+        self.emit_unsent(None)
+    }
+
+    /// The cached copy of a bucket's object was written (`core::tagger`): it has
+    /// changes the bucket hasn't got yet.
+    pub fn mark_unsent(&mut self, url: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE files SET unsent = 1 WHERE path = ?1 AND missing_since IS NULL",
+            [url.as_bytes()],
+        )?;
+        self.emit_unsent(Some(url.to_string()))
+    }
+
+    /// The cached copy was uploaded over its object, which now has this ETag and
+    /// size: recorded, so the next scan doesn't take the object for changed. Or
+    /// (`None`) the upload was given up on: the bucket's copy stays as it is.
+    pub fn sent(&mut self, url: &str, uploaded: Option<(Option<String>, i64)>) -> Result<()> {
+        match uploaded {
+            Some((etag, size)) => self.conn.execute(
+                "UPDATE files SET unsent = 0, etag = ?2, size = ?3, mtime_ns = ?4
+                 WHERE path = ?1",
+                params![url.as_bytes(), etag, size, now() * 1_000_000_000],
+            )?,
+            None => self.conn.execute(
+                "UPDATE files SET unsent = 0 WHERE path = ?1",
+                [url.as_bytes()],
+            )?,
+        };
+        self.emit_unsent(None)
+    }
+
+    fn emit_unsent(&mut self, written: Option<String>) -> Result<()> {
+        let all = read::unsent(&self.conn)?;
+        self.emit(StoreEvent::Unsent { all, written });
         Ok(())
     }
 
@@ -242,4 +294,28 @@ impl Writer {
         self.emit_sources()?;
         self.emit_library()
     }
+}
+
+/// What the tags of the file at `path` say, as recorded (`track_meta` source 'tag'):
+/// field → value. `None` if there's no such file yet.
+fn tag_values(
+    c: &rusqlite::Connection,
+    path: &[u8],
+) -> Result<Option<std::collections::HashMap<String, String>>> {
+    use rusqlite::OptionalExtension;
+    let track: Option<i64> = c
+        .query_row("SELECT track_id FROM files WHERE path = ?1", [path], |r| {
+            r.get(0)
+        })
+        .optional()?;
+    let Some(track) = track else {
+        return Ok(None);
+    };
+    let mut st = c.prepare_cached(
+        "SELECT field, value FROM track_meta WHERE track_id = ?1 AND source = 'tag'",
+    )?;
+    Ok(Some(
+        st.query_map([track], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?,
+    ))
 }
