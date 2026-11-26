@@ -235,6 +235,13 @@ its budget, with slow-callback and xrun counts. The footer is a MIDI monitor.
   shows unless its tags, another library or you say otherwise. Tracks analysed before
   this have none until they're loaded or analysed again (_Settings → Analysis →
   Re-analyse stale tracks_ does them all).
+- **Tags**: what earshot shows is what the file says. A track's BPM and key (once
+  analysed, or when you fix its grid) and the title, artist, album, genre and key you
+  set in _Edit metadata…_ (right-click a track, or _Menu → Edit_) are written into
+  the file's tags straight away, without asking; undo writes the old values back.
+  Everything else in the tags is kept, and the audio isn't touched. Not written: a
+  quick grid's BPM (a first guess), read-only files, Ogg files, tracks in a bucket,
+  and a file another program has changed since the last scan.
 - **Beatgrids** are fixed in the grid editor (Prepare mode, or _GRID_ on a deck): the
   red-over-white bar puts the 1 at the playhead, plus _BPM_, nudge, ÷2 and ×2. A tempo-lock
   `<file>.beats.json` sidecar next to a file is still used if there's no analysed grid.

@@ -278,6 +278,11 @@ impl LibraryUi {
         self.sel.focused()
     }
 
+    /// The selected tracks, in the order the list shows them.
+    pub fn selected(&self) -> Vec<TrackId> {
+        self.sel.in_order(&self.shown)
+    }
+
     pub fn move_focus(&mut self, delta: i32) {
         self.scroll_to = self.sel.move_focus(delta, &self.shown);
     }

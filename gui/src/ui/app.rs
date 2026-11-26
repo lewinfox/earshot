@@ -115,6 +115,8 @@ pub struct EarshotApp {
     art_loader: crate::core::background::Mailbox<i64>,
     /// Nudge after a scan: works out audio hashes the files' tags didn't have.
     hasher: library::Hasher,
+    /// Writes tracks' BPM and key into their files' tags as they change.
+    tagger: crate::core::tagger::Tagger,
     /// Gives new tracks their quick grid, if the setting says to.
     quick: library::QuickAnalyser,
     /// The tempo lock tool, and its tab's A/B player.
@@ -373,6 +375,7 @@ impl EarshotApp {
             Analyser::start(sink.clone(), player.clone(), store.clone(), services.worker);
         let hasher = library::start_hasher(store.clone());
         let quick = library::start_quick_analyser(store.clone());
+        let tagger = crate::core::tagger::start(store.clone());
         let folders = &services.folders;
         let keymap_path = folders.config.join(keymap::FILE_NAME);
         let (keymap, keymap_origin) = keymap::load_user(&keymap_path, spell_key);
@@ -467,6 +470,7 @@ impl EarshotApp {
             mappings: vec![],
             art_loader,
             hasher,
+            tagger,
             quick,
             tempo_lock,
             listener: Default::default(),
@@ -1623,6 +1627,7 @@ impl EarshotApp {
                     },
                     undo: self.edits.next_undo().map(|e| e.label()),
                     redo: self.edits.next_redo().map(|e| e.label()),
+                    selected: self.panels.library.browser.selected(),
                 }
                 .ui(ui, &mut cx)
             });

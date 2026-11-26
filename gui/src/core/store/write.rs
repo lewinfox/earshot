@@ -3,7 +3,7 @@
 //! changed; the thread sends them once the method returns.
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
 use earshot_engine::beatgrid::Beatgrid;
@@ -461,6 +461,19 @@ impl Writer {
             self.emit(StoreEvent::Redundant(redundant));
         }
         Ok(merged)
+    }
+
+    /// earshot wrote this file's tags (`core::tagger`): record its size and modified
+    /// time as they are now, so a scan doesn't take it for a changed file. Its audio,
+    /// and so its hash, is the same. What its tags said before stays as the 'tag'
+    /// source's values: that's what undoing an edit, or reverting a field to the
+    /// file's value, goes back to (and is then written to the file in its turn).
+    pub fn retagged(&mut self, path: &Path, size: i64, mtime_ns: i64) -> Result<()> {
+        self.conn.execute(
+            "UPDATE files SET size = ?2, mtime_ns = ?3 WHERE path = ?1",
+            params![path_bytes(path), size, mtime_ns],
+        )?;
+        Ok(())
     }
 
     // ---- metadata ------------------------------------------------------------------------
