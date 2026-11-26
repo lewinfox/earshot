@@ -341,19 +341,16 @@ pub const COLUMNS: [ColumnDef; 22] = [
 
 /// A bucket track's mark: a cloud while it's only in its bucket, a tick once it's
 /// downloaded and the same as the bucket's copy, a clock while its copy here has
-/// changes waiting to be uploaded. Nothing for a local file.
+/// changes waiting to be uploaded, a dot if it's a file on this computer too. Nothing
+/// for a local file. (Which it is: `LibraryIndex::bucket_copy`.)
 fn download_cell(ui: &mut Ui, c: &mut Cell<'_>) {
-    // In a bucket, and a file on this computer too (the same audio): it's played
-    // from here, and needs no download.
-    let local_too = c.t.remote.is_some() && c.t.remote.as_deref() != Some(c.t.path.as_str());
-    let downloaded = match c.v.lib.downloaded(c.t.id) {
-        Some(d) => d,
-        None if local_too => true,
-        None => return,
+    use crate::core::index::BucketCopy;
+    let Some(copy) = c.v.lib.bucket_copy(c.t) else {
+        return;
     };
     let (rect, r) = ui.allocate_exact_size(egui::vec2(16.0, 12.0), egui::Sense::hover());
     let p = ui.painter();
-    if c.v.lib.unsent(c.t) {
+    if copy == BucketCopy::Waiting {
         // A clock: a face and two hands.
         let (at, stroke) = (rect.center(), egui::Stroke::new(1.3_f32, THEME.warn));
         p.circle_stroke(at, 5.0, stroke);
@@ -362,14 +359,14 @@ fn download_cell(ui: &mut Ui, c: &mut Cell<'_>) {
         r.on_hover_text(
             "Changed on this computer (its tags): waiting to be uploaded to its bucket",
         );
-    } else if local_too {
+    } else if copy == BucketCopy::HereToo {
         // A dot: here already.
         p.circle_filled(rect.center(), 3.0, THEME.ok);
         r.on_hover_text(
             "On this computer too: it's played from there, so the bucket's copy \
              is never downloaded",
         );
-    } else if downloaded {
+    } else if copy == BucketCopy::Downloaded {
         // A tick.
         let (a, b, d) = (
             rect.left_center() + egui::vec2(3.0, 0.5),

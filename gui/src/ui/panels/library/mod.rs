@@ -732,7 +732,7 @@ impl LibraryPane {
         items.extend(self.external.stack_items(&cx.core));
         // The buckets, before Manage (the last, which adds sources).
         let manage = items.len() - 1;
-        items.splice(manage..manage, self.buckets.stack_items());
+        items.splice(manage..manage, self.buckets.stack_items(cx.core.buckets));
         self.navigate(&items, cx);
         let width = ui.available_width();
         let row = layout::library_row(

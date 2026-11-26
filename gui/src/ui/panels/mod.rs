@@ -94,6 +94,8 @@ pub struct CoreView<'a> {
     /// The crates, playlists and folders whose bucket tracks are kept downloaded
     /// (`BucketCmd::KeepOffline`).
     pub offline: &'a std::collections::HashSet<CollectionId>,
+    /// Which buckets are being read through, and what's waiting to go up to each.
+    pub buckets: &'a crate::core::bucket::Activity,
 }
 
 /// The engine as it is this frame, read once by the shell before anything is drawn.

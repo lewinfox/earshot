@@ -19,6 +19,9 @@ impl EarshotApp {
                 dynamic,
                 asked,
             } => self.analyse(tracks, dynamic, asked),
+            LibraryCmd::AskRemove(tracks) => self.ask_remove(tracks),
+            LibraryCmd::RemoveAndDelete(tracks) => self.remove_and_delete(tracks),
+            LibraryCmd::FilesDeleted { files, failed } => self.files_deleted(files, failed),
             LibraryCmd::QuickAnalyse(tracks) => self.quick.send(Quick {
                 tracks,
                 again: true,

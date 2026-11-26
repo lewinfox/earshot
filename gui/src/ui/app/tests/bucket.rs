@@ -17,7 +17,7 @@ fn in_buckets(a: &EarshotApp) -> Vec<(i64, String)> {
     a.index
         .tracks()
         .iter()
-        .filter(|t| t.path.starts_with("s3://"))
+        .filter(|t| crate::core::bucket::in_bucket(&t.path))
         .map(|t| (t.id, t.path.clone()))
         .collect()
 }
@@ -114,7 +114,7 @@ fn a_bucket_is_added_browsed_and_downloaded_from_when_a_track_is_loaded() {
     assert_eq!(h.state().prefs.layout().source, Some(pane));
     steps(&mut h, 3);
     let icons = |a: &EarshotApp| -> Vec<(Pane, String)> {
-        let items = a.panels.library.buckets.stack_items();
+        let items = a.panels.library.buckets.stack_items(&a.bucket_activity);
         items.iter().map(|i| (i.id, i.icon.to_string())).collect()
     };
     assert_eq!(icons(h.state()), [(pane, "GB".to_string())]);
@@ -180,7 +180,7 @@ fn a_bucket_is_added_browsed_and_downloaded_from_when_a_track_is_loaded() {
             .index
             .tracks()
             .iter()
-            .find(|t| !t.path.starts_with("s3://"))
+            .find(|t| !crate::core::bucket::in_bucket(&t.path))
             .unwrap();
         let ran = a.lib.store.reader.analysis_results(local.id).unwrap();
         assert!(ran.iter().any(|r| r.analyser == "key"), "{ran:?}");
@@ -621,7 +621,7 @@ fn a_writable_buckets_tracks_are_stamped_tagged_and_uploaded() {
         service.get("sets/Tune.mp3").unwrap(),
         std::fs::read(&copy).unwrap()
     );
-    assert!(h.state().uploads.waiting.is_empty());
+    assert!(h.state().index.waiting().is_empty());
     assert_eq!(blocked(h.state(), &[tune]), None);
     assert!(
         blocked(h.state(), &[tune, other])
@@ -667,14 +667,35 @@ fn a_writable_buckets_tracks_are_stamped_tagged_and_uploaded() {
     settle(&mut h);
     assert!(stamped(&service).is_some());
 
+    // An upload that's done while the copy is still waiting (it was written again
+    // as it went up, and an upload only clears what it sent) leaves it to go again.
+    h.state_mut().uploads.delay = Duration::from_secs(3600);
+    set(&mut h, "Again");
+    settle_until(&mut h, |a| a.index.waiting().contains(&url));
+    assert!(!has(&service, "Again"));
+    // (Not while its bucket is being read through: the scan is all that's started.)
+    h.state_mut().uploads.delay = Duration::ZERO;
+    h.state_mut().dispatch(BucketCmd::Scan(source).into());
+    h.state_mut()
+        .uploaded(url.clone(), crate::core::bucket::sync::Outcome::Sent);
+    h.step();
+    assert_eq!(crate::core::background::pending(), 1);
+    assert!(!has(&service, "Again"));
+    settle_until(&mut h, |_| has(&service, "Again"));
+    settle(&mut h);
+    assert!(h.state().index.waiting().is_empty());
+
     // With the wait on, a written copy waits (and shows on the bucket's icon).
     h.state_mut().uploads.delay = Duration::from_secs(3600);
     set(&mut h, "Later");
-    settle_until(&mut h, |a| a.uploads.waiting == [url.clone()]);
+    settle_until(&mut h, |a| a.index.waiting().iter().eq([&url]));
     settle(&mut h);
     assert!(!has(&service, "Later"));
     // The track's mark in the list is the clock, by that.
-    let waiting = |a: &EarshotApp| a.index.unsent(a.index.get(tune).unwrap());
+    let waiting = |a: &EarshotApp| {
+        a.index.bucket_copy(a.index.get(tune).unwrap())
+            == Some(crate::core::index::BucketCopy::Waiting)
+    };
     assert!(waiting(h.state()));
     // Its pane says so too, and its window has the switch.
     h.get_by_label("1 track waiting to be uploaded");
@@ -691,7 +712,11 @@ fn a_writable_buckets_tracks_are_stamped_tagged_and_uploaded() {
     render(&mut h, "bucket-write");
     h.get_by_label("Cancel").click();
     steps(&mut h, 2);
-    let tip = |a: &EarshotApp| a.panels.library.buckets.stack_items()[0].tip.to_string();
+    let tip = |a: &EarshotApp| {
+        a.panels.library.buckets.stack_items(&a.bucket_activity)[0]
+            .tip
+            .to_string()
+    };
     assert!(
         tip(h.state()).contains("1 track waiting to be uploaded"),
         "{}",
@@ -716,8 +741,116 @@ fn a_writable_buckets_tracks_are_stamped_tagged_and_uploaded() {
     h.state_mut().dispatch(BucketCmd::Scan(source).into());
     settle_until(&mut h, |a| a.index.get(tune).unwrap().title == "Theirs");
     settle(&mut h);
-    assert!(h.state().uploads.waiting.is_empty());
+    assert!(h.state().index.waiting().is_empty());
     assert!(!waiting(h.state()));
     assert!(has(&service, "Theirs") && !has(&service, "Later"));
     assert!(!tip(h.state()).contains("waiting"));
+}
+
+/// Removing tracks from the library asks first, and offers to delete their files
+/// wherever they are: a bucket's object from its bucket, a file here from the disk.
+#[test]
+fn removing_tracks_offers_to_delete_their_files() {
+    use crate::ui::app::remove::{DELETE, REMOVE};
+
+    let mut h = start("bucket-delete");
+    let service = fake::Service::start("test-app-bucket-delete");
+    service.put("sets/Tune.mp3", &silent_mp3(40, "tune"));
+    service.put("sets/Other.mp3", &silent_mp3(40, "other"));
+    let form = BucketForm {
+        name: "Gig box".into(),
+        endpoint: service.endpoint.clone(),
+        bucket: service.bucket.clone(),
+        prefix: "sets".into(),
+        access_key_id: fake::KEY_ID.into(),
+        secret_access_key: fake::SECRET.into(),
+        writable: true,
+        ..Default::default()
+    };
+    h.state_mut()
+        .dispatch(BucketCmd::Save { form, source: None }.into());
+    settle_until(&mut h, |a| in_buckets(a).len() == 2);
+    let cloud = in_buckets(h.state());
+    let (other, _) = cloud[0].clone();
+    let (tune, tune_url) = cloud[1].clone();
+    // A file on this computer too.
+    let (local, file) = h
+        .state()
+        .index
+        .tracks()
+        .iter()
+        .find(|t| !crate::core::bucket::in_bucket(&t.path))
+        .map(|t| (t.id, std::path::PathBuf::from(&t.path)))
+        .expect("the fixture's tracks are files");
+    assert!(file.symlink_metadata().is_ok());
+    let listed = |a: &EarshotApp, id: i64| a.index.tracks().iter().any(|t| t.id == id);
+
+    // Only from the library: the object stays in its bucket.
+    h.state_mut()
+        .dispatch(LibraryCmd::AskRemove(vec![other]).into());
+    steps(&mut h, 3);
+    assert!(listed(h.state(), other), "not before it's answered");
+    h.get_by_label(REMOVE).click();
+    settle_until(&mut h, |a| !listed(a, other));
+    settle(&mut h);
+    assert!(service.get("sets/Other.mp3").is_some());
+
+    // And the files: gone from the bucket and from the disk. One with changes
+    // waiting to go up has none waiting once it's gone.
+    h.state_mut().uploads.delay = std::time::Duration::from_secs(3600);
+    let url = tune_url.clone();
+    h.state()
+        .lib
+        .store
+        .call(move |w| w.mark_unsent(&url))
+        .unwrap();
+    settle_until(&mut h, |a| a.index.waiting().contains(&tune_url));
+    h.state_mut()
+        .dispatch(LibraryCmd::AskRemove(vec![tune, local]).into());
+    steps(&mut h, 3);
+    render(&mut h, "bucket-delete");
+    h.get_by_label(DELETE).click();
+    settle_until(&mut h, |a| {
+        !listed(a, tune) && !listed(a, local) && service.get("sets/Tune.mp3").is_none()
+    });
+    settle_until(&mut h, |_| file.symlink_metadata().is_err());
+    settle_until(&mut h, |a| a.index.waiting().is_empty());
+    assert!(
+        service.get("sets/Other.mp3").is_some(),
+        "only what was asked"
+    );
+
+    // Cancelled, nothing happens.
+    let rest = h.state().index.tracks().len();
+    let [another, last, ..] = ids(&h)[..] else {
+        panic!("two of the fixture's tracks are left");
+    };
+    h.state_mut()
+        .dispatch(LibraryCmd::AskRemove(vec![another]).into());
+    steps(&mut h, 3);
+    h.get_by_label("Cancel").click();
+    settle(&mut h);
+    assert_eq!(h.state().index.tracks().len(), rest);
+
+    // "Don't ask again": what's chosen now is done from then on, and saved.
+    use crate::core::settings::{self, OnRemove};
+    h.state_mut()
+        .dispatch(LibraryCmd::AskRemove(vec![another]).into());
+    steps(&mut h, 3);
+    h.get_by_label(crate::ui::app::remove::REMEMBER).click();
+    steps(&mut h, 2);
+    h.get_by_label(REMOVE).click();
+    settle_until(&mut h, |a| !listed(a, another));
+    assert_eq!(h.state().settings.on_remove, OnRemove::Keep);
+    settle(&mut h);
+    assert_eq!(
+        settings::read::<OnRemove>(&h.state().lib.store.reader, settings::ON_REMOVE),
+        Some(OnRemove::Keep)
+    );
+    let path = std::path::PathBuf::from(&h.state().index.get(last).unwrap().path);
+    h.state_mut()
+        .dispatch(LibraryCmd::AskRemove(vec![last]).into());
+    settle_until(&mut h, |a| !listed(a, last));
+    assert!(h.state().asking_remove.is_none(), "not asked");
+    assert!(path.symlink_metadata().is_ok(), "the file is kept");
 }

@@ -25,12 +25,17 @@ const TABS: [(SettingsTab, &str); 5] = [
     (SettingsTab::Display, "Display"),
 ];
 
+/// The setting for what removing tracks does with their files.
+pub const ON_REMOVE: &str = "Removing tracks from the library:";
+
 /// The analysis tab's facts, gathered by the shell.
 pub struct AnalysisEnv<'a> {
     /// New tracks get a quick grid.
     pub quick_new: bool,
     /// The folders and buckets are looked through when the app starts.
     pub scan_at_start: bool,
+    /// What removing tracks from the library does with their files.
+    pub on_remove: crate::core::settings::OnRemove,
     /// Background workers allowed at once now.
     pub workers: usize,
     /// The most there can be (the CPU cores).
@@ -281,6 +286,24 @@ fn analysis(ui: &mut Ui, env: &AnalysisEnv) -> Vec<Command> {
         "Look through the music folders and the buckets for new and changed tracks \
          each time earshot starts. Off: only when you ask (the library's Rescan, a \
          bucket's Read again).",
+    );
+    ui.horizontal(|ui| {
+        use crate::core::settings::OnRemove;
+        ui.label(ON_REMOVE);
+        for (to, label) in [
+            (OnRemove::Ask, "Ask"),
+            (OnRemove::Keep, "Keep the files"),
+            (OnRemove::Delete, "Delete the files too"),
+        ] {
+            if ui.radio(env.on_remove == to, label).clicked() && env.on_remove != to {
+                out.push(Command::App(AppCmd::OnRemove(to)));
+            }
+        }
+    });
+    muted(
+        ui,
+        "Deleting moves a file on this computer to the bin, and deletes a bucket's \
+         track from its bucket for good (if earshot may change the bucket).",
     );
     ui.separator();
     let mut n = env.workers;

@@ -10,7 +10,7 @@ use egui::{RichText, TextEdit, Ui};
 
 use super::browser::{FolderCounts, Scope};
 use super::table::{ColumnId, TableState};
-use crate::core::bucket::{BucketCmd, BucketForm, Scan};
+use crate::core::bucket::{Activity, BucketCmd, BucketForm, Scan};
 use crate::core::command::Command;
 use crate::core::index::LibraryCmd;
 use crate::core::sources::{Source, SourceId};
@@ -42,8 +42,6 @@ pub struct BucketsUi {
     /// The bucket sources, by name.
     sources: Vec<Source>,
     dialog: Option<Dialog>,
-    /// Being read through now.
-    scanning: HashSet<SourceId>,
     /// How each one's last read went: what it found, or why it failed.
     last: HashMap<SourceId, Result<Scan, String>>,
     /// The computer is offline: only downloaded tracks are listed.
@@ -56,8 +54,6 @@ pub struct BucketsUi {
     /// The artists and genres of the bucket whose pane is open, as of a library
     /// revision ([`BucketsUi::facets`]).
     facets: Option<(SourceId, u64, Rc<Facets>)>,
-    /// How many of each bucket's tracks have changes waiting to be uploaded.
-    unsent: HashMap<SourceId, usize>,
 }
 
 /// A bucket's artists and genres, each with how many of its tracks have it: its
@@ -169,23 +165,14 @@ impl BucketsUi {
     }
 
     /// The computer went offline, or is online again.
-    /// How many of each bucket's tracks have changes waiting to be uploaded.
-    pub fn set_unsent(&mut self, counts: HashMap<SourceId, usize>) {
-        self.unsent = counts;
-    }
-
     pub fn set_online(&mut self, online: bool) {
         self.offline = !online;
     }
 
-    /// A bucket is being read through.
-    pub fn scanning(&mut self, source: SourceId) {
-        self.scanning.insert(source);
-    }
-
-    /// It has been, or couldn't be.
+    /// A bucket has been read through, or couldn't be: what its pane says of that.
+    /// (Whether one is being read now, and what's waiting to go up to it, are the
+    /// app's to say: `bucket::Activity`, in the `CoreView`.)
     pub fn scanned(&mut self, source: SourceId, result: &Result<Scan, String>) {
-        self.scanning.remove(&source);
         self.last.insert(source, result.clone());
     }
 
@@ -219,25 +206,23 @@ impl BucketsUi {
 
     /// The bucket sources' icons for the left icon stack: one each, by the first
     /// letters of the name the user gave it (as the DJ programs have "RB", "MX").
-    pub fn stack_items(&self) -> Vec<StackItem<Pane>> {
+    pub fn stack_items(&self, now: &Activity) -> Vec<StackItem<Pane>> {
         self.sources
             .iter()
             .enumerate()
             .map(|(i, s)| StackItem {
                 id: Pane::Bucket(s.id),
                 icon: Cow::Owned(initials(&s.name)),
-                tip: Cow::Owned(match self.unsent.get(&s.id) {
-                    Some(&n) if n > 0 => {
-                        format!("{}: a bucket. {} waiting to be uploaded", s.name, tracks(n))
-                    }
-                    _ => format!("{}: a bucket", s.name),
+                tip: Cow::Owned(match now.waiting(s.id) {
+                    0 => format!("{}: a bucket", s.name),
+                    n => format!("{}: a bucket. {} waiting to be uploaded", s.name, tracks(n)),
                 }),
                 enabled: true,
                 // Reading it through now; else, changes waiting to go up to it.
-                light: match self.unsent.get(&s.id) {
-                    _ if self.scanning.contains(&s.id) => Some(THEME.warn),
-                    Some(&n) if n > 0 => Some(THEME.accent),
-                    _ => None,
+                light: match now.waiting(s.id) {
+                    _ if now.is_scanning(s.id) => Some(THEME.warn),
+                    0 => None,
+                    _ => Some(THEME.accent),
                 },
                 gap: i == 0,
                 menu: true,
@@ -380,10 +365,10 @@ impl BucketsUi {
                         ),
                     },
                 );
-                if let Some(&n) = self.unsent.get(&s.id).filter(|n| **n > 0) {
+                if let n @ 1.. = v.buckets.waiting(s.id) {
                     muted(ui, format!("{} waiting to be uploaded", tracks(n))).on_hover_text(
                         "earshot wrote their tags here; each goes up to the bucket once \
-                         it has been left alone for a couple of minutes and is off the decks",
+                         it has been left alone for half a minute and is off the decks",
                     );
                 }
                 ui.add_space(4.0);
@@ -396,7 +381,7 @@ impl BucketsUi {
                         .small(),
                     );
                 }
-                if self.scanning.contains(&s.id) {
+                if v.buckets.is_scanning(s.id) {
                     busy_line(ui, "", "Reading…");
                 } else {
                     match self.last.get(&s.id) {

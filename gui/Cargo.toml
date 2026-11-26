@@ -41,6 +41,7 @@ keyring = "4.2.0"
 futures = { version = "0.3.34", default-features = false, features = ["std"] }
 bytes = "1.12.2"
 lofty = "0.25.5"
+trash = "5.4.0"
 
 # Locking deck audio in RAM, reading drive free space, polling the mount table:
 # used on macOS too, so libc is needed on every unix.

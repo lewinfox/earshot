@@ -311,7 +311,7 @@ impl LibraryUi {
             Scope::Duplicates => TableView::Duplicates,
             Scope::History(_) => TableView::History,
             // A bucket, or a folder in one.
-            Scope::Folder(f) if f.starts_with("s3://") => TableView::Bucket,
+            Scope::Folder(f) if crate::core::bucket::in_bucket(f) => TableView::Bucket,
             Scope::Folder(_) => TableView::Explorer,
             Scope::Collection(id) => match v.collections.get(*id).map(|c| c.kind) {
                 Some(CollectionKind::Playlist) => TableView::Playlist,

@@ -32,6 +32,20 @@ pub struct LibraryIndex {
     rev: u64,
 }
 
+/// Where a bucket track's audio is ([`LibraryIndex::bucket_copy`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BucketCopy {
+    /// Only in its bucket: not downloaded.
+    Away,
+    /// Downloaded, and the same as the bucket's copy.
+    Downloaded,
+    /// A file on this computer too (the same audio), which is what's played: the
+    /// bucket's copy is never downloaded.
+    HereToo,
+    /// What's here (the download, or the file) has changes waiting to be uploaded.
+    Waiting,
+}
+
 impl LibraryIndex {
     /// The whole library (`StoreEvent::Library`, after a scan). Analysis states are
     /// kept for tracks still there.
@@ -103,6 +117,20 @@ impl LibraryIndex {
         }
     }
 
+    /// A bucket track was downloaded just now: it plays without a connection. (One
+    /// track's worth of [`LibraryIndex::set_downloads`], so each of many downloads
+    /// doesn't work the whole library out again.) Nothing for a local file.
+    pub fn downloaded_now(&mut self, id: TrackId) {
+        let Some(here) = self.downloaded.get_mut(&id) else {
+            return;
+        };
+        if !*here || self.hidden.contains(&id) {
+            *here = true;
+            self.hidden.remove(&id);
+            self.rev += 1;
+        }
+    }
+
     /// Which bucket objects have changes here waiting to be uploaded.
     pub fn set_unsent(&mut self, unsent: std::collections::HashSet<String>) {
         if unsent != self.unsent {
@@ -111,11 +139,32 @@ impl LibraryIndex {
         }
     }
 
-    /// The track's copy here has changes its bucket hasn't got yet.
-    pub fn unsent(&self, t: &Track) -> bool {
-        t.remote
-            .as_ref()
-            .is_some_and(|url| self.unsent.contains(url))
+    /// Every bucket object (its URL) with changes here waiting to be uploaded.
+    pub fn waiting(&self) -> &std::collections::HashSet<String> {
+        &self.unsent
+    }
+
+    /// Where a bucket track's audio is, and whether the bucket has what's here: its
+    /// mark in the track list. `None`: not a bucket's track.
+    pub fn bucket_copy(&self, t: &Track) -> Option<BucketCopy> {
+        let url = t.remote.as_deref()?;
+        // In a bucket, and a file on this computer too (the same audio): it's played
+        // from here, and needs no download.
+        let here_too = url != t.path;
+        let downloaded = match self.downloaded(t.id) {
+            Some(d) => d,
+            None if here_too => true,
+            None => return None,
+        };
+        Some(if self.unsent.contains(url) {
+            BucketCopy::Waiting
+        } else if here_too {
+            BucketCopy::HereToo
+        } else if downloaded {
+            BucketCopy::Downloaded
+        } else {
+            BucketCopy::Away
+        })
     }
 
     /// For a track in a bucket: whether it has been downloaded. `None`: a local file.
@@ -259,6 +308,15 @@ pub enum LibraryCmd {
         dynamic: bool,
         asked: bool,
     },
+    /// Ask whether to remove the tracks from the library, and delete their files
+    /// too (`ui::app::remove`).
+    AskRemove(Vec<TrackId>),
+    /// Remove the tracks from the library and delete their files, wherever they
+    /// are: a file here goes to the bin, an object is deleted from its bucket.
+    RemoveAndDelete(Vec<TrackId>),
+    /// [`LibraryCmd::RemoveAndDelete`] is done: how many files went, and what
+    /// couldn't be deleted.
+    FilesDeleted { files: usize, failed: Vec<String> },
     /// Ask for music folders to add (a folder picker), then scan them.
     PickRoots,
     /// Add music folders to the library and scan them.
@@ -441,6 +499,55 @@ mod tests {
             );
             assert_eq!(ids(filter), vec![3], "{filter}");
         }
+    }
+
+    #[test]
+    fn a_bucket_tracks_copy_is_away_downloaded_here_too_or_waiting() {
+        let url = |name: &str| format!("s3://box/{name}.mp3");
+        let mut ix = LibraryIndex::default();
+        let row = |id: i64, path: String, remote: Option<String>| {
+            let mut l = lib_track(id, "t", "a");
+            l.path = path;
+            l.remote = remote;
+            l
+        };
+        ix.replace(vec![
+            row(1, "/music/local.mp3".into(), None),
+            row(2, url("away"), Some(url("away"))),
+            row(3, url("got"), Some(url("got"))),
+            row(4, "/music/both.mp3".into(), Some(url("both"))),
+        ]);
+        let copy = |ix: &LibraryIndex, id: i64| ix.bucket_copy(ix.get(id).unwrap());
+        // Before the downloads have been looked at, a bucket's track has no mark.
+        assert_eq!(copy(&ix, 2), None);
+        ix.set_downloads(HashMap::from([(2, false), (3, true)]), Default::default());
+        assert_eq!(copy(&ix, 1), None);
+        assert_eq!(copy(&ix, 2), Some(BucketCopy::Away));
+        assert_eq!(copy(&ix, 3), Some(BucketCopy::Downloaded));
+        assert_eq!(copy(&ix, 4), Some(BucketCopy::HereToo));
+
+        // One arriving marks just that track, once; a local file has no such mark.
+        let rev = ix.rev();
+        ix.downloaded_now(2);
+        assert_eq!(copy(&ix, 2), Some(BucketCopy::Downloaded));
+        assert!(ix.rev() > rev);
+        let rev = ix.rev();
+        ix.downloaded_now(2);
+        ix.downloaded_now(1);
+        assert_eq!((ix.rev(), copy(&ix, 1)), (rev, None));
+        ix.set_downloads(HashMap::from([(2, false), (3, true)]), Default::default());
+
+        // Changes waiting to go up come first, for a download and for a file here.
+        let rev = ix.rev();
+        ix.set_unsent([url("got"), url("both")].into());
+        assert!(ix.rev() > rev);
+        assert_eq!(copy(&ix, 3), Some(BucketCopy::Waiting));
+        assert_eq!(copy(&ix, 4), Some(BucketCopy::Waiting));
+        assert_eq!(copy(&ix, 2), Some(BucketCopy::Away));
+        // The same again changes nothing for the lists.
+        let rev = ix.rev();
+        ix.set_unsent([url("got"), url("both")].into());
+        assert_eq!(ix.rev(), rev);
     }
 
     #[test]

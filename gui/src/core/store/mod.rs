@@ -282,8 +282,6 @@ pub enum StoreCmd {
         model: String,
         vector: Vec<f32>,
     },
-    /// A bucket object's copy here has changes the bucket hasn't got yet.
-    MarkUnsent(String),
     /// The audio hash of a file, worked out in the background.
     SetContentHash {
         file: i64,
@@ -875,6 +873,18 @@ impl Reader {
         self.with(|c| read::tracks(c, None))
     }
 
+    /// Every file a track's audio is in: on this computer, and in a bucket. Also for
+    /// a track removed from the library.
+    pub fn track_files(&self, id: i64) -> Result<Vec<Location>> {
+        self.with(|c| {
+            let mut q = c.prepare_cached(
+                "SELECT path FROM files WHERE track_id = ?1 AND missing_since IS NULL ORDER BY id",
+            )?;
+            let rows = q.query_map([id], |r| r.get::<_, Vec<u8>>(0))?;
+            rows.map(|r| Ok(Location::from_bytes(r?))).collect()
+        })
+    }
+
     /// Where a track's audio is now.
     pub fn track_location(&self, id: i64) -> Result<Location> {
         self.with(|c| read::track_location(c, id))
@@ -1018,8 +1028,8 @@ impl Reader {
         self.with(read::unsent)
     }
 
-    /// A bucket object as the library last saw it: (its track, its ETag, its audio
-    /// hash, whether its cached copy has changes not uploaded yet).
+    /// A bucket object as the library last saw it: its track, its ETag, its audio
+    /// hash, and the changes to its cached copy not uploaded yet.
     pub fn object(&self, url: &str) -> Result<Option<ObjectRow>> {
         self.with(|c| read::object(c, url))
     }

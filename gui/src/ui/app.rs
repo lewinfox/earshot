@@ -95,6 +95,8 @@ pub struct EarshotApp {
     /// "Do you really want to quit?" is showing; and the user said yes.
     asking_quit: bool,
     quitting: bool,
+    /// "Remove from the library? Delete the files too?" is showing, for these.
+    asking_remove: Option<(Vec<i64>, bool)>,
     /// Each player's track and the list it was loaded from, by `DeckId::index()`.
     loaded_from: [Option<(i64, LoadedFrom)>; session::SLOTS],
     /// When each deck's load button was last pressed, for a double tap (instant
@@ -133,6 +135,9 @@ pub struct EarshotApp {
     offline_asked: std::collections::HashSet<String>,
     /// Buckets being read through that the user didn't ask to be (at startup): a
     /// failure is logged, not shown (there may just be no connection).
+    /// Which buckets are being read through, and what's waiting to go up to each:
+    /// the one copy, read by the upload queue and (in the `CoreView`) the panes.
+    bucket_activity: crate::core::bucket::Activity,
     bucket_quiet: std::collections::HashSet<crate::core::sources::SourceId>,
     /// What's waiting to be uploaded to buckets, and when it goes.
     uploads: uploads::Uploads,
@@ -463,6 +468,7 @@ impl EarshotApp {
             load_taps: Default::default(),
             notices: Notices::default(),
             asking_quit: false,
+            asking_remove: None,
             quitting: false,
             null_audio: services.null_audio,
             midi: Midi::default(),
@@ -481,6 +487,7 @@ impl EarshotApp {
             offline: settings.s3_offline.iter().copied().collect(),
             offline_asked: Default::default(),
             bucket_quiet: Default::default(),
+            bucket_activity: Default::default(),
             uploads: Default::default(),
             online,
             index: LibraryIndex::default(),
@@ -1188,6 +1195,12 @@ impl EarshotApp {
                     .store
                     .send(settings::save(settings::SCAN_AT_START, &on));
             }
+            Command::App(AppCmd::OnRemove(to)) => {
+                self.settings.on_remove = to;
+                self.lib
+                    .store
+                    .send(settings::save(settings::ON_REMOVE, &to));
+            }
             Command::App(AppCmd::ReloadKeymap) => self.reload_keymap(),
             Command::App(AppCmd::DismissNotice(id)) => self.notices.dismiss(id),
             Command::App(c @ (AppCmd::CountStale | AppCmd::QueueStale)) => {
@@ -1569,6 +1582,7 @@ impl EarshotApp {
             uses: &self.uses,
             loaded: &[],
             offline: &self.offline,
+            buckets: &self.bucket_activity,
         };
         lib.suggest.refresh(&view, &decks, selected);
     }
@@ -1611,6 +1625,7 @@ impl EarshotApp {
                 uses: &self.uses,
                 loaded: &loaded,
                 offline: &self.offline,
+                buckets: &self.bucket_activity,
             },
             engine: &self.frame,
             theme: &THEME,
@@ -1692,6 +1707,7 @@ impl EarshotApp {
             analysis: AnalysisEnv {
                 quick_new: self.settings.quick_analyse_new,
                 scan_at_start: self.settings.scan_at_start,
+                on_remove: self.settings.on_remove,
                 workers: self.background_workers,
                 cores: analysis::cores(),
                 stale: &self.stale,
@@ -1795,6 +1811,7 @@ impl eframe::App for EarshotApp {
             .is_some_and(|sh| sh.live().iter().any(|d| d.playing));
         self.lib.analyser.set_playing(playing);
         self.confirm_quit(ctx);
+        self.remove_dialog(ctx);
         self.keyboard(ctx);
         input::full_screen_key(ctx);
         self.window.fit(ctx, self.prefs.ui_scale);
@@ -1867,6 +1884,7 @@ mod frame;
 mod input;
 mod library_ops;
 mod preview;
+pub(crate) mod remove;
 mod sampler;
 mod tempo_lock;
 #[cfg(test)]

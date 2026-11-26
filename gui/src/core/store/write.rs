@@ -107,6 +107,9 @@ pub struct Writer {
     /// Every library track's [`CLAP_MODEL`] vector, loaded here and kept in step with
     /// what this writer saves (`Store::embeddings` shares it).
     embeddings: Arc<RwLock<Embeddings>>,
+    /// What was last said to be waiting to be uploaded (`StoreEvent::Unsent`), so
+    /// it's only said again when it has changed.
+    unsent: Option<Vec<String>>,
 }
 
 impl Writer {
@@ -124,6 +127,7 @@ impl Writer {
             conn,
             events: vec![],
             session: None,
+            unsent: None,
             embeddings: Arc::new(RwLock::new(block)),
         }
     }
@@ -253,7 +257,6 @@ impl Writer {
                 model,
                 vector,
             } => self.save_embedding(track, &model, &vector),
-            StoreCmd::MarkUnsent(url) => self.mark_unsent(&url),
             StoreCmd::SetContentHash { file, hash } => {
                 self.set_content_hash(file, &hash).map(|_| ())
             }
@@ -1637,8 +1640,7 @@ enum Tags {
     Ours,
 }
 
-/// A file is a bucket's object (its path a `s3://` URL), as SQL on `files`.
-const REMOTE: &str = "path BETWEEN x'73333a2f2f' AND x'73333a2f30'";
+use super::read::REMOTE;
 
 /// A track other than `except` with this audio in a file that's present and is a
 /// bucket's object (`remote`) or on this computer (not), and in none of the other

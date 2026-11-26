@@ -2924,3 +2924,80 @@ fn a_local_file_with_the_audio_of_a_bucket_track_takes_it_in() {
     );
     assert_eq!(library(&mut w).len(), 2);
 }
+
+/// What's waiting to be uploaded: a copy that's written is, until it has been sent.
+/// One written again while it was being sent is still waiting (that upload may not
+/// have had the second write in it); the bucket's copy changing drops what waited.
+/// It's only said (`StoreEvent::Unsent`) when it changes, or a copy is written.
+#[test]
+fn an_upload_only_clears_what_it_sent() {
+    let (_dir, mut w) = setup("unsent");
+    let source = w
+        .add_source(&NewSource {
+            kind: SourceKind::S3,
+            name: "Gig box".into(),
+            location: Some("s3://tunes".into()),
+            config: Default::default(),
+        })
+        .unwrap();
+    let (a, b) = ("s3://tunes/a.mp3", "s3://tunes/b.mp3");
+    w.record_objects(source, &[object(a, "A"), object(b, "B")])
+        .unwrap();
+    let said = |w: &mut Writer| -> Vec<(Vec<String>, Option<String>)> {
+        w.take_events()
+            .into_iter()
+            .filter_map(|e| match e {
+                StoreEvent::Unsent { all, written } => Some((all, written)),
+                _ => None,
+            })
+            .collect()
+    };
+    let waiting = |w: &Writer, url: &str| read::object(w.conn(), url).unwrap().unwrap().unsent;
+    // Nothing is waiting: said once, to begin with.
+    assert_eq!(said(&mut w), [(vec![], None)]);
+
+    // Written: waiting, and said with the copy that was written.
+    w.mark_unsent(a).unwrap();
+    assert_eq!(said(&mut w), [(vec![a.to_string()], Some(a.to_string()))]);
+    let reading = waiting(&w, a);
+    assert_ne!(reading, 0);
+
+    // Written again while that was going up: said again (its wait starts again),
+    // and the upload, done, leaves it waiting, with the object's new ETag and size.
+    w.mark_unsent(a).unwrap();
+    assert_eq!(said(&mut w), [(vec![a.to_string()], Some(a.to_string()))]);
+    w.sent(a, Some("\"e2\"".into()), 1200, reading).unwrap();
+    assert_eq!(said(&mut w), [], "what's waiting hasn't changed");
+    assert_ne!(waiting(&w, a), 0);
+    assert_eq!(
+        read::objects(w.conn(), "s3://tunes").unwrap()[a],
+        (1200, Some("\"e2\"".into()))
+    );
+
+    // The next upload has it all: nothing is waiting.
+    let reading = waiting(&w, a);
+    w.sent(a, Some("\"e3\"".into()), 1200, reading).unwrap();
+    assert_eq!(said(&mut w), [(vec![], None)]);
+    assert_eq!(waiting(&w, a), 0);
+
+    // A scan that finds nothing waiting changed says nothing; one that finds an
+    // object changed in the bucket drops what was waiting for it.
+    w.mark_unsent(b).unwrap();
+    said(&mut w);
+    let mut changed = object(a, "A");
+    changed.etag = Some("\"e4\"".into());
+    w.record_objects(source, &[changed]).unwrap();
+    assert_eq!(said(&mut w), []);
+    let mut changed = object(b, "Theirs");
+    changed.etag = Some("\"e5\"".into());
+    w.record_objects(source, &[changed]).unwrap();
+    assert_eq!(said(&mut w), [(vec![], None)]);
+
+    // An upload given up on: nothing is waiting for it any more.
+    w.mark_unsent(b).unwrap();
+    w.mark_unsent(b).unwrap();
+    said(&mut w);
+    w.drop_unsent(b).unwrap();
+    assert_eq!(said(&mut w), [(vec![], None)]);
+    assert_eq!(waiting(&w, b), 0);
+}

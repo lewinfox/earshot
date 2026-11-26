@@ -3,7 +3,8 @@
 //! hash into it (`core::tagger`), is uploaded over the object.
 //!
 //! - **What's waiting** is in the database (`files.unsent`), so it survives the app
-//!   closing or the computer being offline.
+//!   closing or the computer being offline. It counts the writes, so a copy written
+//!   again while it's being uploaded is still waiting afterwards.
 //! - **When**: the app uploads a copy once it has been left alone for a while and
 //!   isn't on a deck (`ui::app`), and after a bucket has been read through at
 //!   startup, so what another computer wrote meanwhile is seen first.
@@ -27,7 +28,7 @@ use crate::core::store::Store;
 
 /// Whether earshot may change the bucket this object is in.
 pub fn writable(url: &str) -> bool {
-    entry_for(url).is_ok_and(|(e, _)| e.config.writable)
+    entry_for(url).is_ok_and(|(e, _)| e.writable())
 }
 
 /// What became of an upload ([`upload`]).
@@ -49,18 +50,20 @@ pub fn upload(store: &Store, url: &str) -> Outcome {
     let failed = |e: String| Outcome::Failed(e);
     let give_up = |outcome: Outcome| {
         let url = url.to_string();
-        match store.call(move |w| w.sent(&url, None)) {
+        match store.call(move |w| w.drop_unsent(&url)) {
             Ok(()) => outcome,
             Err(e) => Outcome::Failed(e.to_string()),
         }
     };
     let row = match store.reader.object(url) {
-        Ok(Some(row)) if row.unsent => row,
+        Ok(Some(row)) if row.unsent != 0 => row,
         Ok(_) => return Outcome::Nothing,
         Err(e) => return failed(e.to_string()),
     };
+    // Before the copy is read: what's written after this is for the next upload.
+    let writes = row.unsent;
     let (entry, key) = match entry_for(url) {
-        Ok(found) if found.0.config.writable => found,
+        Ok(found) if found.0.writable() => found,
         // Not a bucket to change (any more).
         _ => return give_up(Outcome::Nothing),
     };
@@ -85,7 +88,9 @@ pub fn upload(store: &Store, url: &str) -> Outcome {
     match put {
         Ok(etag) => {
             let url = url.to_string();
-            match store.call(move |w| w.sent(&url, Some((etag, size)))) {
+            // (Only what was waiting when the copy was read: written again since,
+            // it's still waiting.)
+            match store.call(move |w| w.sent(&url, etag, size, writes)) {
                 Ok(()) => Outcome::Sent,
                 Err(e) => failed(e.to_string()),
             }
@@ -93,4 +98,20 @@ pub fn upload(store: &Store, url: &str) -> Outcome {
         Err(PutError::Changed) => give_up(Outcome::Changed),
         Err(PutError::Failed(e)) => failed(format!("uploading {name} to {}: {e}", entry.name)),
     }
+}
+
+/// Delete the object at `url` from its bucket, and its copy here. Only from a bucket
+/// earshot may change. There's no undo, unless the bucket keeps versions. Blocking.
+pub fn delete(url: &str) -> Result<(), String> {
+    let (entry, key) = entry_for(url)?;
+    if !entry.writable() {
+        return Err(format!(
+            "earshot isn't allowed to change the bucket {} (its settings: Let earshot change \
+             this bucket)",
+            entry.name
+        ));
+    }
+    entry.client()?.delete(key)?;
+    entry.cache.forget(url);
+    Ok(())
 }

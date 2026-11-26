@@ -60,6 +60,10 @@ pub struct LibTrack {
 pub type Preview = (i64, Vec<u8>);
 
 /// Metadata fields the track list needs.
+/// A file is a bucket's object (its path an `s3://` URL), as SQL on `files`: the one
+/// test of that in the database (outside it: `bucket::in_bucket`).
+pub(super) const REMOTE: &str = "path BETWEEN x'73333a2f2f' AND x'73333a2f30'";
+
 const LIST_FIELDS: &str = "('title', 'artist', 'album', 'genre', 'comment', 'bpm', 'key')";
 
 /// Lower is stronger: user > import > tag.
@@ -75,14 +79,16 @@ pub(super) fn source_rank(source: &str) -> u8 {
 /// just these ids (wherever they are). A track's path is its file on this computer,
 /// if it has one, before a bucket's object.
 pub fn tracks(c: &Connection, ids: Option<&[i64]>) -> Result<Vec<LibTrack>> {
-    let base = "SELECT t.id, f.path, t.duration_s, t.bpm, g.source, t.rating, t.color,
+    let base = format!(
+        "SELECT t.id, f.path, t.duration_s, t.bpm, g.source, t.rating, t.color,
                 t.needs_attention
          FROM tracks t
          JOIN files f ON f.id = (SELECT id FROM files
                                  WHERE track_id = t.id AND missing_since IS NULL
-                                 ORDER BY substr(path, 1, 5) = x'73333a2f2f', id LIMIT 1)
+                                 ORDER BY {REMOTE}, id LIMIT 1)
          LEFT JOIN beatgrids g ON g.id = t.active_grid_id
-         WHERE t.deleted_at IS NULL";
+         WHERE t.deleted_at IS NULL"
+    );
     type Row = (
         i64,
         Vec<u8>,
@@ -113,8 +119,8 @@ pub fn tracks(c: &Connection, ids: Option<&[i64]>) -> Result<Vec<LibTrack>> {
     let tag_sql = "SELECT tt.track_id, g.name FROM track_tags tt JOIN tags g ON g.id = tt.tag_id";
     // Each track's object in a bucket, if it has one.
     let mut remote: HashMap<i64, String> = HashMap::new();
-    let remote_sql = "SELECT track_id, path FROM files
-                      WHERE missing_since IS NULL AND substr(path, 1, 5) = x'73333a2f2f'";
+    let remote_sql =
+        format!("SELECT track_id, path FROM files WHERE missing_since IS NULL AND {REMOTE}");
     // (count, last start) by track.
     let mut played: HashMap<i64, (u32, i64)> = HashMap::new();
     let play_sql = "SELECT track_id, count(*), max(started_at) FROM plays";
@@ -310,8 +316,10 @@ pub fn track_at(c: &Connection, path: &std::path::Path) -> Result<Option<i64>> {
 /// computer before a bucket's object (a track can be in both).
 pub fn track_location(c: &Connection, id: i64) -> Result<Location> {
     c.query_row(
-        "SELECT path FROM files WHERE track_id = ?1 AND missing_since IS NULL
-         ORDER BY substr(path, 1, 5) = x'73333a2f2f', id LIMIT 1",
+        &format!(
+            "SELECT path FROM files WHERE track_id = ?1 AND missing_since IS NULL
+             ORDER BY {REMOTE}, id LIMIT 1"
+        ),
         [id],
         |r| r.get::<_, Vec<u8>>(0),
     )
@@ -647,8 +655,9 @@ pub struct ObjectRow {
     pub track: i64,
     pub etag: Option<String>,
     pub hash: Option<[u8; 32]>,
-    /// Its cached copy has changes the bucket hasn't got yet.
-    pub unsent: bool,
+    /// Its cached copy has changes the bucket hasn't got yet, if this isn't 0: how
+    /// many times it has been written since the bucket last had it (`files.unsent`).
+    pub unsent: i64,
 }
 
 pub fn object(c: &Connection, url: &str) -> Result<Option<ObjectRow>> {

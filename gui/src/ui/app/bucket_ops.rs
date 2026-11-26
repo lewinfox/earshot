@@ -6,15 +6,9 @@ use std::collections::HashSet;
 use earshot_engine::media::Location;
 
 use super::*;
-use crate::core::bucket::{self, BucketCmd, BucketEvent, SCHEME};
+use crate::core::bucket::{self, BucketCmd, BucketEvent, in_bucket};
 use crate::core::notice::Level;
 use crate::core::sources::SourceId;
-
-/// Whether a track's path is a bucket object's URL.
-fn in_bucket(path: &str) -> bool {
-    path.strip_prefix(SCHEME)
-        .is_some_and(|rest| rest.starts_with("://"))
-}
 
 impl EarshotApp {
     pub(super) fn bucket_cmd(&mut self, c: BucketCmd) {
@@ -100,6 +94,7 @@ impl EarshotApp {
                 }
             }
             BucketEvent::Scanned { source, result } => {
+                self.bucket_activity.scan_ended(source);
                 self.panels.library.buckets.scanned(source, &result);
                 let quiet = self.bucket_quiet.remove(&source);
                 let name = self
@@ -123,9 +118,18 @@ impl EarshotApp {
             // (Hashed before, downloaded again: the tag writer is told here.)
             BucketEvent::Downloaded { url } => {
                 self.hasher.send(());
-                self.refresh_downloads();
-                if let Some(t) = self.index.tracks().iter().find(|t| t.path == url) {
-                    self.tagger.send(vec![t.id]);
+                // Just this track: the whole list is worked out again when the
+                // downloads asked for are all done (`BucketEvent::Fetched`), not
+                // once for each of them.
+                if let Some(id) = self
+                    .index
+                    .tracks()
+                    .iter()
+                    .find(|t| t.path == url)
+                    .map(|t| t.id)
+                {
+                    self.index.downloaded_now(id);
+                    self.tagger.send(vec![id]);
                 }
             }
             BucketEvent::Uploaded { url, outcome } => self.uploaded(url, outcome),
@@ -214,7 +218,7 @@ impl EarshotApp {
         } else {
             self.bucket_quiet.remove(&source);
         }
-        self.panels.library.buckets.scanning(source);
+        self.bucket_activity.scan_started(source);
         let (store, buckets, sink) = (
             self.lib.store.clone(),
             self.buckets.clone(),

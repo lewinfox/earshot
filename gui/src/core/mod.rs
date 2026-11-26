@@ -15,6 +15,7 @@ pub mod command;
 pub mod controller_audio;
 pub mod controllers;
 pub mod debug;
+pub mod delete;
 pub mod drives;
 pub mod edit;
 #[allow(dead_code)] // searched by the Vibe suggestion feature to come; tests use it

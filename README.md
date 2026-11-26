@@ -321,7 +321,7 @@ as you like, each under its own name.
     track as a local file without downloading it.
   - Its BPM and key once analysed, and what you set in _Edit metadata…_, as for a
     file in a folder (see _Tags_ above).
-  - The copy is uploaded once it has been left alone for two minutes and isn't on a
+  - The copy is uploaded once it has been left alone for 30 seconds and isn't on a
     deck, so analysing a track and then fixing its grid uploads it once. The bucket's
     icon has a light, and its pane a count, while tracks are waiting. What's waiting
     when earshot closes, or while it's offline, goes the next time, after the bucket
@@ -334,6 +334,12 @@ as you like, each under its own name.
     bucket unless it keeps versions.
   - A bucket track's metadata can only be edited once it's downloaded (_Edit
     metadata…_ is greyed out until then, in any bucket).
+  - **Deleting**: right-click → _Remove from the library_ asks whether to delete
+    the files too, wherever they are. A file on this computer goes to the system's
+    bin; a bucket's track is deleted from its bucket for good (only from a bucket
+    earshot may change), with its downloaded copy. _Don't ask again_ makes your
+    answer the rule (_Menu → Settings… → Analysis → Removing tracks from the
+    library_ changes it back).
 
 Without that, earshot only ever lists and reads, so give it a **read-only key**
 (to let it change the bucket, add `s3:PutObject` and `s3:DeleteObject` on the same

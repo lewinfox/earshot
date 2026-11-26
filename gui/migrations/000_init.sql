@@ -91,9 +91,11 @@ CREATE TABLE files (
   -- A bucket object's cached copy has changes the bucket hasn't got yet: earshot
   -- wrote its tags or stamped its audio hash (core/tagger.rs), and the copy is to be
   -- uploaded over the object (core/bucket/sync.rs), if the user lets earshot change
-  -- the bucket. Set when the copy is written; cleared when it has been uploaded
-  -- (with the object's new `etag` and `size`), or when a scan finds the object
-  -- changed in the bucket: what the bucket has wins.
+  -- the bucket. Not 0 while there are any: it counts the times the copy has been
+  -- written since the bucket last had it, so an upload only clears what it sent (a
+  -- copy written again while it was going up is still waiting). Cleared when the
+  -- copy has been uploaded (with the object's new `etag` and `size`), or when a scan
+  -- finds the object changed in the bucket: what the bucket has wins.
   unsent         INTEGER NOT NULL DEFAULT 0
 ) STRICT;
 CREATE INDEX files_track ON files(track_id);

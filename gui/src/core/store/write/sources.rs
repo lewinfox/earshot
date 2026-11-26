@@ -90,9 +90,7 @@ impl Writer {
     /// the first one's.
     fn check_bucket(&self, s: &NewSource) -> Result<()> {
         let bucket_of = |location: &std::path::Path| {
-            let url = location.to_string_lossy().into_owned();
-            let rest = url.strip_prefix("s3://")?;
-            Some(rest.split('/').next().unwrap_or(rest).to_string())
+            crate::core::bucket::BucketAt::parse(&location.to_string_lossy()).map(|at| at.bucket)
         };
         let Some(bucket) = s.location.as_deref().and_then(bucket_of) else {
             return Err(StoreError::Refused(
@@ -176,32 +174,47 @@ impl Writer {
     /// changes the bucket hasn't got yet.
     pub fn mark_unsent(&mut self, url: &str) -> Result<()> {
         self.conn.execute(
-            "UPDATE files SET unsent = 1 WHERE path = ?1 AND missing_since IS NULL",
+            "UPDATE files SET unsent = unsent + 1 WHERE path = ?1 AND missing_since IS NULL",
             [url.as_bytes()],
         )?;
         self.emit_unsent(Some(url.to_string()))
     }
 
     /// The cached copy was uploaded over its object, which now has this ETag and
-    /// size: recorded, so the next scan doesn't take the object for changed. Or
-    /// (`None`) the upload was given up on: the bucket's copy stays as it is.
-    pub fn sent(&mut self, url: &str, uploaded: Option<(Option<String>, i64)>) -> Result<()> {
-        match uploaded {
-            Some((etag, size)) => self.conn.execute(
-                "UPDATE files SET unsent = 0, etag = ?2, size = ?3, mtime_ns = ?4
-                 WHERE path = ?1",
-                params![url.as_bytes(), etag, size, now() * 1_000_000_000],
-            )?,
-            None => self.conn.execute(
-                "UPDATE files SET unsent = 0 WHERE path = ?1",
-                [url.as_bytes()],
-            )?,
-        };
+    /// size: recorded, so the next scan doesn't take the object for changed.
+    /// `writes`: what `files.unsent` said when the copy was read to be sent. If the
+    /// copy has been written again since, it's still waiting: this upload may not
+    /// have had that in it.
+    pub fn sent(&mut self, url: &str, etag: Option<String>, size: i64, writes: i64) -> Result<()> {
+        self.conn.execute(
+            "UPDATE files SET etag = ?2, size = ?3, mtime_ns = ?4,
+                    unsent = CASE WHEN unsent = ?5 THEN 0 ELSE unsent END
+             WHERE path = ?1",
+            params![url.as_bytes(), etag, size, now() * 1_000_000_000, writes],
+        )?;
         self.emit_unsent(None)
     }
 
+    /// An upload was given up on (the object changed in its bucket, or there's no
+    /// copy here to send any more): the bucket's copy stays as it is, and nothing is
+    /// waiting for it.
+    pub fn drop_unsent(&mut self, url: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE files SET unsent = 0 WHERE path = ?1",
+            [url.as_bytes()],
+        )?;
+        self.emit_unsent(None)
+    }
+
+    /// Say what's waiting to be uploaded, if that changed (or a copy was `written`,
+    /// which starts its wait again even when it was waiting already). A scan asks
+    /// after every batch it records, and mostly nothing has.
     fn emit_unsent(&mut self, written: Option<String>) -> Result<()> {
         let all = read::unsent(&self.conn)?;
+        if written.is_none() && self.unsent.as_ref() == Some(&all) {
+            return Ok(());
+        }
+        self.unsent = Some(all.clone());
         self.emit(StoreEvent::Unsent { all, written });
         Ok(())
     }

@@ -4,7 +4,8 @@
 //! - A copy that was written is uploaded once it has been left alone for a while
 //!   ([`Uploads::delay`]): writing it again starts the wait again, so a track that's
 //!   analysed and then has its grid fixed goes up once.
-//! - Not while it's on a deck: it may still be changing.
+//! - Not while it's on a deck: it may still be changing. Not while its bucket is
+//!   being read through either: the scan is to see the bucket as it was.
 //! - What was waiting when the app closed (or went offline) goes after its bucket
 //!   has been read through, so what another computer wrote meanwhile is seen first.
 //! - One that couldn't be sent is tried again later; the first failure is told.
@@ -26,14 +27,12 @@ pub(super) struct Uploads {
     pub delay: Duration,
     /// How long until one that couldn't be sent is tried again.
     retry: Duration,
-    /// Every object with changes waiting (`files.unsent`).
-    pub waiting: Vec<String>,
-    /// When each is to go.
+    /// When each object with changes waiting is to go. (Which are waiting is the
+    /// database's to say, `files.unsent`; the app's copy of that is the index's,
+    /// `LibraryIndex::waiting`.)
     due: HashMap<String, Instant>,
     /// Being uploaded now.
     busy: HashSet<String>,
-    /// Written again while being uploaded: waiting again once that's done.
-    again: HashSet<String>,
     /// A failure has been told since anything last got through.
     warned: bool,
 }
@@ -41,12 +40,10 @@ pub(super) struct Uploads {
 impl Default for Uploads {
     fn default() -> Self {
         Uploads {
-            delay: Duration::from_secs(120),
+            delay: Duration::from_secs(30),
             retry: Duration::from_secs(300),
-            waiting: vec![],
             due: HashMap::new(),
             busy: HashSet::new(),
-            again: HashSet::new(),
             warned: false,
         }
     }
@@ -57,14 +54,14 @@ impl EarshotApp {
     /// object whose copy was just written, which starts its wait (again).
     pub(super) fn unsent_changed(&mut self, all: Vec<String>, written: Option<String>) {
         let now = Instant::now();
+        let all: HashSet<String> = all.into_iter().collect();
         let up = &mut self.uploads;
         up.due.retain(|url, _| all.contains(url));
-        if let Some(url) = written {
-            if up.busy.contains(&url) {
-                up.again.insert(url);
-            } else {
-                up.due.insert(url, now + up.delay);
-            }
+        // (One being uploaded starts its wait when that's done: [`Self::uploaded`].)
+        if let Some(url) = written
+            && !up.busy.contains(&url)
+        {
+            up.due.insert(url, now + up.delay);
         }
         // Waiting from before (the app was closed, or offline): after the wait too,
         // unless its bucket is read through first ([`Self::upload_after_scan`]).
@@ -73,25 +70,24 @@ impl EarshotApp {
                 up.due.entry(url.clone()).or_insert(now + up.delay);
             }
         }
-        up.waiting = all;
-        self.index
-            .set_unsent(self.uploads.waiting.iter().cloned().collect());
-        self.buckets
-            .set_unsent(self.uploads.waiting.iter().cloned().collect());
+        // The bucket's icon and pane count them; the cache keeps their copies; the
+        // track list marks them.
         let mut counts: HashMap<SourceId, usize> = HashMap::new();
-        for url in &self.uploads.waiting {
+        for url in &all {
             if let Some(source) = self.buckets.source_of(url) {
                 *counts.entry(source).or_default() += 1;
             }
         }
-        self.panels.library.buckets.set_unsent(counts);
+        self.bucket_activity.set_waiting(counts);
+        self.buckets.set_unsent(all.clone());
+        self.index.set_unsent(all);
     }
 
     /// A bucket was read through: what's waiting for it can go now (what the bucket
     /// changed meanwhile has been seen, and isn't waiting any more).
     pub(super) fn upload_after_scan(&mut self, source: SourceId) {
         let now = Instant::now();
-        for url in &self.uploads.waiting {
+        for url in self.index.waiting() {
             if self.buckets.source_of(url) == Some(source) && !self.uploads.busy.contains(url) {
                 self.uploads.due.insert(url.clone(), now);
             }
@@ -104,6 +100,21 @@ impl EarshotApp {
             return;
         }
         let now = Instant::now();
+        let room = self.uploads.busy.len() < AT_ONCE;
+        // (Only then is it worth asking what's on the decks: this runs each frame
+        // for as long as anything waits.)
+        if room && self.uploads.due.values().any(|at| *at <= now) {
+            self.start_uploads(now);
+        }
+        // No frames come while nothing moves: wake up for the next one.
+        if let Some(next) = self.uploads.due.values().min() {
+            let wait = next.saturating_duration_since(now);
+            ctx.request_repaint_after(wait.max(Duration::from_secs(1)));
+        }
+    }
+
+    /// Start uploading what was due by `now`, as far as there's room.
+    fn start_uploads(&mut self, now: Instant) {
         // On a deck: it waits until it's off.
         let loaded: HashSet<String> = self
             .player
@@ -116,11 +127,18 @@ impl EarshotApp {
             .flat_map(|t| [Some(t.path.clone()), t.remote.clone()])
             .flatten()
             .collect();
+        // Its bucket being read through: it waits for that, which may find the
+        // object changed (and an upload done meanwhile would look like a change to
+        // the scan, which lists the bucket first).
+        let scanning = |url: &str| {
+            let source = self.buckets.source_of(url);
+            source.is_some_and(|s| self.bucket_activity.is_scanning(s))
+        };
         let mut ready: Vec<String> = self
             .uploads
             .due
             .iter()
-            .filter(|(url, at)| **at <= now && !loaded.contains(*url))
+            .filter(|(url, at)| **at <= now && !loaded.contains(*url) && !scanning(url))
             .map(|(url, _)| url.clone())
             .collect();
         ready.sort();
@@ -136,23 +154,21 @@ impl EarshotApp {
                 sink(Event::Bucket(BucketEvent::Uploaded { url, outcome }));
             });
         }
-        // No frames come while nothing moves: wake up for the next one.
-        if let Some(next) = self.uploads.due.values().min() {
-            let wait = next.saturating_duration_since(now);
-            ctx.request_repaint_after(wait.max(Duration::from_secs(1)));
-        }
     }
 
     /// An upload finished ([`BucketEvent::Uploaded`]).
     pub(super) fn uploaded(&mut self, url: String, outcome: Outcome) {
         self.uploads.busy.remove(&url);
-        let again = self.uploads.again.remove(&url);
+        // Written again while it was going up (the upload only cleared what it
+        // sent), or it couldn't be sent: it's still waiting.
+        let waiting = self.index.waiting().contains(&url);
         match outcome {
             Outcome::Sent | Outcome::Nothing => {
                 self.uploads.warned = false;
-                // Written while it was going up: that's waiting now.
-                if again {
-                    self.lib.store.send(StoreCmd::MarkUnsent(url));
+                if waiting {
+                    self.uploads
+                        .due
+                        .insert(url, Instant::now() + self.uploads.delay);
                 }
             }
             // The bucket's copy is another one now: read what it has.
@@ -163,9 +179,11 @@ impl EarshotApp {
                 }
             }
             Outcome::Failed(e) => {
-                self.uploads
-                    .due
-                    .insert(url, Instant::now() + self.uploads.retry);
+                if waiting {
+                    self.uploads
+                        .due
+                        .insert(url, Instant::now() + self.uploads.retry);
+                }
                 if !self.uploads.warned {
                     self.uploads.warned = true;
                     self.notify(
@@ -185,13 +203,15 @@ impl EarshotApp {
         if !self.buckets.writable(source) {
             return;
         }
-        let present = self.buckets.cache.present();
+        // (Which are downloaded: as the index has it, `Self::refresh_downloads`,
+        // rather than another look through the cache folder. The tag writer checks
+        // for the copy itself.)
         let ids: Vec<i64> = self
             .index
             .tracks()
             .iter()
+            .filter(|t| self.index.downloaded(t.id) == Some(true))
             .filter(|t| self.buckets.source_of(&t.path) == Some(source))
-            .filter(|t| present.contains(&self.buckets.cache.path(&t.path)))
             .map(|t| t.id)
             .collect();
         if !ids.is_empty() {

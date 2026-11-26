@@ -51,6 +51,19 @@ use super::track::TrackId;
 /// The scheme of a bucket object's URL.
 pub const SCHEME: &str = "s3";
 
+/// Whether a track's path (or a folder's) is in a bucket: an `s3://` URL, not a
+/// path on this computer. The one test of that, for everything outside the
+/// database (inside it: `store::read::REMOTE`).
+pub fn in_bucket(path: &str) -> bool {
+    after_scheme(path).is_some()
+}
+
+/// A bucket URL without its `s3://`: the bucket, then a slash and the key or prefix.
+/// Every reading of such a URL starts here.
+fn after_scheme(url: &str) -> Option<&str> {
+    url.strip_prefix(SCHEME)?.strip_prefix("://")
+}
+
 /// The most the cache of downloaded tracks may take, GB, until it's set
 /// (`settings::S3_CACHE_GB`).
 pub const CACHE_GB_DEFAULT: f64 = 20.0;
@@ -77,7 +90,7 @@ impl BucketAt {
 
     /// From a source's location, or an object's URL (the key is then the prefix).
     pub fn parse(url: &str) -> Option<BucketAt> {
-        let rest = url.strip_prefix("s3://")?;
+        let rest = after_scheme(url)?;
         let (bucket, prefix) = rest.split_once('/').unwrap_or((rest, ""));
         (!bucket.is_empty()).then(|| BucketAt::new(bucket, prefix))
     }
@@ -106,8 +119,44 @@ impl BucketAt {
 
 /// An object URL's bucket and key.
 fn split_url(url: &str) -> Option<(&str, &str)> {
-    let (bucket, key) = url.strip_prefix("s3://")?.split_once('/')?;
+    let (bucket, key) = after_scheme(url)?.split_once('/')?;
     (!bucket.is_empty() && !key.is_empty()).then_some((bucket, key))
+}
+
+/// What the app's buckets are doing now: which are being read through, and how many
+/// tracks of each have changes waiting to be uploaded. The app owns the one copy
+/// (and is all that changes it); the upload queue and the buckets' panes and icons
+/// read it.
+#[derive(Default)]
+pub struct Activity {
+    scanning: HashSet<SourceId>,
+    waiting: HashMap<SourceId, usize>,
+}
+
+impl Activity {
+    /// A bucket is being read through.
+    pub fn scan_started(&mut self, source: SourceId) {
+        self.scanning.insert(source);
+    }
+
+    /// It has been, or couldn't be.
+    pub fn scan_ended(&mut self, source: SourceId) {
+        self.scanning.remove(&source);
+    }
+
+    pub fn is_scanning(&self, source: SourceId) -> bool {
+        self.scanning.contains(&source)
+    }
+
+    /// How many of each bucket's tracks have changes waiting to be uploaded.
+    pub fn set_waiting(&mut self, counts: HashMap<SourceId, usize>) {
+        self.waiting = counts;
+    }
+
+    /// How many of this bucket's tracks have changes waiting to be uploaded.
+    pub fn waiting(&self, source: SourceId) -> usize {
+        self.waiting.get(&source).copied().unwrap_or(0)
+    }
 }
 
 /// What the user fills in to add a bucket (or change one's name, service or key).
@@ -1036,7 +1085,8 @@ pub enum BucketEvent {
     Downloaded { url: String },
     /// Tracks asked to be downloaded ([`Buckets::download`]) have been, or couldn't be.
     Fetched { done: usize, failed: Vec<String> },
-    /// Downloads were removed from the cache (its limit changed).
+    /// Downloads were removed from the cache (its limit changed, or room was made
+    /// for a new one).
     CacheChanged,
     /// What was waiting for an object was uploaded over it, or wasn't ([`sync`]).
     Uploaded { url: String, outcome: sync::Outcome },
@@ -1073,6 +1123,12 @@ struct Entry {
 }
 
 impl Entry {
+    /// Whether earshot may change this bucket (the user's switch): the one place
+    /// that's read, behind [`sync::writable`] and [`Buckets::writable`].
+    fn writable(&self) -> bool {
+        self.config.writable
+    }
+
     fn client(&self) -> Result<Arc<Client>, String> {
         let mut client = self.client.lock().unwrap();
         if let Some(c) = &*client {
@@ -1186,10 +1242,15 @@ fn download(e: &Entry, key: &str, url: &str, path: &Path) -> Result<(), String> 
     }) {
         Ok(size) => {
             e.cache.usage.fetch_add(size, Ordering::Relaxed);
-            if e.cache.usage() > e.cache.limit() {
+            let over = e.cache.usage() > e.cache.limit();
+            if over {
                 e.cache.tidy(Some(path));
             }
             (e.tell)(BucketEvent::Downloaded { url: url.into() });
+            // Room was made for it: other downloads have gone.
+            if over {
+                (e.tell)(BucketEvent::CacheChanged);
+            }
             Ok(())
         }
         Err(err) => {
@@ -1316,7 +1377,7 @@ impl Buckets {
 
     /// Whether earshot may change this source's bucket.
     pub fn writable(&self, source: SourceId) -> bool {
-        self.entry(source).is_ok_and(|e| e.config.writable)
+        self.entry(source).is_ok_and(|e| e.writable())
     }
 
     /// Download these objects to the cache, one after another, in the background:

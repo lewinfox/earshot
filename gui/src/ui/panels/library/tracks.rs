@@ -241,11 +241,12 @@ pub fn track_menu(ui: &mut Ui, sel: &[TrackId], v: &CoreView, at: MenuAt, out: &
     if ui
         .button(format!("{} from the library", count("Remove", n)))
         .on_hover_text(
-            "The file stays on disk, and a rescan doesn't add it back. Undo puts it back.",
+            "A rescan doesn't add it back, and Undo puts it back. Asks first, and \
+             whether to delete the files too.",
         )
         .clicked()
     {
-        out.push(EditCmd::RemoveFromLibrary(sel.to_vec()).into());
+        out.push(LibraryCmd::AskRemove(sel.to_vec()).into());
         ui.close();
     }
     ui.separator();
@@ -343,7 +344,7 @@ fn bucket_items(ui: &mut Ui, sel: &[TrackId], v: &CoreView, out: &mut Vec<Comman
     let urls: Vec<(TrackId, Location)> = sel
         .iter()
         .filter_map(|&id| Some((id, v.lib.get(id)?.path.clone())))
-        .filter(|(_, p)| p.starts_with("s3://"))
+        .filter(|(_, p)| crate::core::bucket::in_bucket(p))
         .map(|(id, p)| (id, Location::Url(p)))
         .collect();
     if urls.is_empty() {
