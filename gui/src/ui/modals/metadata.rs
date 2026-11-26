@@ -1,12 +1,14 @@
 //! The metadata editor: title, artist, album, genre, comment, key, rating, colour and
 //! tags of one track or many. With many, a field the tracks don't agree on shows as
 //! mixed, and Save changes only the fields touched. Values are saved as the user's
-//! (`track_meta` source 'user'), so a rescan keeps them; nothing is written to the
-//! files. Saving is one undo step (`EditCmd::Set`).
+//! (`track_meta` source 'user'), so a rescan keeps them. Saving is one undo step
+//! (`EditCmd::Set`). The title, artist, album, genre and key then go into the files'
+//! tags too (`core::tagger`); the rest is only earshot's.
 //!
 //! Beside each text field: "edited" when it's the user's value, with "Revert" to go
-//! back to the file's (by clearing the user's), or "file" when it's the file's. That
-//! comes from the Store just after the editor opens ([`MetaEditor::set_sources`]).
+//! back to what the file said before (by clearing the user's), or "file" when it's
+//! the file's. That comes from the Store just after the editor opens
+//! ([`MetaEditor::set_sources`]).
 
 use std::collections::HashMap;
 
@@ -21,7 +23,7 @@ use crate::ui::theme::{CUE_PALETTE, THEME, rgb};
 use crate::ui::widgets::Button;
 
 /// The window's title, which is also its id.
-pub const TITLE: &str = "Edit tracks";
+pub const TITLE: &str = "Edit metadata";
 
 #[derive(Default)]
 pub struct MetaEditor {
@@ -212,9 +214,12 @@ impl MetaEditor {
             });
         ui.add_space(4.0);
         ui.label(
-            RichText::new("Empty text shows the file's own value. Files aren't changed.")
-                .small()
-                .color(THEME.muted),
+            RichText::new(
+                "Title, artist, album, genre and key are written into the files' tags. \
+                 Empty text shows the file's own value.",
+            )
+            .small()
+            .color(THEME.muted),
         );
         ui.add_space(6.0);
         let mut done = false;

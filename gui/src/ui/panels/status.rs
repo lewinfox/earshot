@@ -9,6 +9,7 @@ use egui::{RichText, Ui};
 
 use super::{Cx, Panel};
 use crate::core::command::{AppCmd, Command, ViewCmd};
+use crate::core::edit::EditCmd;
 use crate::core::index::LibraryCmd;
 use crate::core::jobs::Running;
 use crate::core::notice::{Level, Notice};
@@ -74,6 +75,18 @@ pub struct TopBar<'a> {
     /// What undo and redo would do ("edit title"), if anything.
     pub undo: Option<String>,
     pub redo: Option<String>,
+    /// The tracks selected in the library, for "Edit metadata…".
+    pub selected: Vec<crate::core::track::TrackId>,
+}
+
+/// What opens the metadata editor on `n` tracks is called: in the Edit menu and the
+/// track menu.
+pub fn edit_metadata_label(n: usize) -> String {
+    if n > 1 {
+        format!("Edit metadata of {n} tracks…")
+    } else {
+        "Edit metadata…".to_string()
+    }
 }
 
 /// Between the top bar's groups.
@@ -243,6 +256,16 @@ impl TopBar<'_> {
                             cx.send(cmd);
                             ui.close();
                         }
+                    }
+                    ui.separator();
+                    let n = self.selected.len();
+                    if ui
+                        .add_enabled(n > 0, egui::Button::new(edit_metadata_label(n)))
+                        .on_disabled_hover_text("Select tracks in the library first")
+                        .clicked()
+                    {
+                        cx.send(EditCmd::Editor(self.selected.clone()));
+                        ui.close();
                     }
                 });
             }

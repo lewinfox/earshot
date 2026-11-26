@@ -163,7 +163,11 @@ impl EarshotApp {
                     self.quick.send(ids);
                 }
             }
-            StoreEvent::TracksChanged(tracks) => self.index.patch(tracks),
+            StoreEvent::TracksChanged(tracks) => {
+                // What's shown goes into the files' tags (BPM and key).
+                self.tagger.send(tracks.iter().map(|t| t.id).collect());
+                self.index.patch(tracks)
+            }
             StoreEvent::Previews(p) => {
                 for (id, bytes) in p {
                     self.panels.library.media.set_preview(id, bytes);

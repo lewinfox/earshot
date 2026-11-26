@@ -216,7 +216,7 @@ pub fn scan_file(store: &Store, path: &Path) -> Result<(), StoreError> {
 }
 
 /// (size, modified time in ns): how a scan tells a file has changed.
-fn stamp(meta: &std::fs::Metadata) -> (i64, i64) {
+pub(super) fn stamp(meta: &std::fs::Metadata) -> (i64, i64) {
     let mtime_ns = meta
         .modified()
         .ok()
@@ -315,7 +315,7 @@ pub fn quick_analyse(store: &Store, id: i64) -> Result<bool, String> {
 
 /// Linux's idle CPU and disk classes for the calling thread: hashing reads whole
 /// files, and mustn't get in the way of playback.
-fn idle_priority() {
+pub(super) fn idle_priority() {
     #[cfg(target_os = "linux")]
     // SAFETY: plain syscalls on the calling thread (pid/who 0) with valid args.
     unsafe {

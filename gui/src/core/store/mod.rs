@@ -872,6 +872,16 @@ impl Reader {
         self.with(|c| read::track_location(c, id))
     }
 
+    /// One track's `track_meta` fields as each source has them: field → sources,
+    /// strongest first.
+    pub fn meta(&self, id: i64) -> Result<std::collections::HashMap<String, Sources>> {
+        self.with(|c| {
+            Ok(read::meta_sources(c, &[id])?
+                .remove(&id)
+                .unwrap_or_default())
+        })
+    }
+
     /// A track's local file, for what needs one (the tempo lock tool, revealing it
     /// in the file manager); an error for audio that's elsewhere.
     pub fn track_path(&self, id: i64) -> Result<PathBuf> {
@@ -992,6 +1002,18 @@ impl Reader {
         root: &str,
     ) -> Result<std::collections::HashMap<String, (i64, Option<String>)>> {
         self.with(|c| read::objects(c, root))
+    }
+
+    /// A file's (size, mtime in ns) as the library last saw it.
+    pub fn file_stamp(&self, path: &std::path::Path) -> Result<Option<(i64, i64)>> {
+        self.with(|c| {
+            Ok(c.query_row(
+                "SELECT size, mtime_ns FROM files WHERE path = ?1",
+                [path_bytes(path)],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?)
+        })
     }
 
     /// Every file the library knows: path bytes → (size, mtime in ns).

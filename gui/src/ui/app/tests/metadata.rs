@@ -1,4 +1,4 @@
-//! The metadata editor through its window: opened from the track menu's "Edit info…",
+//! The metadata editor through its window: opened from the track menu's "Edit metadata…",
 //! a typed title saved and undone with Ctrl+Z, "edited" and Revert back to the file's
 //! value, and a bulk edit that leaves the mixed fields alone.
 
@@ -35,10 +35,10 @@ fn edit_info_saves_undoes_and_reverts() {
     let file_title = title(&h, ids[0]);
     let title_now = |a: &EarshotApp| a.index.get(ids[0]).unwrap().title.clone();
 
-    // Right-click the row, "Edit info…".
+    // Right-click the row, "Edit metadata…".
     h.get_by_label(&file_title).click_secondary();
     steps(&mut h, 2);
-    h.get_by_label("Edit info…").click();
+    h.get_by_label("Edit metadata…").click();
     steps(&mut h, 2);
     assert!(h.state().modals.is_open(Modal::Metadata));
     sources_shown(&mut h, "file");
@@ -112,4 +112,63 @@ fn edit_info_saves_undoes_and_reverts() {
     settle_until(&mut h, |a| {
         t(a, 1).rating.is_none() && t(a, 2).rating.is_none()
     });
+}
+
+/// What the editor saves goes into the file's tags (`core::tagger`), an undo takes
+/// it out again, and a file that can't be written is left alone.
+#[test]
+fn edits_are_written_to_the_files_tags() {
+    use earshot_engine::decode::read_tags;
+    let mut h = start("edit-writes-tags");
+    let ids = ids(&h);
+    let path_of = |h: &H, i: usize| PathBuf::from(&h.state().index.get(ids[i]).unwrap().path);
+    let (path, locked) = (path_of(&h, 0), path_of(&h, 1));
+    // The fixture files are shared and read-only: this test's own copy of one, which
+    // the library then has to look at again (it's a changed file).
+    let bytes = std::fs::read(&path).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    std::fs::write(&path, &bytes).unwrap();
+    h.state_mut().dispatch(LibraryCmd::Rescan.into());
+    settle(&mut h);
+    let tags = |p: &Path| read_tags(&p.into()).unwrap();
+    assert_eq!((tags(&path).title, tags(&path).key), (None, None));
+
+    let set = |h: &mut H, values: Vec<(Field, Option<Value>)>| {
+        h.state_mut().dispatch(
+            EditCmd::Set {
+                tracks: vec![ids[0], ids[1]],
+                values,
+            }
+            .into(),
+        );
+    };
+    set(
+        &mut h,
+        vec![
+            (Field::Title, Some(Value::Text("Renamed".into()))),
+            (Field::Key, Some(Value::Text("Am".into()))),
+        ],
+    );
+    settle_until(&mut h, |a| a.index.get(ids[0]).unwrap().title == "Renamed");
+    settle(&mut h);
+    let now = tags(&path);
+    assert_eq!(now.title.as_deref(), Some("Renamed"));
+    // As the library shows it.
+    assert_eq!(now.key.as_deref(), Some("8A"));
+    // The same audio, so the same track: a scan finds nothing changed.
+    let audio = |b: &[u8]| b[44..44 + 4096].to_vec();
+    assert_eq!(audio(&std::fs::read(&path).unwrap()), audio(&bytes));
+    h.state_mut().dispatch(LibraryCmd::Rescan.into());
+    settle(&mut h);
+    assert_eq!(h.state().index.get(ids[0]).unwrap().title, "Renamed");
+    assert_eq!(super::ids(&h), ids);
+    // The read-only file is as it was.
+    assert_eq!(tags(&locked).title, None);
+    assert_eq!(h.state().index.get(ids[1]).unwrap().title, "Renamed");
+
+    // Undo: the title earshot wrote comes out of the file again.
+    h.state_mut().dispatch(Command::Undo);
+    settle_until(&mut h, |a| a.index.get(ids[0]).unwrap().title != "Renamed");
+    settle(&mut h);
+    assert_eq!(tags(&path).title, None);
 }
