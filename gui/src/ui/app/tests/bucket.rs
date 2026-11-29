@@ -114,7 +114,7 @@ fn a_bucket_is_added_browsed_and_downloaded_from_when_a_track_is_loaded() {
     assert_eq!(h.state().prefs.layout().source, Some(pane));
     steps(&mut h, 3);
     let icons = |a: &EarshotApp| -> Vec<(Pane, String)> {
-        let items = a.panels.library.buckets.stack_items(&a.bucket_activity);
+        let items = a.panels.library.buckets.stack_items(&a.buckets.activity());
         items.iter().map(|i| (i.id, i.icon.to_string())).collect()
     };
     assert_eq!(icons(h.state()), [(pane, "GB".to_string())]);
@@ -433,6 +433,74 @@ fn a_buckets_pane_filters_its_tracks_by_artist_and_genre() {
     steps(&mut h, 3);
     assert_eq!(shown(&h), ["One", "Three", "Two"]);
     assert_eq!(filters(&h), none());
+
+    // The browse knob steps through it as through any source: the sources, then the
+    // pane's rows, then the track list, and back out the same way.
+    use crate::ui::panels::library::buckets::BucketRow;
+    use crate::ui::panels::library::{Level, TreeKey};
+    let at = |h: &H| {
+        let l = &h.state().panels.library;
+        let row = match &l.tree_cursor {
+            Some(TreeKey::Bucket(_, row)) => Some(row.clone()),
+            _ => None,
+        };
+        (l.level, row)
+    };
+    let nav = |h: &mut H, cmd: ViewCmd| {
+        h.state_mut().dispatch(cmd.into());
+        steps(h, 3);
+    };
+    // (The row clicked last has the knob.)
+    assert_eq!(at(&h), (Level::Tree, Some(BucketRow::All)));
+    nav(&mut h, ViewCmd::PaneStep(1));
+    assert_eq!(at(&h).0, Level::List);
+    nav(&mut h, ViewCmd::PaneStep(-1));
+    assert_eq!(at(&h), (Level::Tree, Some(BucketRow::All)));
+    nav(&mut h, ViewCmd::PaneStep(-1));
+    assert_eq!(at(&h).0, Level::Sources);
+    nav(&mut h, ViewCmd::PaneStep(1));
+    assert_eq!(at(&h), (Level::Tree, Some(BucketRow::All)));
+    // Turned onto an artist (the branch is open), its tracks are listed.
+    nav(&mut h, ViewCmd::Browse(2));
+    assert_eq!(
+        at(&h),
+        (Level::Tree, Some(BucketRow::Artist("Daft".into())))
+    );
+    assert_eq!(shown(&h), ["One", "Two"]);
+    render(&mut h, "bucket-knob");
+    // Into its tracks, and back to it; back again closes its branch; then the sources.
+    nav(&mut h, ViewCmd::PaneStep(1));
+    assert_eq!(at(&h).0, Level::List);
+    nav(&mut h, ViewCmd::PaneStep(-1));
+    assert_eq!(
+        at(&h),
+        (Level::Tree, Some(BucketRow::Artist("Daft".into())))
+    );
+    nav(&mut h, ViewCmd::PaneStep(-1));
+    assert_eq!(at(&h), (Level::Tree, Some(BucketRow::Artists)));
+    assert!(h.query_by_label("Daft  (2)").is_none());
+    // A branch opens onto its first row.
+    nav(&mut h, ViewCmd::PaneStep(1));
+    assert_eq!(
+        at(&h),
+        (Level::Tree, Some(BucketRow::Artist("Daft".into())))
+    );
+    // Pressed while it's open, it closes, as a click on it does: the knob stays.
+    nav(&mut h, ViewCmd::Browse(-1));
+    assert_eq!(at(&h), (Level::Tree, Some(BucketRow::Artists)));
+    h.get_by_label("Daft  (2)");
+    nav(&mut h, ViewCmd::PaneStep(1));
+    assert_eq!(at(&h), (Level::Tree, Some(BucketRow::Artists)));
+    assert!(h.query_by_label("Daft  (2)").is_none());
+    nav(&mut h, ViewCmd::PaneStep(-1));
+    assert_eq!(at(&h).0, Level::Sources);
+    // From a list the knob didn't come to by a row (it was clicked): back is still
+    // to the pane's rows, not past them to the sources.
+    let lib = &mut h.state_mut().panels.library;
+    lib.level = Level::List;
+    lib.tree_cursor = None;
+    nav(&mut h, ViewCmd::PaneStep(-1));
+    assert_eq!(at(&h), (Level::Tree, Some(BucketRow::All)));
 }
 
 /// The same audio in the music folder and in a bucket: two rows until the bucket's
@@ -558,7 +626,7 @@ fn a_writable_buckets_tracks_are_stamped_tagged_and_uploaded() {
     use std::time::Duration;
 
     let mut h = start("bucket-write");
-    h.state_mut().uploads.delay = Duration::ZERO;
+    h.state().buckets.set_upload_delay(Duration::ZERO);
     let service = fake::Service::start("test-app-bucket-write");
     service.put("sets/Tune.mp3", &silent_mp3(40, "tune"));
     service.put("sets/Other.mp3", &silent_mp3(40, "other"));
@@ -673,7 +741,9 @@ fn a_writable_buckets_tracks_are_stamped_tagged_and_uploaded() {
     assert!(stamped(&service).is_some());
 
     // And straight away, whatever the wait is: only a BPM waits.
-    h.state_mut().uploads.delay = Duration::from_secs(3600);
+    h.state()
+        .buckets
+        .set_upload_delay(Duration::from_secs(3600));
     set(&mut h, "Again");
     settle_until(&mut h, |_| has(&service, "Again"));
     settle(&mut h);
@@ -715,7 +785,7 @@ fn a_writable_buckets_tracks_are_stamped_tagged_and_uploaded() {
     h.get_by_label("Cancel").click();
     steps(&mut h, 2);
     let tip = |a: &EarshotApp| {
-        a.panels.library.buckets.stack_items(&a.bucket_activity)[0]
+        a.panels.library.buckets.stack_items(&a.buckets.activity())[0]
             .tip
             .to_string()
     };
@@ -728,9 +798,10 @@ fn a_writable_buckets_tracks_are_stamped_tagged_and_uploaded() {
     // An upload that's done while the copy is still waiting (it was written again
     // as it went up, and an upload only clears what it sent) leaves it to go again.
     // (Not while its bucket is being read through: the scan is all that's started.)
-    h.state_mut().uploads.due.remove(&url);
+    h.state().buckets.forget_due(&url);
     h.state_mut().dispatch(BucketCmd::Scan(source).into());
-    h.state_mut()
+    h.state()
+        .buckets
         .uploaded(url.clone(), crate::core::bucket::sync::Outcome::Sent);
     h.step();
     assert_eq!(crate::core::background::pending(), 1);
@@ -820,7 +891,9 @@ fn removing_tracks_offers_to_delete_their_files() {
 
     // And the files: gone from the bucket and from the disk. One with changes
     // waiting to go up has none waiting once it's gone.
-    h.state_mut().uploads.delay = std::time::Duration::from_secs(3600);
+    h.state()
+        .buckets
+        .set_upload_delay(std::time::Duration::from_secs(3600));
     let url = tune_url.clone();
     h.state()
         .lib

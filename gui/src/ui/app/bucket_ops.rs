@@ -83,22 +83,21 @@ impl EarshotApp {
                     );
                 }
             }
-            BucketEvent::Scanned { source, result } => {
-                self.bucket_activity.scan_ended(source);
+            BucketEvent::Scanned {
+                source,
+                result,
+                quiet,
+            } => {
                 self.panels.library.buckets.scanned(source, &result);
-                let quiet = self.bucket_quiet.remove(&source);
                 let name = self
                     .sources
                     .iter()
                     .find(|s| s.id == source)
                     .map_or("the bucket".to_string(), |s| s.name.clone());
                 match result {
-                    // What was waiting for it can go up now, and what's downloaded
-                    // from it is looked at for tags to write.
-                    Ok(_) => {
-                        self.upload_after_scan(source);
-                        self.retag_bucket(source);
-                    }
+                    // What's downloaded from it is looked at for tags to write. (What
+                    // was waiting for it goes up now: `bucket::uploads`.)
+                    Ok(_) => self.retag_bucket(source),
                     Err(e) if quiet => eprintln!("s3: reading {name}: {e}"),
                     Err(e) => self.notify(Level::Warning, format!("Couldn't read {name}: {e}")),
                 }
@@ -111,14 +110,16 @@ impl EarshotApp {
             BucketEvent::Downloaded { url } => {
                 let track = self.index.tracks().iter().find(|t| t.path == url);
                 match track.map(|t| t.id) {
-                    Some(id) if self.settings.quick_analyse_new => self.quick.send(Quick {
-                        tracks: vec![id],
-                        again: false,
-                    }),
-                    _ => self.hasher.send(()),
+                    Some(id) if self.settings.quick_analyse_new => {
+                        self.work.analyse(vec![id], false)
+                    }
+                    _ => self.work.hash(),
                 }
             }
-            BucketEvent::Uploaded { url, outcome } => self.uploaded(url, outcome),
+            BucketEvent::UploadFailing(e) => self.notify(
+                Level::Warning,
+                format!("Couldn't upload to the bucket ({e}). It will be tried again."),
+            ),
             BucketEvent::Fetched { done, failed } => {
                 if let n @ 1.. = failed.len() {
                     let text = format!(
@@ -171,6 +172,7 @@ impl EarshotApp {
         self.online = online;
         self.panels.library.buckets.set_online(online);
         self.index.set_online(online);
+        self.buckets.set_online(online);
         if online {
             self.scan_buckets(true);
         }
@@ -179,21 +181,39 @@ impl EarshotApp {
     /// List a bucket again and read what's new or changed, in the background.
     /// `quiet`: not asked for by the user, so a failure is only logged.
     pub(super) fn scan_bucket(&mut self, source: SourceId, quiet: bool) {
-        if quiet {
-            self.bucket_quiet.insert(source);
-        } else {
-            self.bucket_quiet.remove(&source);
+        self.buckets.scan(source, quiet);
+    }
+
+    /// What's waiting to be uploaded changed (`StoreEvent::Unsent`): the uploads go
+    /// by it (`bucket::uploads`), and the track list marks them.
+    pub(super) fn unsent_changed(
+        &mut self,
+        all: Vec<String>,
+        written: Option<crate::core::store::Written>,
+    ) {
+        self.index.set_unsent(all.iter().cloned().collect());
+        self.buckets.unsent_changed(all, written);
+    }
+
+    /// The tracks of a bucket that earshot may change, that are downloaded: the tag
+    /// writer looks at each (its audio hash to stamp, tags that aren't what's shown).
+    fn retag_bucket(&mut self, source: SourceId) {
+        if !self.buckets.writable(source) {
+            return;
         }
-        self.bucket_activity.scan_started(source);
-        let (store, buckets, sink) = (
-            self.lib.store.clone(),
-            self.buckets.clone(),
-            self.sink.clone(),
-        );
-        crate::core::background::spawn("earshot-s3-scan", move || {
-            let result = bucket::scan(&store, &buckets, source);
-            sink(Event::Bucket(BucketEvent::Scanned { source, result }));
-        });
+        // (Which are downloaded: as the tracks say. The tag writer checks for the
+        // copy itself.)
+        let ids: Vec<i64> = self
+            .index
+            .tracks()
+            .iter()
+            .filter(|t| self.index.downloaded(t.id) == Some(true))
+            .filter(|t| self.buckets.source_of(&t.path) == Some(source))
+            .map(|t| t.id)
+            .collect();
+        if !ids.is_empty() {
+            self.work.tags(ids);
+        }
     }
 
     /// Read every bucket through again. Not while the computer is offline, unless

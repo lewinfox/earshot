@@ -473,6 +473,7 @@ impl Rig {
             1_000_000_000,
             Arc::new(MemorySecrets::default()),
             Jobs::default(),
+            crate::core::work::Work::start(store.clone()),
             Arc::new(move |e| tell.lock().unwrap().push(e)),
         );
         Rig {

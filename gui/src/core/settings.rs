@@ -45,7 +45,7 @@ pub const SAMPLER: &str = "sampler.slots";
 pub const IMPORT_WITHOUT_ASKING: &str = "import.without_asking";
 
 /// Give tracks new to the library a quick grid in the background
-/// (`library::QuickAnalyser`). On until it's turned off.
+/// (`Work::analyse`). On until it's turned off.
 pub const QUICK_ANALYSE_NEW: &str = "analysis.quick_new_tracks";
 
 /// Look through the music folders and the buckets for what's new or changed when

@@ -111,7 +111,7 @@ impl EarshotApp {
                 copy_to,
             } => {
                 let roots = self.roots();
-                let (store, hasher) = (self.lib.store.clone(), self.hasher.clone());
+                let (store, work) = (self.lib.store.clone(), self.work.clone());
                 // Off a stick: copied into `copy_to` under the stick's name, and the
                 // stick held (red) meanwhile.
                 let stick = source.location.as_deref().and_then(|at| {
@@ -197,7 +197,7 @@ impl EarshotApp {
                         sink(Event::Command(LibraryCmd::Rescan.into()));
                     }
                     // New files need their audio hashes worked out.
-                    hasher.send(());
+                    work.hash();
                     send(ExternalEvent::Imported { source: id, result })
                 });
             }
@@ -465,11 +465,7 @@ impl EarshotApp {
             .filter_map(|j| j.0.location.as_deref())
             .filter_map(|at| self.hold_drive(at))
             .collect();
-        let (store, hasher, sink) = (
-            self.lib.store.clone(),
-            self.hasher.clone(),
-            self.sink.clone(),
-        );
+        let (store, work, sink) = (self.lib.store.clone(), self.work.clone(), self.sink.clone());
         let job = self.jobs.start("Importing tracks");
         crate::core::background::spawn("earshot-external", move || {
             let mut now: HashMap<TrackId, TrackId> = HashMap::new();
@@ -526,7 +522,7 @@ impl EarshotApp {
                 sink(Event::External(ExternalEvent::Relist(source.id)));
             }
             drop(holds);
-            hasher.send(());
+            work.hash();
             if copied_any {
                 sink(Event::Command(LibraryCmd::Rescan.into()));
             }

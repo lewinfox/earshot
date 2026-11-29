@@ -1733,6 +1733,9 @@ fn browsing_with_the_knob() {
     let at = rows.iter().position(|(id, _)| *id == folder).unwrap() as i32;
     nav(&mut h, ViewCmd::Browse(at));
     assert_eq!(lib(&h), (Level::Tree, Some(folder)));
+    // (It's open: pressed, it closes, as a click on it does, and the knob stays.)
+    nav(&mut h, ViewCmd::PaneStep(1));
+    assert_eq!(lib(&h), (Level::Tree, Some(folder)));
     nav(&mut h, ViewCmd::PaneStep(1));
     assert_eq!(lib(&h), (Level::Tree, Some(inner)));
     assert_eq!(showing(&h), Scope::Collection(inner));

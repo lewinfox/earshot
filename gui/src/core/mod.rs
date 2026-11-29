@@ -61,6 +61,7 @@ pub mod trim;
 #[cfg(target_os = "macos")]
 pub mod usb;
 pub mod view;
+pub mod work;
 pub mod worker_client;
 pub mod worker_env;
 

@@ -39,7 +39,7 @@ use crate::core::edit;
 use crate::core::history::{DeckNow, History, PlayEvent};
 use crate::core::index::{LibraryCmd, LibraryIndex};
 use crate::core::keymap::{self, Keymap};
-use crate::core::library::{self, Library, Quick};
+use crate::core::library::{self, Library};
 use crate::core::midi::{self, Midi};
 use crate::core::notice::{self, Notices};
 use crate::core::player::{self, AudioSettings, DECKS, Player};
@@ -115,12 +115,9 @@ pub struct EarshotApp {
     mappings: Vec<(String, String)>,
     /// Send track ids here to load their cover art.
     art_loader: crate::core::background::Mailbox<i64>,
-    /// Nudge after a scan: works out audio hashes the files' tags didn't have.
-    hasher: library::Hasher,
-    /// Writes tracks' BPM and key into their files' tags as they change.
-    tagger: crate::core::tagger::Tagger,
-    /// Gives new tracks their quick grid, if the setting says to.
-    quick: library::QuickAnalyser,
+    /// The library's own work on tracks, one queue for all of it (`core::work`):
+    /// first analysis, tags written into files, hashing, the downloads' room.
+    work: crate::core::work::Work,
     /// The tempo lock tool, and its tab's A/B player.
     tempo_lock: TempoLock,
     listener: tempo_lock::Listener,
@@ -137,10 +134,7 @@ pub struct EarshotApp {
     /// failure is logged, not shown (there may just be no connection).
     /// Which buckets are being read through, and what's waiting to go up to each:
     /// the one copy, read by the upload queue and (in the `CoreView`) the panes.
-    bucket_activity: crate::core::bucket::Activity,
-    bucket_quiet: std::collections::HashSet<crate::core::sources::SourceId>,
     /// What's waiting to be uploaded to buckets, and when it goes.
-    uploads: uploads::Uploads,
     /// The computer is online (`core::online`). While it isn't, bucket tracks that
     /// aren't downloaded are left out of the lists.
     online: bool,
@@ -380,9 +374,7 @@ impl EarshotApp {
         }
         let analyser =
             Analyser::start(sink.clone(), player.clone(), store.clone(), services.worker);
-        let hasher = library::start_hasher(store.clone());
-        let quick = library::start_quick_analyser(store.clone());
-        let tagger = crate::core::tagger::start(store.clone());
+        let work = crate::core::work::Work::start(store.clone());
         let folders = &services.folders;
         let keymap_path = folders.config.join(keymap::FILE_NAME);
         let (keymap, keymap_origin) = keymap::load_user(&keymap_path, spell_key);
@@ -395,7 +387,7 @@ impl EarshotApp {
                 store.clone(),
                 Arc::new(move |e| sink(Event::TempoLock(e))),
                 &folders.cache,
-                Some(hasher.clone()),
+                Some(work.clone()),
             )
         };
         crate::core::stems::init(
@@ -424,6 +416,7 @@ impl EarshotApp {
                 (settings.s3_cache_gb.max(0.0) * 1e9) as u64,
                 services.secrets.clone(),
                 jobs.clone(),
+                work.clone(),
                 Arc::new(move |e| sink(Event::Bucket(e))),
             )
         };
@@ -478,18 +471,13 @@ impl EarshotApp {
             midi_found: vec![],
             mappings: vec![],
             art_loader,
-            hasher,
-            tagger,
-            quick,
+            work,
             tempo_lock,
             listener: Default::default(),
             stems,
             buckets,
             offline: settings.s3_offline.iter().copied().collect(),
             offline_asked: Default::default(),
-            bucket_quiet: Default::default(),
-            bucket_activity: Default::default(),
-            uploads: Default::default(),
             online,
             index: LibraryIndex::default(),
             collections: Collections::default(),
@@ -587,6 +575,7 @@ impl EarshotApp {
         // bucket has been read through (or after the usual wait, if it can't be).
         let waiting = app.lib.store.reader.unsent().unwrap_or_default();
         app.unsent_changed(waiting, None);
+        app.buckets.set_online(app.online);
         if scan {
             app.scan_buckets(true);
         }
@@ -1573,6 +1562,7 @@ impl EarshotApp {
             Pane::Suggest => lib.browser.focused(),
             _ => lib.focused_track(flow),
         };
+        let activity = self.buckets.activity();
         let view = CoreView {
             lib: &self.index,
             history: &self.history,
@@ -1583,7 +1573,7 @@ impl EarshotApp {
             uses: &self.uses,
             loaded: &[],
             offline: &self.offline,
-            buckets: &self.bucket_activity,
+            buckets: &activity,
         };
         lib.suggest.refresh(&view, &decks, selected);
     }
@@ -1594,7 +1584,6 @@ impl EarshotApp {
         if let Some(next) = self.notices.expire(Instant::now()) {
             ctx.request_repaint_after(next.saturating_duration_since(Instant::now()));
         }
-        self.tick_uploads(ctx);
         let mut out: Vec<Command> = vec![];
         // What's on the decks shown.
         let players = self.prefs.decks();
@@ -1615,6 +1604,7 @@ impl EarshotApp {
                 self.prefs.decks().len(),
             );
         }
+        let activity = self.buckets.activity();
         let mut cx = Cx {
             core: CoreView {
                 lib: &self.index,
@@ -1626,7 +1616,7 @@ impl EarshotApp {
                 uses: &self.uses,
                 loaded: &loaded,
                 offline: &self.offline,
-                buckets: &self.bucket_activity,
+                buckets: &activity,
             },
             engine: &self.frame,
             theme: &THEME,
@@ -1891,4 +1881,3 @@ mod tempo_lock;
 #[cfg(test)]
 mod tests;
 mod trim;
-mod uploads;

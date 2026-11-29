@@ -5,9 +5,10 @@
 //! - **What's waiting** is in the database (`files.unsent`), so it survives the app
 //!   closing or the computer being offline. It counts the writes, so a copy written
 //!   again while it's being uploaded is still waiting afterwards.
-//! - **When**: the app uploads a copy once it has been left alone for a while and
-//!   isn't on a deck (`ui::app`), and after a bucket has been read through at
-//!   startup, so what another computer wrote meanwhile is seen first.
+//! - **When** is the upload queue's to say (`bucket::uploads`): straight away,
+//!   unless a BPM was written (it waits to be left alone), and after a bucket has
+//!   been read through at startup, so what another computer wrote meanwhile is seen
+//!   first.
 //! - **The bucket's copy wins.** The upload only replaces the object earshot last
 //!   saw (by its ETag, which the bucket checks as it writes). If it has changed or
 //!   gone, nothing is written and the change is dropped: the next scan reads what

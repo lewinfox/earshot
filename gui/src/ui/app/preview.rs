@@ -7,10 +7,7 @@ impl EarshotApp {
     /// with no beatgrid yet gets its quick analysis too.
     pub(super) fn start_preview(&mut self, id: i64, start: f32) {
         if self.index.get(id).is_some_and(|t| !t.has_grid()) && self.index.analysis(id).is_none() {
-            self.quick.send(Quick {
-                tracks: vec![id],
-                again: false,
-            });
+            self.work.analyse(vec![id], false);
         }
         let decoding = Arc::new(AtomicBool::new(true));
         self.preview = Some(Preview {

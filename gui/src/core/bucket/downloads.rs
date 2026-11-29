@@ -16,7 +16,8 @@
 //!   user's Download, collections kept offline) wait in a queue ([`Buckets::download`])
 //!   that a few threads work through: the user's first.
 //! - **Room** is made after a download that takes the cache over its limit
-//!   ([`make_room`]): the copies used least recently go first, never one that's
+//!   ([`make_room`]), as a job of the library's work queue (`core::work`), like the
+//!   rest of the cache's housekeeping, so it's one at a time: the copies used least recently go first, never one that's
 //!   pinned (kept offline), has changes waiting to be uploaded, or was just fetched.
 
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -37,6 +38,8 @@ const AT_ONCE: usize = 3;
 #[derive(Default)]
 pub struct Transfers {
     state: Mutex<State>,
+    /// The uploads: when each written copy goes back to its bucket.
+    pub(super) uploads: super::uploads::Uploads,
 }
 
 #[derive(Default)]
@@ -146,7 +149,10 @@ fn download(e: &Entry, key: &str, url: &str, path: &Path) -> Result<(), String> 
     if let Err(err) = recorded {
         eprintln!("s3: recording the download of {name}: {err}");
     }
-    make_room(&e.store, &e.cache, Some(url));
+    // Room for it, in the library's work queue's turn (so no two make room at
+    // once): never at the cost of this one, which is about to be read.
+    let (store, cache, keep) = (e.store.clone(), e.cache.clone(), url.to_string());
+    e.work.run(move || make_room(&store, &cache, Some(&keep)));
     (e.tell)(BucketEvent::Downloaded { url: url.into() });
     Ok(())
 }
@@ -306,13 +312,14 @@ impl Buckets {
         }
     }
 
-    /// Remove these objects' downloads, in the background.
+    /// Remove these objects' downloads, in the background (the library's work
+    /// queue, as all the cache's housekeeping).
     pub fn remove_downloads(&self, urls: Vec<String>) {
         if urls.is_empty() {
             return;
         }
         let (store, cache) = (self.store.clone(), self.cache.clone());
-        crate::core::background::spawn("earshot-s3-cache", move || remove(&store, &cache, urls));
+        self.work.run(move || remove(&store, &cache, urls));
     }
 
     /// Change the most the cache may take (bytes), and make it fit, in the
@@ -320,14 +327,14 @@ impl Buckets {
     pub fn set_limit(&self, limit: u64) {
         self.cache.limit.store(limit, Ordering::Relaxed);
         let (store, cache) = (self.store.clone(), self.cache.clone());
-        crate::core::background::spawn("earshot-s3-cache", move || make_room(&store, &cache, None));
+        self.work.run(move || make_room(&store, &cache, None));
     }
 
     /// At startup, in the background: make the database agree with the cache folder
     /// ([`reconcile`]).
     pub fn reconcile_at_start(&self) {
         let (store, cache) = (self.store.clone(), self.cache.clone());
-        crate::core::background::spawn("earshot-s3-cache", move || reconcile(&store, &cache, true));
+        self.work.run(move || reconcile(&store, &cache, true));
     }
 }
 

@@ -133,8 +133,8 @@ pub fn list_subdirs(path: &str) -> Result<Vec<Subdir>, String> {
 /// Find every audio file under the library folders and record them in the Store,
 /// which then sends the library as a `StoreEvent::Library`. Tags (and a stamped
 /// audio hash) are only read for files that are new or whose size or modified time
-/// changed, so a rescan is quick; files without a stamped hash are hashed later by
-/// [`start_hasher`]. Blocking: call from a background thread.
+/// changed, so a rescan is quick; files without a stamped hash are hashed later
+/// (`Work::hash`). Blocking: call from a background thread.
 pub fn scan_library(store: &Store) -> Result<(), StoreError> {
     // Through the writer, so a folder added just before is included.
     let roots = store.call(|w| w.folders())?;
@@ -235,53 +235,6 @@ fn scanned(path: &Path, size: i64, mtime_ns: i64) -> ScannedFile {
     }
 }
 
-/// Nudges the hasher ([`start_hasher`]) to look for files to hash.
-pub type Hasher = Mailbox<()>;
-
-/// A background worker that works out the audio hash of files that don't have one
-/// stamped in their tags, one at a time at idle priority, and gives each to the
-/// Store (which matches moved files up with their tracks). Nudge it after a scan.
-/// Its queue is just "files with no hash", so it picks up where it left off (and a
-/// nudge that arrived while it was busy finds nothing left to do).
-pub fn start_hasher(store: Store) -> Hasher {
-    background::serve("earshot-hash", idle_priority, move |()| {
-        let files = match store.reader.files_without_hash() {
-            Ok(f) => f,
-            Err(e) => return eprintln!("hashing: {e}"),
-        };
-        for (file, at) in files {
-            hash_file(&store, file, &at);
-        }
-    })
-}
-
-/// Tracks (their ids) to be quick-analysed ([`start_quick_analyser`]).
-pub struct Quick {
-    pub tracks: Vec<i64>,
-    /// The user asked (a track menu's Analyse): again for a track that has a grid
-    /// or a key, replacing them. Otherwise only what's missing.
-    pub again: bool,
-}
-
-/// Where to send tracks to be quick-analysed ([`start_quick_analyser`]).
-pub type QuickAnalyser = Mailbox<Quick>;
-
-/// A background worker that gives tracks their quick analysis ([`quick_analyse`]:
-/// the grid and the key) and their audio hash ([`first_analysis`]), one at a time at
-/// idle priority: decoding each is most of the work. This is the analysis every track gets: send it what
-/// `StoreEvent::NewTracks` lists, and what the user asks to analyse. What's waiting
-/// when the app closes isn't kept: those tracks stay unanalysed until the user
-/// analyses them, or loads them.
-///
-/// A machine short of resources doesn't hold this back (`Analyser::set_held`).
-pub fn start_quick_analyser(store: Store) -> QuickAnalyser {
-    background::serve("earshot-quick", idle_priority, move |q: Quick| {
-        for id in q.tracks {
-            first_analysis(&store, id, q.again);
-        }
-    })
-}
-
 /// Everything earshot works out about a track by itself, as one job: its quick grid
 /// and key ([`quick_analyse`]), then its audio hash, if it has none.
 ///
@@ -304,10 +257,14 @@ pub fn first_analysis(store: &Store, id: i64, again: bool) {
 /// Work out the audio hash of a file that has none and give it to the Store. A
 /// bucket's object is hashed once it has been downloaded (its local copy), never
 /// fetched for it.
-fn hash_file(store: &Store, file: i64, at: &Location) {
+pub fn hash_file(store: &Store, file: i64, at: &Location) {
     let Some(here) = at.here() else {
         return;
     };
+    // Hashed since it was found (its track's first analysis got there first).
+    if let Ok(Some(_)) = store.reader.file_hash(&at.to_bytes()) {
+        return;
+    }
     match hash::content_hash(&here.as_path().into()) {
         Ok(hash) => store.send(StoreCmd::SetContentHash { file, hash }),
         Err(e) => eprintln!("hashing {at}: {e}"),

@@ -43,15 +43,11 @@ use lofty::ogg::tag::VorbisComments;
 use lofty::probe::Probe;
 use lofty::{TextEncoding, aac, flac, iff, mp4, mpeg};
 
-use super::background::{self, Mailbox};
 use super::bucket::sync;
 use super::hash;
 use super::keys::{Camelot, key_name, parse_key};
-use super::library::{idle_priority, stamp};
+use super::library::stamp;
 use super::store::{LibTrack, Sources, Store};
-
-/// Where to send the tracks (their ids) that changed ([`start`]).
-pub type Tagger = Mailbox<Vec<i64>>;
 
 /// What to put in a file's tags; `None` leaves that tag as it is, and empty text
 /// takes it out.
@@ -73,25 +69,11 @@ impl Wanted {
     }
 }
 
-/// A background worker that writes tracks' BPM and key into their files' tags, one
-/// at a time at idle priority. Send it what `StoreEvent::TracksChanged` lists: it
-/// looks each track up again when it gets to it, so it writes what's shown by then.
-pub fn start(store: Store) -> Tagger {
-    // What was last written for each track: a format that can't hold a value as
-    // it's shown (an MP4's whole-number tempo, say) isn't written again and again.
-    let mut written: HashMap<i64, Wanted> = HashMap::new();
-    background::serve("earshot-tags", idle_priority, move |tracks: Vec<i64>| {
-        for id in tracks {
-            match retag(&store, id, &mut written) {
-                Ok(_) => {}
-                Err(e) => eprintln!("writing track {id}'s tags: {e}"),
-            }
-        }
-    })
-}
-
-/// Bring one track's file in line with what's shown. Returns whether it was written.
-fn retag(store: &Store, id: i64, written: &mut HashMap<i64, Wanted>) -> Result<bool, String> {
+/// Bring one track's file in line with what's shown: a job of the library's work
+/// queue (`core::work`), which is sent what `StoreEvent::TracksChanged` lists.
+/// `written`: what was last written for each track, so a format that can't hold a
+/// value as it's shown isn't written again and again. Returns whether it was written.
+pub fn retag(store: &Store, id: i64, written: &mut HashMap<i64, Wanted>) -> Result<bool, String> {
     let text = |e: super::store::StoreError| e.to_string();
     // Removed since: nothing to do.
     let Ok(track) = store.reader.track(id) else {

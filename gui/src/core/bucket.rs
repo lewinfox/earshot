@@ -48,6 +48,7 @@ use super::library;
 use super::sources::{S3Config, Source, SourceId};
 use super::store::{ScannedObject, Store};
 use super::track::TrackId;
+use super::work::Work;
 
 /// The scheme of a bucket object's URL.
 pub const SCHEME: &str = "s3";
@@ -125,10 +126,10 @@ fn split_url(url: &str) -> Option<(&str, &str)> {
 }
 
 /// What the app's buckets are doing now: which are being read through, and how many
-/// tracks of each have changes waiting to be uploaded. The app owns the one copy
-/// (and is all that changes it); the upload queue and the buckets' panes and icons
-/// read it.
-#[derive(Default)]
+/// tracks of each have changes waiting to be uploaded. The upload queue has the one
+/// copy ([`uploads`]) and is all that changes it; the buckets' panes and icons are
+/// drawn from what it says then ([`Buckets::activity`]).
+#[derive(Clone, Default)]
 pub struct Activity {
     scanning: HashSet<SourceId>,
     waiting: HashMap<SourceId, usize>,
@@ -136,12 +137,12 @@ pub struct Activity {
 
 impl Activity {
     /// A bucket is being read through.
-    pub fn scan_started(&mut self, source: SourceId) {
+    fn scan_started(&mut self, source: SourceId) {
         self.scanning.insert(source);
     }
 
     /// It has been, or couldn't be.
-    pub fn scan_ended(&mut self, source: SourceId) {
+    fn scan_ended(&mut self, source: SourceId) {
         self.scanning.remove(&source);
     }
 
@@ -150,7 +151,7 @@ impl Activity {
     }
 
     /// How many of each bucket's tracks have changes waiting to be uploaded.
-    pub fn set_waiting(&mut self, counts: HashMap<SourceId, usize>) {
+    fn set_waiting(&mut self, counts: HashMap<SourceId, usize>) {
         self.waiting = counts;
     }
 
@@ -1021,17 +1022,20 @@ pub enum BucketEvent {
     Saved(Result<SourceId, String>),
     /// A bucket was read through: how many tracks it has, and how many of those
     /// couldn't be read this time.
+    /// `quiet`: the user didn't ask for it, so a failure is only to be logged.
     Scanned {
         source: SourceId,
         result: Result<Scan, String>,
+        quiet: bool,
     },
     /// An object was downloaded to the cache.
     Downloaded { url: String },
     /// The tracks asked to be downloaded ([`Buckets::download`]) all have been, or
     /// couldn't be: none is waiting any more.
     Fetched { done: usize, failed: Vec<String> },
-    /// What was waiting for an object was uploaded over it, or wasn't ([`sync`]).
-    Uploaded { url: String, outcome: sync::Outcome },
+    /// An upload couldn't be sent, and none has got through since the last time
+    /// this was said. It will be tried again ([`uploads`]).
+    UploadFailing(String),
 }
 
 /// What a scan of a bucket found.
@@ -1060,6 +1064,7 @@ struct Entry {
     cache: Arc<Cache>,
     /// Where what's downloaded is recorded.
     store: Store,
+    work: Work,
     transfers: Arc<downloads::Transfers>,
     jobs: Jobs,
     tell: Tell,
@@ -1148,6 +1153,8 @@ pub struct Buckets {
     store: Store,
     transfers: Arc<downloads::Transfers>,
     jobs: Jobs,
+    /// The library's work queue: the downloads' housekeeping takes its turn there.
+    work: Work,
     tell: Tell,
 }
 
@@ -1160,6 +1167,7 @@ impl Buckets {
         limit: u64,
         secrets: Arc<dyn Secrets>,
         jobs: Jobs,
+        work: Work,
         tell: Tell,
     ) -> Buckets {
         static OWNERS: AtomicU64 = AtomicU64::new(1);
@@ -1173,6 +1181,7 @@ impl Buckets {
             store,
             transfers: Arc::default(),
             jobs,
+            work,
             tell,
         }
     }
@@ -1203,6 +1212,7 @@ impl Buckets {
                     secrets: self.secrets.clone(),
                     cache: self.cache.clone(),
                     store: self.store.clone(),
+                    work: self.work.clone(),
                     transfers: self.transfers.clone(),
                     jobs: self.jobs.clone(),
                     tell: self.tell.clone(),
@@ -1482,6 +1492,7 @@ fn read_object(client: &Arc<Client>, at: &BucketAt, o: &Object) -> Option<Scanne
 
 pub mod downloads;
 pub mod sync;
+pub mod uploads;
 
 #[cfg(test)]
 pub(crate) mod tests;

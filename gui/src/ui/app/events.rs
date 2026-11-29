@@ -158,15 +158,12 @@ impl EarshotApp {
             }
             StoreEvent::NewTracks(ids) => {
                 if self.settings.quick_analyse_new {
-                    self.quick.send(Quick {
-                        tracks: ids,
-                        again: false,
-                    });
+                    self.work.analyse(ids, false);
                 }
             }
             StoreEvent::TracksChanged(tracks) => {
                 // What's shown goes into the files' tags (BPM and key).
-                self.tagger.send(tracks.iter().map(|t| t.id).collect());
+                self.work.tags(tracks.iter().map(|t| t.id).collect());
                 self.index.patch(tracks)
             }
             StoreEvent::Previews(p) => {

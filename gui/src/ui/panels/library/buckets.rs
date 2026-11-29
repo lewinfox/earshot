@@ -54,6 +54,55 @@ pub struct BucketsUi {
     /// The artists and genres of the bucket whose pane is open, as of a library
     /// revision ([`BucketsUi::facets`]).
     facets: Option<(SourceId, u64, Rc<Facets>)>,
+    /// The branches and folders open in each bucket's pane.
+    open: HashSet<(SourceId, BucketRow)>,
+    /// The row the browse knob is on, and whether it just moved (the pane brings it
+    /// into view). A row clicked is the knob's too.
+    pub nav_cursor: Option<(SourceId, BucketRow)>,
+    pub nav_scroll: bool,
+}
+
+/// A row of a bucket's pane, for the browse knob. The branches (Artists, Genres,
+/// Folders, and a folder with folders in it) open and close.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum BucketRow {
+    /// All its tracks.
+    All,
+    Artists,
+    Artist(String),
+    Genres,
+    Genre(String),
+    Folders,
+    /// A folder, by its path under the bucket's root.
+    Folder(String),
+}
+
+/// The browse knob in a bucket's folders ([`BucketsUi::folder_rows`]): which are
+/// open, which it's on, and the ones whose arrow or name was clicked.
+struct FolderNav<'a> {
+    id: SourceId,
+    open: &'a HashSet<(SourceId, BucketRow)>,
+    cursor: Option<&'a BucketRow>,
+    scroll: bool,
+    toggled: &'a std::cell::RefCell<Vec<String>>,
+}
+
+/// What picking `pick` shows: the folder to list, with the column filters saying
+/// which artist or genre (they show above the list, to be cleared there too).
+fn apply(pick: Pick, root: &str, table: &mut TableState) -> Scope {
+    table.pick_value(ColumnId::Artist, None);
+    table.pick_value(ColumnId::Genre, None);
+    Scope::Folder(match pick {
+        Pick::Folder(f) => f,
+        Pick::Artist(a) => {
+            table.pick_value(ColumnId::Artist, Some(a));
+            root.to_string()
+        }
+        Pick::Genre(g) => {
+            table.pick_value(ColumnId::Genre, Some(g));
+            root.to_string()
+        }
+    })
 }
 
 /// A bucket's artists and genres, each with how many of its tracks have it: its
@@ -110,26 +159,38 @@ enum Pick {
     Genre(String),
 }
 
-/// A branch of the tree, closed to start with: its `title` opens and closes it.
-fn branch(ui: &mut Ui, id: egui::Id, title: &str, body: impl FnOnce(&mut Ui)) {
-    let state =
+/// A branch of the tree, `open` or not: its `title` (or its arrow) opens and closes
+/// it. `cursor`: the browse knob is on it (and `scroll`: just got there). Returns
+/// whether it was clicked: the caller keeps which are open.
+fn branch(
+    ui: &mut Ui,
+    id: egui::Id,
+    title: &str,
+    open: bool,
+    (cursor, scroll): (bool, bool),
+    body: impl FnOnce(&mut Ui),
+) -> bool {
+    let mut state =
         egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, false);
+    state.set_open(open);
     let mut clicked = false;
-    let mut header = state.show_header(ui, |ui| {
-        clicked = ui.selectable_label(false, title).clicked();
+    let header = state.show_header(ui, |ui| {
+        let r = ui.selectable_label(false, title);
+        super::outline(ui, &r, cursor, scroll);
+        clicked = r.clicked();
     });
-    if clicked {
-        header.toggle();
-    }
-    header.body(body);
+    let (arrow, _, _) = header.body(body);
+    clicked || arrow.clicked()
 }
 
 /// A branch's rows: each of `values` with its count, `picked` (lowercased) shown
-/// picked. Returns the one clicked.
+/// picked. `cursor`: the one the browse knob is on (and `scroll`: just got there).
+/// Returns the one clicked.
 fn value_rows(
     ui: &mut Ui,
     values: &[(String, usize)],
     picked: &HashSet<String>,
+    (cursor, scroll): (Option<&str>, bool),
     none: &str,
 ) -> Option<String> {
     if values.is_empty() {
@@ -138,7 +199,9 @@ fn value_rows(
     let mut out = None;
     for (value, n) in values {
         let on = picked.contains(&value.to_lowercase());
-        if ui.selectable_label(on, format!("{value}  ({n})")).clicked() {
+        let r = ui.selectable_label(on, format!("{value}  ({n})"));
+        super::outline(ui, &r, cursor == Some(value.as_str()), scroll);
+        if r.clicked() {
             out = Some(value.clone());
         }
     }
@@ -310,7 +373,7 @@ impl BucketsUi {
                 .body(|ui| {
                     let mut counts = std::mem::take(&mut self.counts);
                     let count = &mut |url: &str| Some(counts.of(v, url));
-                    self.folder_rows(ui, &root, "", &folders, scope, count, &mut picked);
+                    self.folder_rows(ui, &root, "", &folders, scope, count, &mut picked, None);
                     self.counts = counts;
                 });
         }
@@ -432,42 +495,76 @@ impl BucketsUi {
                     (&none, &none, scope)
                 };
                 let facets = self.facets(&s, &root, v);
-                let mut pick = None;
-                if ui
-                    .selectable_label(whole && !by_value, format!("All tracks  ({all})"))
-                    .clicked()
-                {
-                    pick = Some(Pick::Folder(root.clone()));
+                let folders = self.folders(&s, &root, v);
+                let mut pick: Option<(BucketRow, Pick)> = None;
+                // The knob's row, and the branches open (and those clicked).
+                let cursor = self.nav_cursor.clone().filter(|c| c.0 == s.id).map(|c| c.1);
+                let scroll = self.nav_scroll;
+                let on = |row: &BucketRow| (cursor.as_ref() == Some(row), scroll);
+                let open = |row: BucketRow| self.open.contains(&(s.id, row));
+                let mut toggled: Vec<BucketRow> = vec![];
+                let r = ui.selectable_label(whole && !by_value, format!("All tracks  ({all})"));
+                let (here, _) = on(&BucketRow::All);
+                super::outline(ui, &r, here, scroll);
+                if r.clicked() {
+                    pick = Some((BucketRow::All, Pick::Folder(root.clone())));
                 }
-                branch(
+                let artist = match &cursor {
+                    Some(BucketRow::Artist(a)) => Some(a.as_str()),
+                    _ => None,
+                };
+                if branch(
                     ui,
                     ui.make_persistent_id(("bucket-artists", s.id)),
                     &format!("Artists  ({})", facets.artists.len()),
+                    open(BucketRow::Artists),
+                    on(&BucketRow::Artists),
                     |ui| {
                         let none = "None of its tracks are tagged with an artist.";
-                        if let Some(a) = value_rows(ui, &facets.artists, artists, none) {
-                            pick = Some(Pick::Artist(a));
+                        let at = (artist, scroll);
+                        if let Some(a) = value_rows(ui, &facets.artists, artists, at, none) {
+                            pick = Some((BucketRow::Artist(a.clone()), Pick::Artist(a)));
                         }
                     },
-                );
-                branch(
+                ) {
+                    toggled.push(BucketRow::Artists);
+                }
+                let genre = match &cursor {
+                    Some(BucketRow::Genre(g)) => Some(g.as_str()),
+                    _ => None,
+                };
+                if branch(
                     ui,
                     ui.make_persistent_id(("bucket-genres", s.id)),
                     &format!("Genres  ({})", facets.genres.len()),
+                    open(BucketRow::Genres),
+                    on(&BucketRow::Genres),
                     |ui| {
                         let none = "None of its tracks are tagged with a genre.";
-                        if let Some(g) = value_rows(ui, &facets.genres, genres, none) {
-                            pick = Some(Pick::Genre(g));
+                        let at = (genre, scroll);
+                        if let Some(g) = value_rows(ui, &facets.genres, genres, at, none) {
+                            pick = Some((BucketRow::Genre(g.clone()), Pick::Genre(g)));
                         }
                     },
-                );
-                let folders = self.folders(&s, &root, v);
+                ) {
+                    toggled.push(BucketRow::Genres);
+                }
                 if !folders.is_empty() {
                     let mut folder = None;
-                    branch(
+                    let clicked = std::cell::RefCell::new(vec![]);
+                    let nav = FolderNav {
+                        id: s.id,
+                        open: &self.open,
+                        cursor: cursor.as_ref(),
+                        scroll,
+                        toggled: &clicked,
+                    };
+                    if branch(
                         ui,
                         ui.make_persistent_id(("bucket-folders", s.id)),
                         "Folders",
+                        open(BucketRow::Folders),
+                        on(&BucketRow::Folders),
                         |ui| {
                             self.folder_rows(
                                 ui,
@@ -477,33 +574,106 @@ impl BucketsUi {
                                 scope,
                                 &mut |_| None,
                                 &mut folder,
+                                Some(&nav),
                             )
                         },
-                    );
+                    ) {
+                        toggled.push(BucketRow::Folders);
+                    }
+                    toggled.extend(clicked.into_inner().into_iter().map(BucketRow::Folder));
                     if let Some(Scope::Folder(f)) = folder {
-                        pick = Some(Pick::Folder(f));
+                        let under = f.strip_prefix(&format!("{root}/")).unwrap_or(&f);
+                        pick = Some((BucketRow::Folder(under.to_string()), Pick::Folder(f)));
                     }
                 }
-                // What a row picked shows: the column filters say which artist or
-                // genre (and show above the list, to be cleared there too).
-                if let Some(p) = pick {
-                    table.pick_value(ColumnId::Artist, None);
-                    table.pick_value(ColumnId::Genre, None);
-                    let folder = match p {
-                        Pick::Folder(f) => f,
-                        Pick::Artist(a) => {
-                            table.pick_value(ColumnId::Artist, Some(a));
-                            root.clone()
-                        }
-                        Pick::Genre(g) => {
-                            table.pick_value(ColumnId::Genre, Some(g));
-                            root.clone()
-                        }
-                    };
-                    picked = Some(Scope::Folder(folder));
+                for row in toggled {
+                    let key = (s.id, row);
+                    if !self.open.remove(&key) {
+                        self.open.insert(key);
+                    }
+                }
+                // A row clicked shows what it lists, and the knob is there.
+                if let Some((row, p)) = pick {
+                    picked = Some(apply(p, &root, table));
+                    self.nav_cursor = Some((s.id, row));
                 }
             });
         picked
+    }
+
+    /// A bucket's pane's rows for the browse knob, top to bottom: each with the
+    /// branch it's in, and whether it's a branch itself (it opens onto its rows).
+    /// As the pane last drew them: none before it has.
+    pub fn nav_rows(&self, id: SourceId) -> Vec<(BucketRow, Option<BucketRow>, bool)> {
+        let Some((_, _, facets)) = self.facets.as_ref().filter(|f| f.0 == id) else {
+            return vec![];
+        };
+        let open = |row: &BucketRow| self.open.contains(&(id, row.clone()));
+        let mut rows = vec![(BucketRow::All, None, false)];
+        let branches = [
+            (
+                BucketRow::Artists,
+                &facets.artists,
+                BucketRow::Artist as fn(String) -> BucketRow,
+            ),
+            (BucketRow::Genres, &facets.genres, BucketRow::Genre),
+        ];
+        for (branch, values, row) in branches {
+            rows.push((branch.clone(), None, true));
+            if open(&branch) {
+                let inside = values
+                    .iter()
+                    .map(|(v, _)| (row(v.clone()), Some(branch.clone()), false));
+                rows.extend(inside);
+            }
+        }
+        let folders = self.tree.get(&id).map(|t| t.1.clone()).unwrap_or_default();
+        if !folders.is_empty() {
+            rows.push((BucketRow::Folders, None, true));
+            if open(&BucketRow::Folders) {
+                // (Sorted, so a folder's own come straight after it.)
+                for f in folders.iter() {
+                    let parent = f.rsplit_once('/').map(|(p, _)| p);
+                    // Shown only if every folder above it is open.
+                    let mut above = parent;
+                    let mut shown = true;
+                    while let Some(p) = above {
+                        shown &= open(&BucketRow::Folder(p.to_string()));
+                        above = p.rsplit_once('/').map(|(p, _)| p);
+                    }
+                    if !shown {
+                        continue;
+                    }
+                    let prefix = format!("{f}/");
+                    let has_children = folders.iter().any(|o| o.starts_with(&prefix));
+                    let within = parent.map_or(BucketRow::Folders, |p| BucketRow::Folder(p.into()));
+                    rows.push((BucketRow::Folder(f.clone()), Some(within), has_children));
+                }
+            }
+        }
+        rows
+    }
+
+    /// Show what a row of a bucket's pane lists, as clicking it does: the scope to
+    /// list, if it lists anything (a branch only opens).
+    pub fn show_row(&self, id: SourceId, row: &BucketRow, table: &mut TableState) -> Option<Scope> {
+        let root = self.sources.iter().find(|s| s.id == id)?.bucket_url()?;
+        let pick = match row {
+            BucketRow::All => Pick::Folder(root.clone()),
+            BucketRow::Artist(a) => Pick::Artist(a.clone()),
+            BucketRow::Genre(g) => Pick::Genre(g.clone()),
+            BucketRow::Folder(f) => Pick::Folder(format!("{root}/{f}")),
+            BucketRow::Artists | BucketRow::Genres | BucketRow::Folders => return None,
+        };
+        Some(apply(pick, &root, table))
+    }
+
+    /// Open or close a branch of a bucket's pane.
+    pub fn set_open(&mut self, id: SourceId, row: BucketRow, open: bool) {
+        match open {
+            true => self.open.insert((id, row)),
+            false => self.open.remove(&(id, row)),
+        };
     }
 
     /// The bucket's [`Facets`]: worked out again only when the library changes.
@@ -559,6 +729,7 @@ impl BucketsUi {
         scope: &Scope,
         count: &mut dyn FnMut(&str) -> Option<usize>,
         picked: &mut Option<Scope>,
+        nav: Option<&FolderNav>,
     ) {
         let children = folders.iter().filter(|f| match f.rsplit_once('/') {
             Some((p, _)) => p == parent,
@@ -574,12 +745,13 @@ impl BucketsUi {
                 Some(n) => format!("{name}  ({n})"),
                 None => name.to_string(),
             };
+            let row = BucketRow::Folder(f.clone());
             let mut label = |ui: &mut Ui| {
-                if ui
-                    .selectable_label(selected, &text)
-                    .on_hover_text(&url)
-                    .clicked()
-                {
+                let r = ui.selectable_label(selected, &text).on_hover_text(&url);
+                if let Some(nav) = nav {
+                    super::outline(ui, &r, nav.cursor == Some(&row), nav.scroll);
+                }
+                if r.clicked() {
                     *picked = Some(Scope::Folder(url.clone()));
                 }
             };
@@ -591,9 +763,24 @@ impl BucketsUi {
                 continue;
             }
             let id = ui.make_persistent_id(("bucket-folder", &url));
-            egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, false)
+            let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(
+                ui.ctx(),
+                id,
+                false,
+            );
+            // In a bucket's pane, which are open is kept here (the knob opens them
+            // too); in the Storage tree, by the tree itself.
+            if let Some(nav) = nav {
+                state.set_open(nav.open.contains(&(nav.id, row.clone())));
+            }
+            let (arrow, _, _) = state
                 .show_header(ui, label)
-                .body(|ui| self.folder_rows(ui, root, f, folders, scope, count, picked));
+                .body(|ui| self.folder_rows(ui, root, f, folders, scope, count, picked, nav));
+            if let Some(nav) = nav
+                && arrow.clicked()
+            {
+                nav.toggled.borrow_mut().push(f.clone());
+            }
         }
     }
 

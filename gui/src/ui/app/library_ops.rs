@@ -22,10 +22,7 @@ impl EarshotApp {
             LibraryCmd::AskRemove(tracks) => self.ask_remove(tracks),
             LibraryCmd::RemoveAndDelete(tracks) => self.remove_and_delete(tracks),
             LibraryCmd::FilesDeleted { files, failed } => self.files_deleted(files, failed),
-            LibraryCmd::QuickAnalyse(tracks) => self.quick.send(Quick {
-                tracks,
-                again: true,
-            }),
+            LibraryCmd::QuickAnalyse(tracks) => self.work.analyse(tracks, true),
             LibraryCmd::PickRoots => {
                 // The picker blocks, so on its own thread; what's picked comes back as
                 // a command.
@@ -381,17 +378,13 @@ impl EarshotApp {
 
     pub(super) fn rescan(&mut self) {
         self.panels.library.browser.scanning = true;
-        let (store, sink, hasher) = (
-            self.lib.store.clone(),
-            self.sink.clone(),
-            self.hasher.clone(),
-        );
+        let (store, sink, work) = (self.lib.store.clone(), self.sink.clone(), self.work.clone());
         let job = self.jobs.start("Scanning the music folders");
         crate::core::background::spawn("earshot-library", move || {
             let result = library::scan_library(&store);
             drop(job);
             sink(Event::Scanned(result));
-            hasher.send(());
+            work.hash();
         });
     }
 
@@ -503,10 +496,7 @@ impl EarshotApp {
         // The detailed analysis has to wait: a quick grid for those with none,
         // meanwhile.
         if self.hud.low_resource {
-            self.quick.send(Quick {
-                tracks: ids,
-                again: false,
-            });
+            self.work.analyse(ids, false);
         }
     }
 }

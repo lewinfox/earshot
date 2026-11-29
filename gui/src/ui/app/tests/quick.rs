@@ -1,4 +1,4 @@
-//! Quick analysis (`library::QuickAnalyser`), the one every track gets: a track the
+//! Quick analysis (`Work::analyse`), the one every track gets: a track the
 //! library hasn't seen before gets a quick grid, saved as `GridSource::Quick`, as
 //! does one loaded with no grid, or analysed from a menu. The detailed analysis is
 //! left to the user and replaces it, as a hand fix does.

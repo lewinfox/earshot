@@ -289,7 +289,7 @@ impl Analyser {
     /// lane starts a track, so the worker and its model aren't started for one: what's
     /// asked for waits in the queue (it's saved, so across a restart too) and runs
     /// once there's room again. A track already being analysed finishes. Tracks get
-    /// their grid from the quick finder meanwhile (`library::QuickAnalyser`).
+    /// their grid from the quick finder meanwhile (`Work::analyse`).
     pub fn set_held(&self, on: bool) {
         let mut q = self.shared.queue.lock().unwrap();
         if q.held != on {
@@ -842,7 +842,7 @@ fn needed(
         //
         // A machine short of resources holds full analysis back in the queue that
         // runs these jobs (`JobQueue::held`); quick analysis
-        // (`library::QuickAnalyser`, which never comes through here) carries on.
+        // (`Work::analyse`, which never comes through here) carries on.
         (AnalyserId::Grid, Want::Missing) => grid.is_none(),
         (_, Want::Missing) => result.is_none(),
         // Only ever replaces an analysed grid, or a quick one (which was only there

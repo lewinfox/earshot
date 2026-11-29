@@ -56,17 +56,14 @@ impl EarshotApp {
                     .iter()
                     .any(|f| to.starts_with(f));
                 let job = self.jobs.start(format!("Trimming {}", src.title));
-                let (store, hasher, sink) = (
-                    self.lib.store.clone(),
-                    self.hasher.clone(),
-                    self.sink.clone(),
-                );
+                let (store, work, sink) =
+                    (self.lib.store.clone(), self.work.clone(), self.sink.clone());
                 crate::core::background::spawn("earshot-trim", move || {
                     let _job = job;
                     let done = trim::cut(&src, start, end, &to).and_then(|()| {
                         if in_library {
                             library::scan_file(&store, &to).map_err(|e| e.to_string())?;
-                            hasher.send(());
+                            work.hash();
                         }
                         Ok(())
                     });

@@ -123,6 +123,7 @@ impl LibraryIndex {
     }
 
     /// Every bucket object (its URL) with changes here waiting to be uploaded.
+    #[cfg(test)]
     pub fn waiting(&self) -> &std::collections::HashSet<String> {
         &self.unsent
     }
