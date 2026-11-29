@@ -1586,6 +1586,65 @@ fn drag(h: &mut H, from: Pos2, to: Pos2, mid: impl FnOnce(&mut H)) {
     h.step();
 }
 
+/// A column's edge follows the pointer as it's dragged, the first time as any other
+/// (the first drag is what makes the column one sized by hand), and stays where
+/// it's let go.
+#[test]
+fn a_columns_edge_follows_the_pointer_from_the_first_drag() {
+    let mut h = start("column-drag");
+    // (Only the library's list: the suggestions have columns of their own.)
+    h.state_mut().dispatch(ViewCmd::Aside(None).into());
+    steps(&mut h, 3);
+    use crate::ui::panels::library::table::{ColumnId, TableView};
+    let sized = |h: &H| {
+        h.state().panels.library.tables.0[&TableView::Library]
+            .sized
+            .contains(&ColumnId::Title)
+    };
+    assert!(!sized(&h));
+    // The edge between Title and Artist.
+    let (title, artist) = (at(&h, "Title"), at(&h, "Artist"));
+    let before = artist.left();
+    let edge = Pos2::new(before - 4.0, title.center().y);
+    let mut during = 0.0;
+    drag(&mut h, edge, edge + egui::vec2(60.0, 0.0), |h| {
+        during = at(h, "Artist").left();
+    });
+    // (A frame behind the pointer, and less the few points before a drag starts.)
+    let moved = during - before;
+    assert!(
+        (40.0..=62.0).contains(&moved),
+        "moved {moved} while dragged"
+    );
+    steps(&mut h, 3);
+    let ended = at(&h, "Artist").left() - before;
+    assert!((40.0..=62.0).contains(&ended), "ended {ended} over");
+    assert!(
+        (ended - moved).abs() < 12.0,
+        "jumped from {moved} to {ended} when let go"
+    );
+    assert!(sized(&h));
+
+    // Dragged wider than the pane has room for, the list scrolls across: the wheel
+    // (sideways) brings the columns on the right into view.
+    render(&mut h, "column-fits");
+    let edge = Pos2::new(at(&h, "Artist").left() - 4.0, title.center().y);
+    drag(&mut h, edge, edge + egui::vec2(900.0, 0.0), |_| {});
+    steps(&mut h, 3);
+    let list = at(&h, "Title");
+    let before = list.left();
+    h.hover_at(list.center() + egui::vec2(0.0, 60.0));
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(-300.0, 0.0),
+        modifiers: Default::default(),
+    });
+    steps(&mut h, 20);
+    render(&mut h, "column-scrolled");
+    let moved = before - at(&h, "Title").left();
+    assert!(moved > 100.0, "scrolled {moved} across");
+}
+
 /// Select two tracks in the library, drag them onto a crate in the Crates source
 /// (with the ghost along the way), then drag a playlist's last row to its top.
 #[test]

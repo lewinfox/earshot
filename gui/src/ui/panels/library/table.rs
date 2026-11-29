@@ -863,47 +863,26 @@ impl TrackTable<'_> {
             auto.contains_key(&c) && !state.sized.contains(&c)
         });
         // Kept as they are while a column is dragged: a new layout would end the drag.
+        // So is which columns are sized by hand, for what the table is to egui
+        // (below): the first drag of a column makes it one, and a table that became
+        // another one halfway would lose the drag.
         let keep = ui.id().with((id, "filled"));
         let dragging = ui.input(|i| i.pointer.primary_down());
-        let shown: Vec<(ColumnId, f32)> = match ui.data(|d| d.get_temp(keep)) {
+        type Kept = (Vec<(ColumnId, f32)>, BTreeSet<ColumnId>);
+        let (shown, sized): Kept = match ui.data(|d| d.get_temp::<Kept>(keep)) {
             Some(old) if dragging => old,
             _ => {
-                ui.data_mut(|d| d.insert_temp(keep, filled.clone()));
-                filled
+                let now = (filled, state.sized.clone());
+                ui.data_mut(|d| d.insert_temp(keep, now.clone()));
+                now
             }
         };
         // A different set of columns is a different table to egui (its saved widths
         // are by position), and so are new fitted widths, so they take effect.
         let salt: Vec<(ColumnId, u32)> = shown
             .iter()
-            .map(|&(c, w)| {
-                (
-                    c,
-                    if state.sized.contains(&c) {
-                        0
-                    } else {
-                        w as u32
-                    },
-                )
-            })
+            .map(|&(c, w)| (c, if sized.contains(&c) { 0 } else { w as u32 }))
             .collect();
-        let mut table = TableBuilder::new(ui)
-            .id_salt((id, salt, state.fitted))
-            .striped(true)
-            .sense(Sense::click_and_drag())
-            .cell_layout(egui::Layout::left_to_right(Align::Center));
-        for &(c, w) in &shown {
-            let d = def(c);
-            table = table.column(if d.fixed {
-                Column::exact(d.width)
-            } else {
-                Column::initial(w).at_least(24.0).resizable(true).clip(true)
-            });
-        }
-        if let Some(r) = scroll_to {
-            table = table.scroll_to_row(r, Some(Align::Center));
-        }
-
         let mut header_click: Option<ColumnId> = None;
         let mut widths: Vec<(ColumnId, f32)> = vec![];
         let mut acts: Vec<RowAct> = vec![];
@@ -914,93 +893,121 @@ impl TrackTable<'_> {
         let row_height = row_height;
         let state_now = state.clone();
         let mut menu_state: Option<TableState> = None;
-        let body = table
-            .header(20.0, |mut h| {
-                for &(c, _) in &shown {
-                    // The column's width (not the header's contents').
-                    let mut col_w = 0.0;
-                    h.col(|ui| {
-                        col_w = ui.max_rect().width();
-                        let r =
-                            ui.interact(ui.max_rect(), ui.id().with(("header", c)), Sense::click());
-                        header_label(ui, c, &state_now);
-                        if r.clicked() {
-                            header_click = Some(c);
-                        }
-                        r.on_hover_cursor(egui::CursorIcon::PointingHand)
-                            .context_menu(|ui| {
-                                let s = menu_state.get_or_insert_with(|| state_now.clone());
-                                header_menu(ui, c, s, available, v);
-                            });
+        // Wider than its pane (columns dragged out, or more of them than fit at
+        // their narrowest), it scrolls across, with a bar along the bottom.
+        let area = egui::ScrollArea::horizontal()
+            .id_salt((id, "across"))
+            .auto_shrink(false)
+            .show(ui, |ui| {
+                let mut table = TableBuilder::new(ui)
+                    .id_salt((id, salt, state.fitted))
+                    .striped(true)
+                    .sense(Sense::click_and_drag())
+                    .cell_layout(egui::Layout::left_to_right(Align::Center));
+                for &(c, w) in &shown {
+                    let d = def(c);
+                    table = table.column(if d.fixed {
+                        Column::exact(d.width)
+                    } else {
+                        Column::initial(w).at_least(24.0).resizable(true).clip(true)
                     });
-                    widths.push((c, col_w));
                 }
-            })
-            .body(|body| {
-                body.rows(row_height, rows.len(), |mut row| {
-                    let i = row.index();
-                    let tid = rows[i];
-                    let Some(t) = v.lib.get(tid) else { return };
-                    row.set_selected(show_selection && sel.contains(tid));
-                    // No highlight for the row under the mouse: it flickers down the
-                    // list as the pointer crosses it, and says nothing (the selection
-                    // and the tracks on the decks have their own marks).
-                    row.set_hovered(false);
-                    let loaded_on = v.loaded.iter().find(|l| l.0 == tid).map(|l| l.1);
-                    for &(c, _) in &shown {
-                        row.col(|ui| {
-                            let mut cell = Cell {
-                                t,
-                                v: *v,
-                                media: &mut *media,
-                                score: scores.and_then(|s| s.get(&tid)),
-                                row: i,
-                                two_lines,
-                                sel,
-                                rows,
-                                out: &mut *out,
-                            };
-                            (def(c).cell)(ui, &mut cell);
+                if let Some(r) = scroll_to {
+                    table = table.scroll_to_row(r, Some(Align::Center));
+                }
+
+                let body = table
+                    .header(20.0, |mut h| {
+                        for &(c, _) in &shown {
+                            // The column's width (not the header's contents').
+                            let mut col_w = 0.0;
+                            h.col(|ui| {
+                                col_w = ui.max_rect().width();
+                                let r = ui.interact(
+                                    ui.max_rect(),
+                                    ui.id().with(("header", c)),
+                                    Sense::click(),
+                                );
+                                header_label(ui, c, &state_now);
+                                if r.clicked() {
+                                    header_click = Some(c);
+                                }
+                                r.on_hover_cursor(egui::CursorIcon::PointingHand)
+                                    .context_menu(|ui| {
+                                        let s = menu_state.get_or_insert_with(|| state_now.clone());
+                                        header_menu(ui, c, s, available, v);
+                                    });
+                            });
+                            widths.push((c, col_w));
+                        }
+                    })
+                    .body(|body| {
+                        body.rows(row_height, rows.len(), |mut row| {
+                            let i = row.index();
+                            let tid = rows[i];
+                            let Some(t) = v.lib.get(tid) else { return };
+                            row.set_selected(show_selection && sel.contains(tid));
+                            // No highlight for the row under the mouse: it flickers down the
+                            // list as the pointer crosses it, and says nothing (the selection
+                            // and the tracks on the decks have their own marks).
+                            row.set_hovered(false);
+                            let loaded_on = v.loaded.iter().find(|l| l.0 == tid).map(|l| l.1);
+                            for &(c, _) in &shown {
+                                row.col(|ui| {
+                                    let mut cell = Cell {
+                                        t,
+                                        v: *v,
+                                        media: &mut *media,
+                                        score: scores.and_then(|s| s.get(&tid)),
+                                        row: i,
+                                        two_lines,
+                                        sel,
+                                        rows,
+                                        out: &mut *out,
+                                    };
+                                    (def(c).cell)(ui, &mut cell);
+                                });
+                            }
+                            let resp = row.response();
+                            row_rects.push((i, resp.rect));
+                            if let Some(d) = loaded_on {
+                                outlines.push((resp.rect, THEME.deck_colour(d)));
+                            }
+                            if resp.clicked() {
+                                let m = resp.ctx.input(|i| i.modifiers);
+                                acts.push(RowAct::Click(
+                                    tid,
+                                    Mods {
+                                        shift: m.shift,
+                                        command: m.command,
+                                    },
+                                ));
+                            }
+                            if resp.double_clicked() {
+                                out.push(LibraryCmd::Load(tid).into());
+                            }
+                            if resp.secondary_clicked() {
+                                acts.push(RowAct::RightClick(tid));
+                            }
+                            if resp.drag_started() {
+                                acts.push(RowAct::Drag(tid));
+                            }
+                            if resp.dragged() {
+                                resp.ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+                            }
+                            resp.context_menu(|ui| {
+                                let ids = if sel.contains(tid) {
+                                    sel.in_order(rows)
+                                } else {
+                                    vec![tid]
+                                };
+                                track_menu(ui, &ids, v, menu, out);
+                            });
                         });
-                    }
-                    let resp = row.response();
-                    row_rects.push((i, resp.rect));
-                    if let Some(d) = loaded_on {
-                        outlines.push((resp.rect, THEME.deck_colour(d)));
-                    }
-                    if resp.clicked() {
-                        let m = resp.ctx.input(|i| i.modifiers);
-                        acts.push(RowAct::Click(
-                            tid,
-                            Mods {
-                                shift: m.shift,
-                                command: m.command,
-                            },
-                        ));
-                    }
-                    if resp.double_clicked() {
-                        out.push(LibraryCmd::Load(tid).into());
-                    }
-                    if resp.secondary_clicked() {
-                        acts.push(RowAct::RightClick(tid));
-                    }
-                    if resp.drag_started() {
-                        acts.push(RowAct::Drag(tid));
-                    }
-                    if resp.dragged() {
-                        resp.ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
-                    }
-                    resp.context_menu(|ui| {
-                        let ids = if sel.contains(tid) {
-                            sel.in_order(rows)
-                        } else {
-                            vec![tid]
-                        };
-                        track_menu(ui, &ids, v, menu, out);
                     });
-                });
-            });
-        let area = body.inner_rect;
+                body.inner_rect
+            })
+            .inner;
         // The tracks on a player: outlined in its colour, over the rows.
         let p = ui.painter().with_clip_rect(area);
         for (rect, colour) in outlines {
