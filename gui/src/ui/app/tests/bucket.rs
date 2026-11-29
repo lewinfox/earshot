@@ -283,11 +283,13 @@ fn a_bucket_is_added_browsed_and_downloaded_from_when_a_track_is_loaded() {
     // With the cache's limit below what it holds, what's kept offline stays and the
     // rest goes. (Limits are whole GB in the settings; the cache takes bytes.)
     let cache = h.state().buckets.cache.clone();
-    cache.set_limit(1);
-    assert!(!downloaded(&one.1));
+    h.state().buckets.set_limit(1);
+    settle_until(&mut h, |_| !downloaded(&one.1));
     assert!(downloaded(&two.1) && downloaded(&three.1));
-    h.state_mut().refresh_downloads();
-    assert_eq!(marks(h.state()), [Some(false), Some(true), Some(true)]);
+    // The lists hear of it from the store: the one track changed.
+    settle_until(&mut h, |a| {
+        marks(a) == [Some(false), Some(true), Some(true)]
+    });
 
     // Removed: its tracks leave the library, and its downloads go.
     let id = h
@@ -622,6 +624,9 @@ fn a_writable_buckets_tracks_are_stamped_tagged_and_uploaded() {
         std::fs::read(&copy).unwrap()
     );
     assert!(h.state().index.waiting().is_empty());
+    // Once: what a new download gets is one job, and its copy is written after it.
+    let puts = service.asked().iter().filter(|a| a.what == "PUT").count();
+    assert_eq!(puts, 1);
     assert_eq!(blocked(h.state(), &[tune]), None);
     assert!(
         blocked(h.state(), &[tune, other])
@@ -667,30 +672,27 @@ fn a_writable_buckets_tracks_are_stamped_tagged_and_uploaded() {
     settle(&mut h);
     assert!(stamped(&service).is_some());
 
-    // An upload that's done while the copy is still waiting (it was written again
-    // as it went up, and an upload only clears what it sent) leaves it to go again.
+    // And straight away, whatever the wait is: only a BPM waits.
     h.state_mut().uploads.delay = Duration::from_secs(3600);
     set(&mut h, "Again");
-    settle_until(&mut h, |a| a.index.waiting().contains(&url));
-    assert!(!has(&service, "Again"));
-    // (Not while its bucket is being read through: the scan is all that's started.)
-    h.state_mut().uploads.delay = Duration::ZERO;
-    h.state_mut().dispatch(BucketCmd::Scan(source).into());
-    h.state_mut()
-        .uploaded(url.clone(), crate::core::bucket::sync::Outcome::Sent);
-    h.step();
-    assert_eq!(crate::core::background::pending(), 1);
-    assert!(!has(&service, "Again"));
     settle_until(&mut h, |_| has(&service, "Again"));
     settle(&mut h);
     assert!(h.state().index.waiting().is_empty());
 
-    // With the wait on, a written copy waits (and shows on the bucket's icon).
-    h.state_mut().uploads.delay = Duration::from_secs(3600);
-    set(&mut h, "Later");
+    // A BPM (its analysis's) may be written again shortly, as a grid is fixed by
+    // hand: the copy waits to be left alone (and shows on the bucket's icon).
+    h.state_mut().dispatch(
+        crate::core::index::LibraryCmd::Analyse {
+            tracks: vec![tune],
+            dynamic: false,
+            asked: true,
+        }
+        .into(),
+    );
     settle_until(&mut h, |a| a.index.waiting().iter().eq([&url]));
     settle(&mut h);
-    assert!(!has(&service, "Later"));
+    assert!(h.state().index.waiting().iter().eq([&url]));
+    assert!(!has(&service, "TBPM"));
     // The track's mark in the list is the clock, by that.
     let waiting = |a: &EarshotApp| {
         a.index.bucket_copy(a.index.get(tune).unwrap())
@@ -723,9 +725,30 @@ fn a_writable_buckets_tracks_are_stamped_tagged_and_uploaded() {
         tip(h.state())
     );
 
-    // Meanwhile the object changes in the bucket (another computer wrote it): read
-    // through, what the bucket has wins. Nothing is waiting, nothing goes up over
-    // it, and its title is the bucket's, not the one set here.
+    // An upload that's done while the copy is still waiting (it was written again
+    // as it went up, and an upload only clears what it sent) leaves it to go again.
+    // (Not while its bucket is being read through: the scan is all that's started.)
+    h.state_mut().uploads.due.remove(&url);
+    h.state_mut().dispatch(BucketCmd::Scan(source).into());
+    h.state_mut()
+        .uploaded(url.clone(), crate::core::bucket::sync::Outcome::Sent);
+    h.step();
+    assert_eq!(crate::core::background::pending(), 1);
+    assert!(!has(&service, "TBPM"));
+    settle_until(&mut h, |_| has(&service, "TBPM"));
+    settle(&mut h);
+    assert!(h.state().index.waiting().is_empty());
+
+    // The copy is waiting again, and meanwhile the object changes in the bucket
+    // (another computer wrote it): read through, what the bucket has wins. Nothing
+    // is waiting, nothing goes up over it, and its title is the bucket's.
+    let again = url.clone();
+    h.state()
+        .lib
+        .store
+        .call(move |w| w.mark_unsent(&again, true))
+        .unwrap();
+    settle_until(&mut h, |a| a.index.waiting().iter().eq([&url]));
     let theirs = scratch_dir("bucket-write-theirs.mp3");
     std::fs::create_dir_all(theirs.parent().unwrap()).unwrap();
     std::fs::write(&theirs, silent_mp3(40, "tune")).unwrap();
@@ -743,7 +766,7 @@ fn a_writable_buckets_tracks_are_stamped_tagged_and_uploaded() {
     settle(&mut h);
     assert!(h.state().index.waiting().is_empty());
     assert!(!waiting(h.state()));
-    assert!(has(&service, "Theirs") && !has(&service, "Later"));
+    assert!(has(&service, "Theirs") && !has(&service, "TBPM"));
     assert!(!tip(h.state()).contains("waiting"));
 }
 
@@ -802,7 +825,7 @@ fn removing_tracks_offers_to_delete_their_files() {
     h.state()
         .lib
         .store
-        .call(move |w| w.mark_unsent(&url))
+        .call(move |w| w.mark_unsent(&url, true))
         .unwrap();
     settle_until(&mut h, |a| a.index.waiting().contains(&tune_url));
     h.state_mut()

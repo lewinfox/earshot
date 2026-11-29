@@ -2943,7 +2943,7 @@ fn an_upload_only_clears_what_it_sent() {
     let (a, b) = ("s3://tunes/a.mp3", "s3://tunes/b.mp3");
     w.record_objects(source, &[object(a, "A"), object(b, "B")])
         .unwrap();
-    let said = |w: &mut Writer| -> Vec<(Vec<String>, Option<String>)> {
+    let said = |w: &mut Writer| -> Vec<(Vec<String>, Option<Written>)> {
         w.take_events()
             .into_iter()
             .filter_map(|e| match e {
@@ -2957,15 +2957,19 @@ fn an_upload_only_clears_what_it_sent() {
     assert_eq!(said(&mut w), [(vec![], None)]);
 
     // Written: waiting, and said with the copy that was written.
-    w.mark_unsent(a).unwrap();
-    assert_eq!(said(&mut w), [(vec![a.to_string()], Some(a.to_string()))]);
+    let wrote = Written {
+        url: a.to_string(),
+        settling: false,
+    };
+    w.mark_unsent(a, false).unwrap();
+    assert_eq!(said(&mut w), [(vec![a.to_string()], Some(wrote.clone()))]);
     let reading = waiting(&w, a);
     assert_ne!(reading, 0);
 
     // Written again while that was going up: said again (its wait starts again),
     // and the upload, done, leaves it waiting, with the object's new ETag and size.
-    w.mark_unsent(a).unwrap();
-    assert_eq!(said(&mut w), [(vec![a.to_string()], Some(a.to_string()))]);
+    w.mark_unsent(a, false).unwrap();
+    assert_eq!(said(&mut w), [(vec![a.to_string()], Some(wrote.clone()))]);
     w.sent(a, Some("\"e2\"".into()), 1200, reading).unwrap();
     assert_eq!(said(&mut w), [], "what's waiting hasn't changed");
     assert_ne!(waiting(&w, a), 0);
@@ -2982,7 +2986,7 @@ fn an_upload_only_clears_what_it_sent() {
 
     // A scan that finds nothing waiting changed says nothing; one that finds an
     // object changed in the bucket drops what was waiting for it.
-    w.mark_unsent(b).unwrap();
+    w.mark_unsent(b, true).unwrap();
     said(&mut w);
     let mut changed = object(a, "A");
     changed.etag = Some("\"e4\"".into());
@@ -2994,8 +2998,8 @@ fn an_upload_only_clears_what_it_sent() {
     assert_eq!(said(&mut w), [(vec![], None)]);
 
     // An upload given up on: nothing is waiting for it any more.
-    w.mark_unsent(b).unwrap();
-    w.mark_unsent(b).unwrap();
+    w.mark_unsent(b, true).unwrap();
+    w.mark_unsent(b, true).unwrap();
     said(&mut w);
     w.drop_unsent(b).unwrap();
     assert_eq!(said(&mut w), [(vec![], None)]);

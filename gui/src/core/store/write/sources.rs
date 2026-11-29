@@ -6,7 +6,7 @@ use super::{
     ScannedFile, ScannedObject, Writer, last_track, new_tracks, put_meta, record_at, reindex,
 };
 use crate::core::sources::{NewSource, Source, SourceId, SourceKind};
-use crate::core::store::{Result, StoreError, StoreEvent, now, path_bytes, read};
+use crate::core::store::{Result, StoreError, StoreEvent, Written, now, path_bytes, read};
 
 impl Writer {
     pub(super) fn emit_sources(&mut self) -> Result<()> {
@@ -171,13 +171,17 @@ impl Writer {
     }
 
     /// The cached copy of a bucket's object was written (`core::tagger`): it has
-    /// changes the bucket hasn't got yet.
-    pub fn mark_unsent(&mut self, url: &str) -> Result<()> {
+    /// changes the bucket hasn't got yet. `settling`: what was written may be
+    /// written again shortly ([`Written::settling`]).
+    pub fn mark_unsent(&mut self, url: &str, settling: bool) -> Result<()> {
         self.conn.execute(
             "UPDATE files SET unsent = unsent + 1 WHERE path = ?1 AND missing_since IS NULL",
             [url.as_bytes()],
         )?;
-        self.emit_unsent(Some(url.to_string()))
+        self.emit_unsent(Some(Written {
+            url: url.to_string(),
+            settling,
+        }))
     }
 
     /// The cached copy was uploaded over its object, which now has this ETag and
@@ -195,6 +199,79 @@ impl Writer {
         self.emit_unsent(None)
     }
 
+    /// A bucket object has a downloaded copy now, of this many bytes (or still has:
+    /// it was used just now, or written). Its track's lists hear of it.
+    pub fn downloaded(&mut self, url: &str, size: u64) -> Result<()> {
+        let was: Option<(i64, bool)> = self
+            .conn
+            .query_row(
+                "SELECT track_id, cached_size IS NOT NULL FROM files WHERE path = ?1",
+                [url.as_bytes()],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let Some((track, was)) = was else {
+            return Ok(());
+        };
+        self.conn.execute(
+            "UPDATE files SET cached_size = ?2, cached_used = ?3 WHERE path = ?1",
+            params![url.as_bytes(), size as i64, now()],
+        )?;
+        if was {
+            return Ok(());
+        }
+        self.tracks_changed(&[track])
+    }
+
+    /// These bucket objects' downloaded copies have gone (removed for room, or by
+    /// the user, or they weren't in the cache folder any more).
+    pub fn undownloaded(&mut self, urls: &[String]) -> Result<()> {
+        let mut tracks = vec![];
+        for url in urls {
+            let track: Option<i64> = self
+                .conn
+                .query_row(
+                    "UPDATE files SET cached_size = NULL, cached_used = NULL
+                     WHERE path = ?1 AND cached_size IS NOT NULL RETURNING track_id",
+                    [url.as_bytes()],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            tracks.extend(track);
+        }
+        if tracks.is_empty() {
+            return Ok(());
+        }
+        self.tracks_changed(&tracks)
+    }
+
+    /// The cache folder was looked through ([`bucket::downloads::reconcile`]):
+    /// these objects have copies there (of these sizes) that weren't recorded, or
+    /// not at that size; those recorded as downloaded have none.
+    ///
+    /// [`bucket::downloads::reconcile`]: crate::core::bucket::downloads::reconcile
+    pub fn set_downloads(&mut self, here: &[(String, u64)], gone: &[String]) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        let mut tracks = vec![];
+        for (url, size) in here {
+            // (A copy that was there all along keeps when it was last used.)
+            let track: Option<i64> = tx
+                .query_row(
+                    "UPDATE files SET cached_size = ?2, cached_used = coalesce(cached_used, ?3)
+                     WHERE path = ?1 RETURNING track_id",
+                    params![url.as_bytes(), *size as i64, now()],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            tracks.extend(track);
+        }
+        tx.commit()?;
+        if !tracks.is_empty() {
+            self.tracks_changed(&tracks)?;
+        }
+        self.undownloaded(gone)
+    }
+
     /// An upload was given up on (the object changed in its bucket, or there's no
     /// copy here to send any more): the bucket's copy stays as it is, and nothing is
     /// waiting for it.
@@ -209,7 +286,7 @@ impl Writer {
     /// Say what's waiting to be uploaded, if that changed (or a copy was `written`,
     /// which starts its wait again even when it was waiting already). A scan asks
     /// after every batch it records, and mostly nothing has.
-    fn emit_unsent(&mut self, written: Option<String>) -> Result<()> {
+    fn emit_unsent(&mut self, written: Option<Written>) -> Result<()> {
         let all = read::unsent(&self.conn)?;
         if written.is_none() && self.unsent.as_ref() == Some(&all) {
             return Ok(());

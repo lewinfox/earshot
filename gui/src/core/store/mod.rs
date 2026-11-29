@@ -52,7 +52,10 @@ pub const FILE_NAME: &str = "library.db";
 /// The migrations, in order: a database's `user_version` is how many it has had.
 /// Add one at the end to change the schema (once `000_init.sql` stops being edited
 /// in place).
-pub const MIGRATIONS: &[&str] = &[include_str!("../../../migrations/000_init.sql")];
+pub const MIGRATIONS: &[&str] = &[
+    include_str!("../../../migrations/000_init.sql"),
+    include_str!("../../../migrations/001_downloads.sql"),
+];
 
 /// `application_id` of a database made by [`MIGRATIONS`] (ASCII "ears"). Development
 /// databases from before there were migrations don't have it, and are refused.
@@ -451,6 +454,16 @@ pub enum StoreCmd {
     },
 }
 
+/// A bucket object's cached copy was written (`StoreEvent::Unsent`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Written {
+    pub url: String,
+    /// What was written may be written again shortly (a BPM: a grid being fixed by
+    /// hand changes it over and over), so the upload waits for it to settle.
+    /// Anything else goes up straight away.
+    pub settling: bool,
+}
+
 /// What changed. The UI patches its copy of the library from these.
 #[derive(Debug)]
 pub enum StoreEvent {
@@ -479,7 +492,7 @@ pub enum StoreEvent {
     /// just written, if that's why.
     Unsent {
         all: Vec<String>,
-        written: Option<String>,
+        written: Option<Written>,
     },
     /// What each metadata source says for these tracks (track → field → sources,
     /// strongest first): from [`Store::request_meta`].
@@ -873,6 +886,16 @@ impl Reader {
         self.with(|c| read::tracks(c, None))
     }
 
+    /// The bucket objects that are downloaded, the copy used least recently first.
+    pub fn downloads(&self) -> Result<Vec<read::Download>> {
+        self.with(read::downloads)
+    }
+
+    /// Every bucket object's URL.
+    pub fn object_urls(&self) -> Result<Vec<String>> {
+        self.with(read::object_urls)
+    }
+
     /// Every file a track's audio is in: on this computer, and in a bucket. Also for
     /// a track removed from the library.
     pub fn track_files(&self, id: i64) -> Result<Vec<Location>> {
@@ -1007,6 +1030,11 @@ impl Reader {
     #[cfg(test)]
     pub fn plays(&self) -> Result<Vec<read::Play>> {
         self.with(read::plays)
+    }
+
+    /// This track's files whose audio hash hasn't been worked out.
+    pub fn track_files_without_hash(&self, track: i64) -> Result<Vec<(i64, Location)>> {
+        self.with(|c| read::track_files_without_hash(c, track))
     }
 
     /// Files whose audio hash hasn't been worked out: (file id, where it is).

@@ -250,15 +250,7 @@ pub fn start_hasher(store: Store) -> Hasher {
             Err(e) => return eprintln!("hashing: {e}"),
         };
         for (file, at) in files {
-            // A bucket's object is hashed once it has been downloaded (its local
-            // copy), never fetched for it.
-            let Some(here) = at.here() else {
-                continue;
-            };
-            match hash::content_hash(&here.as_path().into()) {
-                Ok(hash) => store.send(StoreCmd::SetContentHash { file, hash }),
-                Err(e) => eprintln!("hashing {at}: {e}"),
-            }
+            hash_file(&store, file, &at);
         }
     })
 }
@@ -275,8 +267,8 @@ pub struct Quick {
 pub type QuickAnalyser = Mailbox<Quick>;
 
 /// A background worker that gives tracks their quick analysis ([`quick_analyse`]:
-/// the grid and the key), one at a time at idle priority: decoding each is most of
-/// the work. This is the analysis every track gets: send it what
+/// the grid and the key) and their audio hash ([`first_analysis`]), one at a time at
+/// idle priority: decoding each is most of the work. This is the analysis every track gets: send it what
 /// `StoreEvent::NewTracks` lists, and what the user asks to analyse. What's waiting
 /// when the app closes isn't kept: those tracks stay unanalysed until the user
 /// analyses them, or loads them.
@@ -285,11 +277,41 @@ pub type QuickAnalyser = Mailbox<Quick>;
 pub fn start_quick_analyser(store: Store) -> QuickAnalyser {
     background::serve("earshot-quick", idle_priority, move |q: Quick| {
         for id in q.tracks {
-            if let Err(e) = quick_analyse(&store, id, q.again) {
-                eprintln!("quick analysis of track {id}: {e}");
-            }
+            first_analysis(&store, id, q.again);
         }
     })
+}
+
+/// Everything earshot works out about a track by itself, as one job: its quick grid
+/// and key ([`quick_analyse`]), then its audio hash, if it has none.
+///
+/// The hash goes last, and the Store takes them in that order. A bucket track's copy
+/// isn't written until its audio is hashed (`core::tagger`), so by then the rest is
+/// saved: the copy is written once, with all of it, and uploaded once.
+pub fn first_analysis(store: &Store, id: i64, again: bool) {
+    if let Err(e) = quick_analyse(store, id, again) {
+        eprintln!("quick analysis of track {id}: {e}");
+    }
+    let files = match store.reader.track_files_without_hash(id) {
+        Ok(f) => f,
+        Err(e) => return eprintln!("hashing track {id}: {e}"),
+    };
+    for (file, at) in files {
+        hash_file(store, file, &at);
+    }
+}
+
+/// Work out the audio hash of a file that has none and give it to the Store. A
+/// bucket's object is hashed once it has been downloaded (its local copy), never
+/// fetched for it.
+fn hash_file(store: &Store, file: i64, at: &Location) {
+    let Some(here) = at.here() else {
+        return;
+    };
+    match hash::content_hash(&here.as_path().into()) {
+        Ok(hash) => store.send(StoreCmd::SetContentHash { file, hash }),
+        Err(e) => eprintln!("hashing {at}: {e}"),
+    }
 }
 
 /// Work out a track's quick grid (`audio::quick`) and its key (`engine::key`), both
@@ -311,6 +333,20 @@ pub fn quick_analyse(store: &Store, id: i64, again: bool) -> Result<bool, String
         return Ok(false);
     }
     let (audio, tags) = decode::decode(&at)?;
+    // The grid before the key: each is written into the file's tags as it's saved
+    // (`core::tagger`), and a bucket's copy waits a while after a BPM is written
+    // but goes up at once after a key, taking the BPM with it. So: one upload.
+    let quick = super::player::quick_grid(&tags, &audio);
+    let found = quick.is_some();
+    if let Some((grid, first_beat)) = quick {
+        // Not `again`: the Store saves it only if the track still has no grid.
+        store.send(StoreCmd::SaveQuickGrid {
+            track: id,
+            grid: std::sync::Arc::new(grid),
+            first_beat,
+            replace: again,
+        });
+    }
     if (again
         || reader
             .analysed_key(id)
@@ -323,17 +359,7 @@ pub fn quick_analyse(store: &Store, id: i64, again: bool) -> Result<bool, String
             features: crate::core::keys::features(&k).to_vec(),
         });
     }
-    let Some((grid, first_beat)) = super::player::quick_grid(&tags, &audio) else {
-        return Ok(false);
-    };
-    // Not `again`: the Store saves it only if the track still has no grid.
-    store.send(StoreCmd::SaveQuickGrid {
-        track: id,
-        grid: std::sync::Arc::new(grid),
-        first_beat,
-        replace: again,
-    });
-    Ok(true)
+    Ok(found)
 }
 
 /// Linux's idle CPU and disk classes for the calling thread: hashing reads whole

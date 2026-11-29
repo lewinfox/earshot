@@ -9,7 +9,6 @@
 //!   stamped into it too (`TXXX:AUDIO_SHA256`, in an MP3's or AAC's tags), so
 //!   another computer knows the track without downloading it. One that isn't
 //!   downloaded, or whose bucket isn't to be changed, is left as it is.
-//! - A quick grid's BPM isn't written: it's a first guess that analysis replaces.
 //! - An Ogg file is left as it is: earshot knows a track by a hash of its audio,
 //!   which for Ogg takes in the tags.
 //! - A file that has changed since the library last looked at it is left for the
@@ -49,7 +48,7 @@ use super::bucket::sync;
 use super::hash;
 use super::keys::{Camelot, key_name, parse_key};
 use super::library::{idle_priority, stamp};
-use super::store::{GridSource, LibTrack, Sources, Store};
+use super::store::{LibTrack, Sources, Store};
 
 /// Where to send the tracks (their ids) that changed ([`start`]).
 pub type Tagger = Mailbox<Vec<i64>>;
@@ -142,10 +141,15 @@ fn retag(store: &Store, id: i64, written: &mut HashMap<i64, Wanted>) -> Result<b
         return Ok(false);
     }
     write(&path, &wanted)?;
+    // A BPM may be written again shortly (a grid being fixed by hand): its upload
+    // waits for that. Anything else goes up straight away.
+    let settling = wanted.bpm.is_some();
     match object {
         Some(url) => {
             written.insert(id, wanted);
-            store.call(move |w| w.mark_unsent(&url)).map_err(text)?;
+            store
+                .call(move |w| w.mark_unsent(&url, settling))
+                .map_err(text)?;
         }
         None => {
             written.insert(id, shown);
@@ -157,7 +161,9 @@ fn retag(store: &Store, id: i64, written: &mut HashMap<i64, Wanted>) -> Result<b
             // The same audio in a bucket that's to be changed: its object gets this
             // file's tags too.
             if let Some(url) = track.remote.filter(|url| sync::writable(url)) {
-                store.call(move |w| w.mark_unsent(&url)).map_err(text)?;
+                store
+                    .call(move |w| w.mark_unsent(&url, settling))
+                    .map_err(text)?;
             }
         }
     }
@@ -174,7 +180,7 @@ pub fn shown(t: &LibTrack, meta: &HashMap<String, Sources>) -> Wanted {
     };
     Wanted {
         bpm: match t.grid_source {
-            Some(GridSource::Quick) => None,
+            // (A quick grid's too: it's the analysis every track gets.)
             Some(_) => t.bpm,
             // No grid: the BPM is what was typed in, or the tag's own.
             None => t.tag_bpm,

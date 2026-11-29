@@ -112,6 +112,6 @@ pub fn delete(url: &str) -> Result<(), String> {
         ));
     }
     entry.client()?.delete(key)?;
-    entry.cache.forget(url);
+    super::downloads::remove(&entry.store, &entry.cache, vec![url.to_string()]);
     Ok(())
 }

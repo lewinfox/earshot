@@ -246,8 +246,8 @@ its budget, with slow-callback and xrun counts. The footer is a MIDI monitor.
   analysed, or when you fix its grid) and the title, artist, album, genre and key you
   set in _Edit metadata…_ (right-click a track, or _Menu → Edit_) are written into
   the file's tags straight away, without asking; undo writes the old values back.
-  Everything else in the tags is kept, and the audio isn't touched. Not written: a
-  quick grid's BPM (a first guess), read-only files, Ogg files, tracks in a bucket
+  Everything else in the tags is kept, and the audio isn't touched. The quick
+  analysis's BPM is written like any other. Not written: read-only files, Ogg files, tracks in a bucket
   that earshot isn't let change (see _Writing back_ under buckets) or that aren't
   downloaded, and a file another program has changed since the last scan.
 - **Beatgrids** are fixed in the grid editor (Prepare mode, or _GRID_ on a deck): the
@@ -318,11 +318,14 @@ as you like, each under its own name.
   hand:
   - A track is stamped with its audio hash when it's downloaded (MP3 and AAC), so
     another computer, or this one after its downloads are gone, knows it's the same
-    track as a local file without downloading it.
+    track as a local file without downloading it. A downloaded track gets its quick
+    analysis (grid and key) and its hash as one job, so the copy is written, and
+    uploaded, once.
   - Its BPM and key once analysed, and what you set in _Edit metadata…_, as for a
     file in a folder (see _Tags_ above).
-  - The copy is uploaded once it has been left alone for 30 seconds and isn't on a
-    deck, so analysing a track and then fixing its grid uploads it once. The bucket's
+  - The copy is uploaded straight away, on a deck or not. Only a BPM waits: a grid
+    being fixed by hand changes it over and over, so the copy goes up once it has
+    been left alone for 30 seconds. The bucket's
     icon has a light, and its pane a count, while tracks are waiting. What's waiting
     when earshot closes, or while it's offline, goes the next time, after the bucket
     has been read through.

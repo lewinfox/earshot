@@ -170,7 +170,6 @@ impl EarshotApp {
 
     /// The files of removed tracks were deleted, or some couldn't be.
     pub(super) fn files_deleted(&mut self, files: usize, failed: Vec<String>) {
-        self.refresh_downloads();
         let s = if files == 1 { "" } else { "s" };
         match failed.as_slice() {
             [] => self.notify(notice::Level::Info, format!("Deleted {files} file{s}.")),

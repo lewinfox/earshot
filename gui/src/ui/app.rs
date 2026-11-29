@@ -419,6 +419,7 @@ impl EarshotApp {
         let buckets = {
             let sink = sink.clone();
             crate::core::bucket::Buckets::new(
+                store.clone(),
                 &folders.cache,
                 (settings.s3_cache_gb.max(0.0) * 1e9) as u64,
                 services.secrets.clone(),
@@ -426,7 +427,7 @@ impl EarshotApp {
                 Arc::new(move |e| sink(Event::Bucket(e))),
             )
         };
-        buckets.tidy_at_start();
+        buckets.reconcile_at_start();
         let art_loader = library::start_art_loader(store.reader.clone(), sink.clone());
         let lib = Arc::new(Library { store, analyser });
         let mut prefs: UiPrefs = cc

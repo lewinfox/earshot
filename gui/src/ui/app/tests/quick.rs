@@ -37,6 +37,24 @@ fn new_tracks_get_a_quick_grid_and_full_analysis_replaces_it() {
         assert!(!t.analysed(), "not the full analysis");
         assert_eq!(h.state().index.status(t), Status::Quick);
     }
+    // Its BPM is written into the file's tags, like any other. (The fixture files
+    // are shared and read-only: this test's own copy of one, analysed again.)
+    let t = h.state().index.tracks()[0].clone();
+    let path = PathBuf::from(&t.path);
+    let bytes = std::fs::read(&path).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    std::fs::write(&path, &bytes).unwrap();
+    h.state_mut().dispatch(LibraryCmd::Rescan.into());
+    settle(&mut h);
+    h.state_mut()
+        .dispatch(LibraryCmd::QuickAnalyse(vec![t.id]).into());
+    let tag_bpm = || {
+        earshot_engine::decode::read_tags(&path.as_path().into())
+            .unwrap()
+            .bpm
+    };
+    settle_until(&mut h, |_| tag_bpm().is_some());
+    assert!((tag_bpm().unwrap() - t.bpm.unwrap()).abs() < 0.01);
 
     // On a deck it plays on the saved quick grid, and isn't analysed by that.
     let [first, second, ..] = ids(&h)[..] else {

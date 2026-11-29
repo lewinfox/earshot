@@ -54,6 +54,9 @@ pub struct LibTrack {
     /// Its object in a bucket (`s3://bucket/key`), if it has one: its `path` too,
     /// unless it's also a file on this computer.
     pub remote: Option<String>,
+    /// That object has been downloaded (`files.cached_size`): it plays without a
+    /// connection.
+    pub downloaded: bool,
 }
 
 /// (track id, waveform thumbnail)
@@ -118,9 +121,11 @@ pub fn tracks(c: &Connection, ids: Option<&[i64]>) -> Result<Vec<LibTrack>> {
     let mut tags: HashMap<i64, Vec<String>> = HashMap::new();
     let tag_sql = "SELECT tt.track_id, g.name FROM track_tags tt JOIN tags g ON g.id = tt.tag_id";
     // Each track's object in a bucket, if it has one.
-    let mut remote: HashMap<i64, String> = HashMap::new();
-    let remote_sql =
-        format!("SELECT track_id, path FROM files WHERE missing_since IS NULL AND {REMOTE}");
+    let mut remote: HashMap<i64, (String, bool)> = HashMap::new();
+    let remote_sql = format!(
+        "SELECT track_id, path, cached_size IS NOT NULL FROM files
+         WHERE missing_since IS NULL AND {REMOTE}"
+    );
     // (count, last start) by track.
     let mut played: HashMap<i64, (u32, i64)> = HashMap::new();
     let play_sql = "SELECT track_id, count(*), max(started_at) FROM plays";
@@ -171,7 +176,10 @@ pub fn tracks(c: &Connection, ids: Option<&[i64]>) -> Result<Vec<LibTrack>> {
             let mut q = st.query([])?;
             while let Some(r) = q.next()? {
                 let url: Vec<u8> = r.get(1)?;
-                remote.insert(r.get(0)?, String::from_utf8_lossy(&url).into_owned());
+                remote.insert(
+                    r.get(0)?,
+                    (String::from_utf8_lossy(&url).into_owned(), r.get(2)?),
+                );
             }
         }
         Some(ids) => {
@@ -204,7 +212,10 @@ pub fn tracks(c: &Connection, ids: Option<&[i64]>) -> Result<Vec<LibTrack>> {
                 let mut q = st_remote.query([id])?;
                 while let Some(r) = q.next()? {
                     let url: Vec<u8> = r.get(1)?;
-                    remote.insert(r.get(0)?, String::from_utf8_lossy(&url).into_owned());
+                    remote.insert(
+                        r.get(0)?,
+                        (String::from_utf8_lossy(&url).into_owned(), r.get(2)?),
+                    );
                 }
             }
         }
@@ -253,7 +264,8 @@ pub fn tracks(c: &Connection, ids: Option<&[i64]>) -> Result<Vec<LibTrack>> {
                     needs_attention,
                     plays: played.get(&id).map_or(0, |p| p.0),
                     last_played: played.get(&id).map(|p| p.1),
-                    remote: remote.remove(&id),
+                    downloaded: remote.get(&id).is_some_and(|r| r.1),
+                    remote: remote.remove(&id).map(|r| r.0),
                     path: path.to_string_lossy().into_owned(),
                 }
             },
@@ -607,6 +619,18 @@ pub fn cues(c: &Connection, track: i64) -> Result<TrackCues> {
     })
 }
 
+pub fn track_files_without_hash(c: &Connection, track: i64) -> Result<Vec<(i64, Location)>> {
+    let mut st = c.prepare(
+        "SELECT id, path FROM files
+         WHERE track_id = ?1 AND content_hash IS NULL AND missing_since IS NULL ORDER BY id",
+    )?;
+    Ok(st
+        .query_map([track], |r| {
+            Ok((r.get(0)?, Location::from_bytes(r.get(1)?)))
+        })?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
 pub fn files_without_hash(c: &Connection) -> Result<Vec<(i64, Location)>> {
     let mut st = c.prepare(
         "SELECT id, path FROM files WHERE content_hash IS NULL AND missing_since IS NULL
@@ -641,6 +665,47 @@ pub fn unsent(c: &Connection) -> Result<Vec<String>> {
     let mut st = c.prepare(
         "SELECT path FROM files WHERE unsent != 0 AND missing_since IS NULL ORDER BY path",
     )?;
+    Ok(st
+        .query_map([], |r| r.get::<_, Vec<u8>>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?
+        .into_iter()
+        .map(|p| String::from_utf8_lossy(&p).into_owned())
+        .collect())
+}
+
+/// A bucket object's downloaded copy (`files.cached_size`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Download {
+    pub url: String,
+    /// Bytes.
+    pub size: u64,
+    /// Its copy has changes the bucket hasn't got yet: never removed for room.
+    pub unsent: bool,
+}
+
+/// The bucket objects that are downloaded, the copy used least recently first: the
+/// order they go in when the cache is over its limit.
+pub fn downloads(c: &Connection) -> Result<Vec<Download>> {
+    let mut st = c.prepare(
+        "SELECT path, cached_size, unsent != 0 FROM files
+         WHERE cached_size IS NOT NULL ORDER BY cached_used, id",
+    )?;
+    Ok(st
+        .query_map([], |r| {
+            Ok(Download {
+                url: String::from_utf8_lossy(&r.get::<_, Vec<u8>>(0)?).into_owned(),
+                size: r.get::<_, i64>(1)?.max(0) as u64,
+                unsent: r.get(2)?,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+/// Every bucket object's URL (of a file that's present).
+pub fn object_urls(c: &Connection) -> Result<Vec<String>> {
+    let mut st = c.prepare(&format!(
+        "SELECT path FROM files WHERE missing_since IS NULL AND {REMOTE}"
+    ))?;
     Ok(st
         .query_map([], |r| r.get::<_, Vec<u8>>(0))?
         .collect::<rusqlite::Result<Vec<_>>>()?

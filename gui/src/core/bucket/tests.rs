@@ -468,6 +468,7 @@ impl Rig {
         let events: Arc<Mutex<Vec<BucketEvent>>> = Arc::default();
         let tell = events.clone();
         let buckets = Buckets::new(
+            store.clone(),
             &dir,
             1_000_000_000,
             Arc::new(MemorySecrets::default()),
@@ -597,46 +598,140 @@ fn a_bucket_url_splits_into_bucket_and_prefix() {
     assert!(!is_track(".trash/a.mp3"), "hidden");
 }
 
+/// Tracks asked for ahead of need wait in a queue: each is one download, the user's
+/// before those that keep collections offline, none asked for twice; when none is
+/// left, how it went is told once.
 #[test]
-fn the_cache_removes_what_was_used_least_recently_but_not_what_is_pinned() {
-    let dir = std::env::temp_dir().join(format!("earshot-bucket-cache-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    let cache = Cache::new(&dir, 2500);
-    let urls: Vec<String> = (0..4)
-        .map(|i| format!("s3://b/dir/{i} track.flac"))
+fn queued_downloads_are_one_each_and_the_users_go_first() {
+    let rig = Rig::new("queue");
+    for key in ["q/a.wav", "q/b.wav", "q/c.wav"] {
+        rig.service.put(key, &wav());
+    }
+    let source = rig.add("", "q");
+    rig.scan(source);
+    let [a, b, c] = ["q/a.wav", "q/b.wav", "q/c.wav"].map(|k| rig.url(k));
+    rig.service.asked();
+    rig.events.lock().unwrap().clear();
+
+    rig.buckets.download(vec![a.clone(), b.clone()], true);
+    rig.buckets.download(vec![c.clone(), a.clone()], false);
+    crate::core::background::run_pending();
+    let whole: Vec<String> = rig
+        .service
+        .asked()
+        .into_iter()
+        .filter(|g| g.what == "GET" && g.range.is_none())
+        .map(|g| g.key)
         .collect();
-    for (i, url) in urls.iter().enumerate() {
+    assert_eq!(whole, ["q/c.wav", "q/a.wav", "q/b.wav"]);
+    let events = std::mem::take(&mut *rig.events.lock().unwrap());
+    let arrived: Vec<&BucketEvent> = events
+        .iter()
+        .filter(|e| matches!(e, BucketEvent::Downloaded { .. }))
+        .collect();
+    assert_eq!(arrived.len(), 3);
+    assert_eq!(
+        events.last(),
+        Some(&BucketEvent::Fetched {
+            done: 3,
+            failed: vec![]
+        })
+    );
+    let fetched = |e: &&BucketEvent| matches!(e, BucketEvent::Fetched { .. });
+    assert_eq!(events.iter().filter(fetched).count(), 1);
+    // Each is recorded on its own row.
+    let lib = rig.store.reader.library().unwrap();
+    assert!(lib.iter().all(|t| t.downloaded));
+
+    // Downloaded already: nothing to do, and nothing said.
+    rig.buckets.download(vec![a, b, c], false);
+    crate::core::background::run_pending();
+    assert!(rig.service.asked().is_empty());
+    assert!(rig.events.lock().unwrap().is_empty());
+
+    // One that can't be had is told of when the queue is done.
+    rig.buckets.download(vec![rig.url("q/gone.wav")], false);
+    crate::core::background::run_pending();
+    let events = std::mem::take(&mut *rig.events.lock().unwrap());
+    assert!(
+        matches!(
+            events.as_slice(),
+            [BucketEvent::Fetched { done: 0, failed }] if failed.len() == 1
+        ),
+        "{events:?}"
+    );
+}
+
+/// What's downloaded is in the database, made to agree with the cache folder; room
+/// is made a copy at a time, the one used least recently first, and never one
+/// that's pinned or has changes waiting to be uploaded.
+#[test]
+fn downloads_are_recorded_and_the_least_recently_used_make_room() {
+    let rig = Rig::new("downloads");
+    let keys: Vec<String> = (0..4).map(|i| format!("set/{i} track.mp3")).collect();
+    for key in &keys {
+        rig.service.put(key, &mp3("v23_plain.mp3"));
+    }
+    let source = rig.add("Set", "set");
+    rig.scan(source);
+    let urls: Vec<String> = keys.iter().map(|k| rig.url(k)).collect();
+    let cache = rig.buckets.cache.clone();
+    let recorded = |rig: &Rig| -> Vec<bool> {
+        let lib = rig.store.reader.library().unwrap();
+        urls.iter()
+            .map(|u| lib.iter().find(|t| &t.path == u).unwrap().downloaded)
+            .collect()
+    };
+    assert_eq!(recorded(&rig), [false; 4]);
+
+    // Copies in the folder the database doesn't know of (it's a new one, or earshot
+    // closed before saying so): looked through, they're recorded. A download under
+    // way isn't one, and a file that's no track's is kept for now.
+    for url in &urls {
         let path = cache.path(url);
-        assert_eq!(path.extension().unwrap(), "flac");
-        assert!(path.starts_with(dir.join("s3").join("b")));
+        assert_eq!(path.extension().unwrap(), "mp3");
+        assert!(path.starts_with(rig.dir.join("s3")));
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, vec![0; 1000]).unwrap();
-        // Used in this order: 0 longest ago.
-        let used = SystemTime::UNIX_EPOCH + Duration::from_secs(1000 + i as u64);
-        std::fs::File::options()
-            .write(true)
-            .open(&path)
-            .unwrap()
-            .set_modified(used)
-            .unwrap();
     }
-    // A download under way isn't counted out.
-    std::fs::write(cache.path(&urls[0]).with_extension("flac.part"), [0; 10]).unwrap();
-    // 4010 bytes in 2500: the two oldest that may go, go. Track 0 is pinned.
+    let part = cache.path(&urls[0]).with_extension("mp3.part");
+    std::fs::write(&part, [0; 10]).unwrap();
+    let stray = cache.path(&urls[0]).with_file_name("stray.mp3");
+    std::fs::write(&stray, [0; 300]).unwrap();
+    downloads::reconcile(&rig.store, &cache, false);
+    assert_eq!(recorded(&rig), [true; 4]);
+    assert_eq!(cache.usage(), 4300);
+    assert!(part.exists() && stray.exists());
+
+    // 4300 bytes in 2500: the stray file first, then the two used longest ago that
+    // may go. Track 0 is pinned; track 1 has changes waiting to be uploaded.
     cache.set_pinned(HashSet::from([urls[0].clone()]));
-    let left = cache.tidy(None);
+    let waiting = urls[1].clone();
+    rig.store
+        .call(move |w| w.mark_unsent(&waiting, true))
+        .unwrap();
+    cache.limit.store(2500, Ordering::Relaxed);
+    downloads::make_room(&rig.store, &cache, None);
     let here: Vec<bool> = urls.iter().map(|u| cache.cached(u).is_some()).collect();
-    assert_eq!(here, [true, false, false, true]);
-    assert_eq!((left, cache.usage()), (2010, 2010));
-    // Used again, track 3 would be the last to go; the limit lowered, it's all that
-    // can: what's pinned stays, even over the limit.
-    cache.set_limit(500);
-    assert!(cache.cached(&urls[0]).is_some() && cache.cached(&urls[3]).is_none());
-    cache.clear_parts();
-    assert_eq!(cache.tidy(None), 1000);
-    cache.forget(&urls[0]);
+    assert_eq!(here, [true, true, false, false]);
+    assert_eq!(recorded(&rig), here);
+    assert_eq!(cache.usage(), 2000);
+    assert!(!stray.exists());
+
+    // What's pinned or waiting stays, even over the limit.
+    cache.limit.store(500, Ordering::Relaxed);
+    downloads::make_room(&rig.store, &cache, None);
+    assert_eq!(recorded(&rig), [true, true, false, false]);
+
+    // Removed by hand, and one that a cleaner took from the folder: neither is
+    // recorded any more. Starting up clears the half-done download.
+    downloads::remove(&rig.store, &cache, vec![urls[0].clone()]);
+    assert_eq!((cache.usage(), recorded(&rig)[0]), (1000, false));
+    std::fs::remove_file(cache.path(&urls[1])).unwrap();
+    downloads::reconcile(&rig.store, &cache, true);
+    assert_eq!(recorded(&rig), [false; 4]);
     assert_eq!(cache.usage(), 0);
-    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(!part.exists());
 }
 
 #[test]
