@@ -146,11 +146,9 @@ impl EarshotApp {
                     .collect();
                 self.buckets.set_sources(&list);
                 self.sources = list;
-                self.refresh_downloads();
             }
             StoreEvent::Library(tracks) => {
                 self.index.replace(tracks);
-                self.refresh_downloads();
                 self.sync_offline();
                 self.refresh_previews(None);
                 // Tracks came or went: the duplicates may have changed.
@@ -160,10 +158,14 @@ impl EarshotApp {
             }
             StoreEvent::NewTracks(ids) => {
                 if self.settings.quick_analyse_new {
-                    self.quick.send(ids);
+                    self.work.analyse(ids, false);
                 }
             }
-            StoreEvent::TracksChanged(tracks) => self.index.patch(tracks),
+            StoreEvent::TracksChanged(tracks) => {
+                // What's shown goes into the files' tags (BPM and key).
+                self.work.tags(tracks.iter().map(|t| t.id).collect());
+                self.index.patch(tracks)
+            }
             StoreEvent::Previews(p) => {
                 for (id, bytes) in p {
                     self.panels.library.media.set_preview(id, bytes);
@@ -192,13 +194,9 @@ impl EarshotApp {
             StoreEvent::FlowLoaded(flow, camera) => self.load_flow(flow, camera),
             // Tracks in a bucket turned out to be on this computer too: they're
             // played from there, so the bucket's downloaded copies go at once.
-            StoreEvent::Redundant(urls) => {
-                for url in &urls {
-                    self.buckets.cache.forget(url);
-                }
-                self.refresh_downloads();
-            }
+            StoreEvent::Redundant(urls) => self.buckets.remove_downloads(urls),
             StoreEvent::Merged { from, into } => self.tracks_merged(from, into),
+            StoreEvent::Unsent { all, written } => self.unsent_changed(all, written),
             StoreEvent::Deleted(ids) => {
                 if self.flow().flow.is_some_and(|id| ids.contains(&id)) {
                     self.flow().load(None, None);

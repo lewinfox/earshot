@@ -9,6 +9,7 @@ use egui::{RichText, Ui};
 
 use super::{Cx, Panel};
 use crate::core::command::{AppCmd, Command, ViewCmd};
+use crate::core::edit::EditCmd;
 use crate::core::index::LibraryCmd;
 use crate::core::jobs::Running;
 use crate::core::notice::{Level, Notice};
@@ -74,6 +75,41 @@ pub struct TopBar<'a> {
     /// What undo and redo would do ("edit title"), if anything.
     pub undo: Option<String>,
     pub redo: Option<String>,
+    /// The tracks selected in the library, for "Edit metadata…".
+    pub selected: Vec<crate::core::track::TrackId>,
+    /// Why their metadata can't be edited just now ([`edit_blocked`]), if it can't.
+    pub edit_blocked: Option<String>,
+}
+
+/// What opens the metadata editor on `n` tracks is called: in the Edit menu and the
+/// track menu.
+pub fn edit_metadata_label(n: usize) -> String {
+    if n > 1 {
+        format!("Edit metadata of {n} tracks…")
+    } else {
+        "Edit metadata…".to_string()
+    }
+}
+
+/// Why these tracks' metadata can't be edited just now, if it can't: a bucket's track
+/// is edited in its downloaded copy (which is then uploaded), so one that isn't
+/// downloaded has nothing to edit.
+pub fn edit_blocked(
+    lib: &crate::core::index::LibraryIndex,
+    tracks: &[crate::core::track::TrackId],
+) -> Option<String> {
+    let away = tracks
+        .iter()
+        .filter(|id| lib.downloaded(**id) == Some(false))
+        .count();
+    match (away, tracks.len()) {
+        (0, _) => None,
+        (_, 1) => Some("You must download this track to edit its metadata".into()),
+        (a, n) if a == n => Some("You must download these tracks to edit their metadata".into()),
+        (a, n) => Some(format!(
+            "{a} of these {n} tracks aren't downloaded: download them to edit their metadata"
+        )),
+    }
 }
 
 /// Between the top bar's groups.
@@ -243,6 +279,16 @@ impl TopBar<'_> {
                             cx.send(cmd);
                             ui.close();
                         }
+                    }
+                    ui.separator();
+                    let n = self.selected.len();
+                    let unavailable = match n {
+                        0 => Some("Select tracks in the library first"),
+                        _ => self.edit_blocked.as_deref(),
+                    };
+                    if crate::ui::widgets::menu_item(ui, edit_metadata_label(n), unavailable) {
+                        cx.send(EditCmd::Editor(self.selected.clone()));
+                        ui.close();
                     }
                 });
             }

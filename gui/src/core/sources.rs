@@ -170,6 +170,11 @@ pub struct S3Config {
     pub endpoint: Option<String>,
     /// `eu-west-2`, or `auto` for R2.
     pub region: String,
+    /// The user lets earshot change this bucket (`core::bucket::sync`): tags and the
+    /// audio hash it writes into a downloaded track are uploaded over the object.
+    /// Off unless they turn it on, with a key that was checked to be able to.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub writable: bool,
 }
 
 impl SourceConfig {

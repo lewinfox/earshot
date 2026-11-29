@@ -15,6 +15,7 @@ pub mod command;
 pub mod controller_audio;
 pub mod controllers;
 pub mod debug;
+pub mod delete;
 pub mod drives;
 pub mod edit;
 #[allow(dead_code)] // searched by the Vibe suggestion feature to come; tests use it
@@ -52,6 +53,7 @@ pub mod sources;
 pub mod stems;
 pub mod store;
 pub mod suggest;
+pub mod tagger;
 pub mod tap;
 pub mod tempo_lock;
 pub mod track;
@@ -59,6 +61,7 @@ pub mod trim;
 #[cfg(target_os = "macos")]
 pub mod usb;
 pub mod view;
+pub mod work;
 pub mod worker_client;
 pub mod worker_env;
 

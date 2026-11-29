@@ -22,7 +22,7 @@ pub(crate) mod fake {
     /// A request it answered.
     #[derive(Clone, Debug, PartialEq)]
     pub struct Asked {
-        /// "LIST", or "GET" of an object.
+        /// "LIST", or "GET", "PUT" or "DELETE" of an object.
         pub what: &'static str,
         /// The prefix listed, or the object's key.
         pub key: String,
@@ -37,6 +37,17 @@ pub(crate) mod fake {
         asked: Vec<Asked>,
         /// Answer every request with an error.
         down: bool,
+        /// The key can't write: uploads and deletes are refused.
+        read_only: bool,
+    }
+
+    /// What an upload asked to be true of the object it replaces.
+    #[derive(Default)]
+    struct Condition {
+        /// `If-Match`: its ETag.
+        is: Option<String>,
+        /// `If-None-Match: *`: there's none.
+        new: bool,
     }
 
     /// The access key it accepts.
@@ -92,6 +103,17 @@ pub(crate) mod fake {
             self.state.lock().unwrap().down = down;
         }
 
+        /// Refuse uploads and deletes from now on, as for a read-only key (or not).
+        pub fn set_read_only(&self, read_only: bool) {
+            self.state.lock().unwrap().read_only = read_only;
+        }
+
+        /// An object's bytes, as the bucket has them.
+        pub fn get(&self, key: &str) -> Option<Vec<u8>> {
+            let state = self.state.lock().unwrap();
+            state.objects.get(key).map(|o| o.0.clone())
+        }
+
         /// What it's been asked since the last call.
         pub fn asked(&self) -> Vec<Asked> {
             std::mem::take(&mut self.state.lock().unwrap().asked)
@@ -111,6 +133,7 @@ pub(crate) mod fake {
                     parts.next().unwrap_or("").to_string(),
                 );
                 let (mut range, mut auth, mut length) = (None, String::new(), 0usize);
+                let mut condition = Condition::default();
                 loop {
                     let mut h = String::new();
                     reader.read_line(&mut h)?;
@@ -131,12 +154,19 @@ pub(crate) mod fake {
                         }
                         "authorization" => auth = value.to_string(),
                         "content-length" => length = value.parse().unwrap_or(0),
+                        "if-match" => condition.is = Some(value.to_string()),
+                        "if-none-match" => condition.new = value == "*",
                         _ => {}
                     }
                 }
                 let mut body = vec![0; length];
                 reader.read_exact(&mut body)?;
-                let (status, headers, body) = self.answer(&method, &target, range, &auth);
+                let (status, headers, body) = match method.as_str() {
+                    "PUT" | "DELETE" | "POST" => {
+                        self.change(&method, &target, &auth, &condition, body)
+                    }
+                    _ => self.answer(&method, &target, range, &auth),
+                };
                 let mut out = format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\n", body.len());
                 for (k, v) in headers {
                     out.push_str(&format!("{k}: {v}\r\n"));
@@ -148,6 +178,98 @@ pub(crate) mod fake {
                 }
                 stream.flush()?;
             }
+        }
+
+        /// An upload or a delete. An upload with `If-Match` only replaces the object
+        /// with that ETag; with `If-None-Match: *`, only makes a new one.
+        fn change(
+            &self,
+            method: &str,
+            target: &str,
+            auth: &str,
+            condition: &Condition,
+            body: Vec<u8>,
+        ) -> (&'static str, Vec<(&'static str, String)>, Vec<u8>) {
+            let error = |status: &'static str, code: &str| {
+                let xml = format!(
+                    "<?xml version=\"1.0\"?><Error><Code>{code}</Code><Message>{code}</Message></Error>"
+                );
+                (
+                    status,
+                    vec![("Content-Type", "application/xml".to_string())],
+                    xml.into_bytes(),
+                )
+            };
+            let (down, read_only) = {
+                let state = self.state.lock().unwrap();
+                (state.down, state.read_only)
+            };
+            if down {
+                return error("400 Bad Request", "RequestTimeout");
+            }
+            if read_only || !auth.contains(&format!("Credential={KEY_ID}/")) {
+                return error("403 Forbidden", "AccessDenied");
+            }
+            let path = decode(target.split_once('?').map_or(target, |t| t.0));
+            let Some(rest) = path.strip_prefix(&format!("/{}", self.bucket)) else {
+                return error("404 Not Found", "NoSuchBucket");
+            };
+            let key = rest.trim_start_matches('/').to_string();
+            if method == "POST" {
+                // DeleteObjects: the keys are in the body.
+                let text = String::from_utf8_lossy(&body).into_owned();
+                let mut xml = String::from("<?xml version=\"1.0\"?><DeleteResult>");
+                for part in text.split("<Key>").skip(1) {
+                    let key = part.split("</Key>").next().unwrap_or("");
+                    let key = key
+                        .replace("&amp;", "&")
+                        .replace("&lt;", "<")
+                        .replace("&gt;", ">")
+                        .replace("&quot;", "\"")
+                        .replace("&apos;", "'");
+                    self.state.lock().unwrap().asked.push(Asked {
+                        what: "DELETE",
+                        key: key.clone(),
+                        range: None,
+                    });
+                    self.delete(&key);
+                    xml.push_str(&format!("<Deleted><Key>{}</Key></Deleted>", escape(&key)));
+                }
+                xml.push_str("</DeleteResult>");
+                return (
+                    "200 OK",
+                    vec![("Content-Type", "application/xml".to_string())],
+                    xml.into_bytes(),
+                );
+            }
+            let what = if method == "PUT" { "PUT" } else { "DELETE" };
+            self.state.lock().unwrap().asked.push(Asked {
+                what,
+                key: key.clone(),
+                range: None,
+            });
+            if method == "DELETE" {
+                self.delete(&key);
+                return ("204 No Content", vec![], vec![]);
+            }
+            let has = self
+                .state
+                .lock()
+                .unwrap()
+                .objects
+                .get(&key)
+                .map(|o| o.1.clone());
+            let refused = match (&condition.is, condition.new) {
+                (Some(etag), _) => has.as_ref() != Some(etag),
+                (None, true) => has.is_some(),
+                (None, false) => false,
+            };
+            if refused {
+                return error("412 Precondition Failed", "PreconditionFailed");
+            }
+            self.put(&key, &body);
+            let etag = self.state.lock().unwrap().objects[&key].1.clone();
+            ("200 OK", vec![("ETag", etag)], vec![])
         }
 
         fn answer(
@@ -346,10 +468,12 @@ impl Rig {
         let events: Arc<Mutex<Vec<BucketEvent>>> = Arc::default();
         let tell = events.clone();
         let buckets = Buckets::new(
+            store.clone(),
             &dir,
             1_000_000_000,
             Arc::new(MemorySecrets::default()),
             Jobs::default(),
+            crate::core::work::Work::start(store.clone()),
             Arc::new(move |e| tell.lock().unwrap().push(e)),
         );
         Rig {
@@ -370,6 +494,7 @@ impl Rig {
             prefix: prefix.into(),
             access_key_id: fake::KEY_ID.into(),
             secret_access_key: fake::SECRET.into(),
+            writable: false,
         }
     }
 
@@ -420,7 +545,8 @@ fn a_form_says_where_the_bucket_is_and_what_is_wrong_with_it() {
         f.config(),
         S3Config {
             endpoint: None,
-            region: "us-east-1".into()
+            region: "us-east-1".into(),
+            writable: false,
         }
     );
     f.endpoint = "abc.r2.cloudflarestorage.com/".into();
@@ -429,7 +555,8 @@ fn a_form_says_where_the_bucket_is_and_what_is_wrong_with_it() {
         f.config(),
         S3Config {
             endpoint: Some("https://abc.r2.cloudflarestorage.com".into()),
-            region: "auto".into()
+            region: "auto".into(),
+            writable: false,
         }
     );
     assert_eq!(f.display_name(), "Gig box");
@@ -472,46 +599,140 @@ fn a_bucket_url_splits_into_bucket_and_prefix() {
     assert!(!is_track(".trash/a.mp3"), "hidden");
 }
 
+/// Tracks asked for ahead of need wait in a queue: each is one download, the user's
+/// before those that keep collections offline, none asked for twice; when none is
+/// left, how it went is told once.
 #[test]
-fn the_cache_removes_what_was_used_least_recently_but_not_what_is_pinned() {
-    let dir = std::env::temp_dir().join(format!("earshot-bucket-cache-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    let cache = Cache::new(&dir, 2500);
-    let urls: Vec<String> = (0..4)
-        .map(|i| format!("s3://b/dir/{i} track.flac"))
+fn queued_downloads_are_one_each_and_the_users_go_first() {
+    let rig = Rig::new("queue");
+    for key in ["q/a.wav", "q/b.wav", "q/c.wav"] {
+        rig.service.put(key, &wav());
+    }
+    let source = rig.add("", "q");
+    rig.scan(source);
+    let [a, b, c] = ["q/a.wav", "q/b.wav", "q/c.wav"].map(|k| rig.url(k));
+    rig.service.asked();
+    rig.events.lock().unwrap().clear();
+
+    rig.buckets.download(vec![a.clone(), b.clone()], true);
+    rig.buckets.download(vec![c.clone(), a.clone()], false);
+    crate::core::background::run_pending();
+    let whole: Vec<String> = rig
+        .service
+        .asked()
+        .into_iter()
+        .filter(|g| g.what == "GET" && g.range.is_none())
+        .map(|g| g.key)
         .collect();
-    for (i, url) in urls.iter().enumerate() {
+    assert_eq!(whole, ["q/c.wav", "q/a.wav", "q/b.wav"]);
+    let events = std::mem::take(&mut *rig.events.lock().unwrap());
+    let arrived: Vec<&BucketEvent> = events
+        .iter()
+        .filter(|e| matches!(e, BucketEvent::Downloaded { .. }))
+        .collect();
+    assert_eq!(arrived.len(), 3);
+    assert_eq!(
+        events.last(),
+        Some(&BucketEvent::Fetched {
+            done: 3,
+            failed: vec![]
+        })
+    );
+    let fetched = |e: &&BucketEvent| matches!(e, BucketEvent::Fetched { .. });
+    assert_eq!(events.iter().filter(fetched).count(), 1);
+    // Each is recorded on its own row.
+    let lib = rig.store.reader.library().unwrap();
+    assert!(lib.iter().all(|t| t.downloaded));
+
+    // Downloaded already: nothing to do, and nothing said.
+    rig.buckets.download(vec![a, b, c], false);
+    crate::core::background::run_pending();
+    assert!(rig.service.asked().is_empty());
+    assert!(rig.events.lock().unwrap().is_empty());
+
+    // One that can't be had is told of when the queue is done.
+    rig.buckets.download(vec![rig.url("q/gone.wav")], false);
+    crate::core::background::run_pending();
+    let events = std::mem::take(&mut *rig.events.lock().unwrap());
+    assert!(
+        matches!(
+            events.as_slice(),
+            [BucketEvent::Fetched { done: 0, failed }] if failed.len() == 1
+        ),
+        "{events:?}"
+    );
+}
+
+/// What's downloaded is in the database, made to agree with the cache folder; room
+/// is made a copy at a time, the one used least recently first, and never one
+/// that's pinned or has changes waiting to be uploaded.
+#[test]
+fn downloads_are_recorded_and_the_least_recently_used_make_room() {
+    let rig = Rig::new("downloads");
+    let keys: Vec<String> = (0..4).map(|i| format!("set/{i} track.mp3")).collect();
+    for key in &keys {
+        rig.service.put(key, &mp3("v23_plain.mp3"));
+    }
+    let source = rig.add("Set", "set");
+    rig.scan(source);
+    let urls: Vec<String> = keys.iter().map(|k| rig.url(k)).collect();
+    let cache = rig.buckets.cache.clone();
+    let recorded = |rig: &Rig| -> Vec<bool> {
+        let lib = rig.store.reader.library().unwrap();
+        urls.iter()
+            .map(|u| lib.iter().find(|t| &t.path == u).unwrap().downloaded)
+            .collect()
+    };
+    assert_eq!(recorded(&rig), [false; 4]);
+
+    // Copies in the folder the database doesn't know of (it's a new one, or earshot
+    // closed before saying so): looked through, they're recorded. A download under
+    // way isn't one, and a file that's no track's is kept for now.
+    for url in &urls {
         let path = cache.path(url);
-        assert_eq!(path.extension().unwrap(), "flac");
-        assert!(path.starts_with(dir.join("s3").join("b")));
+        assert_eq!(path.extension().unwrap(), "mp3");
+        assert!(path.starts_with(rig.dir.join("s3")));
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, vec![0; 1000]).unwrap();
-        // Used in this order: 0 longest ago.
-        let used = SystemTime::UNIX_EPOCH + Duration::from_secs(1000 + i as u64);
-        std::fs::File::options()
-            .write(true)
-            .open(&path)
-            .unwrap()
-            .set_modified(used)
-            .unwrap();
     }
-    // A download under way isn't counted out.
-    std::fs::write(cache.path(&urls[0]).with_extension("flac.part"), [0; 10]).unwrap();
-    // 4010 bytes in 2500: the two oldest that may go, go. Track 0 is pinned.
+    let part = cache.path(&urls[0]).with_extension("mp3.part");
+    std::fs::write(&part, [0; 10]).unwrap();
+    let stray = cache.path(&urls[0]).with_file_name("stray.mp3");
+    std::fs::write(&stray, [0; 300]).unwrap();
+    downloads::reconcile(&rig.store, &cache, false);
+    assert_eq!(recorded(&rig), [true; 4]);
+    assert_eq!(cache.usage(), 4300);
+    assert!(part.exists() && stray.exists());
+
+    // 4300 bytes in 2500: the stray file first, then the two used longest ago that
+    // may go. Track 0 is pinned; track 1 has changes waiting to be uploaded.
     cache.set_pinned(HashSet::from([urls[0].clone()]));
-    let left = cache.tidy(None);
+    let waiting = urls[1].clone();
+    rig.store
+        .call(move |w| w.mark_unsent(&waiting, true))
+        .unwrap();
+    cache.limit.store(2500, Ordering::Relaxed);
+    downloads::make_room(&rig.store, &cache, None);
     let here: Vec<bool> = urls.iter().map(|u| cache.cached(u).is_some()).collect();
-    assert_eq!(here, [true, false, false, true]);
-    assert_eq!((left, cache.usage()), (2010, 2010));
-    // Used again, track 3 would be the last to go; the limit lowered, it's all that
-    // can: what's pinned stays, even over the limit.
-    cache.set_limit(500);
-    assert!(cache.cached(&urls[0]).is_some() && cache.cached(&urls[3]).is_none());
-    cache.clear_parts();
-    assert_eq!(cache.tidy(None), 1000);
-    cache.forget(&urls[0]);
+    assert_eq!(here, [true, true, false, false]);
+    assert_eq!(recorded(&rig), here);
+    assert_eq!(cache.usage(), 2000);
+    assert!(!stray.exists());
+
+    // What's pinned or waiting stays, even over the limit.
+    cache.limit.store(500, Ordering::Relaxed);
+    downloads::make_room(&rig.store, &cache, None);
+    assert_eq!(recorded(&rig), [true, true, false, false]);
+
+    // Removed by hand, and one that a cleaner took from the folder: neither is
+    // recorded any more. Starting up clears the half-done download.
+    downloads::remove(&rig.store, &cache, vec![urls[0].clone()]);
+    assert_eq!((cache.usage(), recorded(&rig)[0]), (1000, false));
+    std::fs::remove_file(cache.path(&urls[1])).unwrap();
+    downloads::reconcile(&rig.store, &cache, true);
+    assert_eq!(recorded(&rig), [false; 4]);
     assert_eq!(cache.usage(), 0);
-    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(!part.exists());
 }
 
 #[test]
@@ -778,4 +999,148 @@ fn objects_the_network_failed_on_are_left_for_the_next_scan() {
     assert!(rig.library().is_empty());
     assert_eq!(rig.scan(source).read, 1);
     assert_eq!(rig.library().len(), 1);
+}
+
+#[test]
+fn an_upload_only_replaces_the_object_it_expects() {
+    let rig = Rig::new("put");
+    let form = rig.form("Put", "");
+    let client = Client::new(&form.at(), &form.config(), &form.keys().unwrap()).unwrap();
+    let file = rig.dir.join("a.mp3");
+    std::fs::write(&file, b"one").unwrap();
+
+    // A new object: only if there's none of that name.
+    let first = client.put("a.mp3", &file, Expect::New).unwrap().unwrap();
+    assert_eq!(rig.service.get("a.mp3").unwrap(), b"one");
+    assert_eq!(
+        client.put("a.mp3", &file, Expect::New),
+        Err(PutError::Changed)
+    );
+
+    // Over the object as it was last seen.
+    std::fs::write(&file, b"two").unwrap();
+    let second = client
+        .put("a.mp3", &file, Expect::Is(first.clone()))
+        .unwrap()
+        .unwrap();
+    assert_ne!(first, second);
+    assert_eq!(rig.service.get("a.mp3").unwrap(), b"two");
+
+    // Not over one that has changed since, or has gone: the bucket keeps what it has.
+    std::fs::write(&file, b"three").unwrap();
+    assert_eq!(
+        client.put("a.mp3", &file, Expect::Is(first)),
+        Err(PutError::Changed)
+    );
+    assert_eq!(rig.service.get("a.mp3").unwrap(), b"two");
+    client.delete("a.mp3").unwrap();
+    assert_eq!(
+        client.put("a.mp3", &file, Expect::Is(second)),
+        Err(PutError::Changed)
+    );
+    assert_eq!(rig.service.get("a.mp3"), None);
+    // Deleting what isn't there is fine.
+    client.delete("a.mp3").unwrap();
+}
+
+#[test]
+fn changing_a_bucket_needs_a_key_that_can_write() {
+    let rig = Rig::new("writable");
+    rig.service.put("a.mp3", &mp3("v23_plain.mp3"));
+    let mut form = rig.form("Mine", "");
+    form.writable = true;
+
+    // A read-only key: refused there and then, and nothing is saved.
+    rig.service.set_read_only(true);
+    let refused = save(&rig.store, &rig.buckets, &form, None).unwrap_err();
+    assert!(refused.contains("can't write"), "{refused}");
+    assert!(
+        rig.store
+            .reader
+            .sources()
+            .unwrap()
+            .iter()
+            .all(|s| !s.kind.is_bucket())
+    );
+
+    // One that can: saved as writable, and the check leaves nothing behind.
+    rig.service.set_read_only(false);
+    let id = save(&rig.store, &rig.buckets, &form, None).unwrap();
+    let source = rig
+        .store
+        .reader
+        .sources()
+        .unwrap()
+        .into_iter()
+        .find(|s| s.id == id)
+        .unwrap();
+    assert!(source.config.s3.as_ref().unwrap().writable);
+    assert!(BucketForm::of(&source).writable);
+    let asked = rig.service.asked();
+    let changes: Vec<_> = asked.iter().filter(|a| a.what != "LIST").collect();
+    assert_eq!(changes.len(), 2, "{changes:?}");
+    assert!(changes[0].what == "PUT" && changes[1].what == "DELETE");
+    assert!(changes[0].key.starts_with(".earshot-write-check-"));
+    assert_eq!(rig.service.get(&changes[0].key), None);
+}
+
+/// The same, against a real service: services differ in how they take conditional
+/// uploads. Run it by hand with a key that can write, on a bucket of yours:
+/// `EARSHOT_S3_TEST_ENDPOINT=… EARSHOT_S3_TEST_BUCKET=… EARSHOT_S3_TEST_KEY_ID=…
+/// EARSHOT_S3_TEST_SECRET=… cargo test -p earshot-gui a_real_service -- --ignored`.
+/// It only touches objects under `.earshot-write-test/`, and removes them.
+#[test]
+#[ignore = "needs a real bucket and a key that can write"]
+fn a_real_service_takes_conditional_uploads_and_deletes() {
+    let var = |name: &str| std::env::var(format!("EARSHOT_S3_TEST_{name}")).ok();
+    let (Some(bucket), Some(id), Some(secret)) = (var("BUCKET"), var("KEY_ID"), var("SECRET"))
+    else {
+        panic!("set EARSHOT_S3_TEST_BUCKET, _KEY_ID and _SECRET (and _ENDPOINT, unless AWS)");
+    };
+    let form = BucketForm {
+        endpoint: var("ENDPOINT").unwrap_or_default(),
+        bucket,
+        prefix: ".earshot-write-test".into(),
+        access_key_id: id,
+        secret_access_key: secret,
+        writable: true,
+        ..Default::default()
+    };
+    let client = Client::new(&form.at(), &form.config(), &form.keys().unwrap()).unwrap();
+    client.check_writing(&form.at().prefix).unwrap();
+
+    let dir = std::env::temp_dir().join(format!("earshot-real-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("a.mp3");
+    let key = ".earshot-write-test/marker [1] & co.mp3";
+    client.delete(key).unwrap();
+    std::fs::write(&file, b"one").unwrap();
+    let first = client
+        .put(key, &file, Expect::New)
+        .unwrap()
+        .expect("an ETag");
+    assert_eq!(client.put(key, &file, Expect::New), Err(PutError::Changed));
+    // The ETag a listing gives is the one an upload answers with, and expects.
+    let listed = client.list(".earshot-write-test").unwrap();
+    let listed = listed.iter().find(|o| o.key == key).expect("listed");
+    assert_eq!(listed.etag.as_deref(), Some(first.as_str()));
+    std::fs::write(&file, b"two").unwrap();
+    let second = client
+        .put(key, &file, Expect::Is(first.clone()))
+        .unwrap()
+        .expect("an ETag");
+    assert_ne!(first, second);
+    std::fs::write(&file, b"three").unwrap();
+    assert_eq!(
+        client.put(key, &file, Expect::Is(first)),
+        Err(PutError::Changed)
+    );
+    assert_eq!(&client.range(key, 0..16).unwrap().0[..], b"two");
+    client.delete(key).unwrap();
+    assert_eq!(
+        client.put(key, &file, Expect::Is(second)),
+        Err(PutError::Changed)
+    );
+    assert!(client.list(".earshot-write-test").unwrap().is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
 }

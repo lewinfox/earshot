@@ -3,7 +3,7 @@
 //! changed; the thread sends them once the method returns.
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
 use earshot_engine::beatgrid::Beatgrid;
@@ -107,6 +107,9 @@ pub struct Writer {
     /// Every library track's [`CLAP_MODEL`] vector, loaded here and kept in step with
     /// what this writer saves (`Store::embeddings` shares it).
     embeddings: Arc<RwLock<Embeddings>>,
+    /// What was last said to be waiting to be uploaded (`StoreEvent::Unsent`), so
+    /// it's only said again when it has changed.
+    unsent: Option<Vec<String>>,
 }
 
 impl Writer {
@@ -124,6 +127,7 @@ impl Writer {
             conn,
             events: vec![],
             session: None,
+            unsent: None,
             embeddings: Arc::new(RwLock::new(block)),
         }
     }
@@ -201,7 +205,10 @@ impl Writer {
                 track,
                 grid,
                 first_beat,
-            } => self.save_quick_grid(track, &grid, first_beat).map(|_| ()),
+                replace,
+            } => self
+                .save_quick_grid(track, &grid, first_beat, replace)
+                .map(|_| ()),
             StoreCmd::SaveWaveform { track, data } => self.save_waveform(track, &data),
             StoreCmd::SaveFileCache {
                 key: (path, size, mtime),
@@ -460,7 +467,25 @@ impl Writer {
         if !redundant.is_empty() {
             self.emit(StoreEvent::Redundant(redundant));
         }
+        // A bucket's object, hashed now it's downloaded: the hash can be stamped
+        // into its tags (`core::tagger`, which hears of tracks that changed).
+        if remote {
+            self.tracks_changed(&[merged.map_or(track, |m| m.1)])?;
+        }
         Ok(merged)
+    }
+
+    /// earshot wrote this file's tags (`core::tagger`): record its size and modified
+    /// time as they are now, so a scan doesn't take it for a changed file. Its audio,
+    /// and so its hash, is the same. What its tags said before stays as the 'tag'
+    /// source's values: that's what undoing an edit, or reverting a field to the
+    /// file's value, goes back to (and is then written to the file in its turn).
+    pub fn retagged(&mut self, path: &Path, size: i64, mtime_ns: i64) -> Result<()> {
+        self.conn.execute(
+            "UPDATE files SET size = ?2, mtime_ns = ?3 WHERE path = ?1",
+            params![path_bytes(path), size, mtime_ns],
+        )?;
+        Ok(())
     }
 
     // ---- metadata ------------------------------------------------------------------------
@@ -554,17 +579,19 @@ impl Writer {
     }
 
     /// A quick grid (`GridSource::Quick`), made active with the track's BPM from it,
-    /// and where its beats start (the initial cue). Only for a track with no grid:
-    /// it never replaces one, so analysis or a hand fix that got there first stays.
-    /// Returns the grid's id if it was saved.
+    /// and where its beats start (the initial cue). Only for a track with no grid,
+    /// so analysis or a hand fix that got there first stays: unless `replace` (the
+    /// user asked to analyse it again), which takes the place of any grid. The grid
+    /// it replaces stays as a row. Returns the grid's id if it was saved.
     pub fn save_quick_grid(
         &mut self,
         track: i64,
         grid: &Beatgrid,
         first_beat: f64,
+        replace: bool,
     ) -> Result<Option<i64>> {
         let tx = self.conn.transaction()?;
-        if read::active_grid(&tx, track)?.is_some() {
+        if !replace && read::active_grid(&tx, track)?.is_some() {
             return Ok(None);
         }
         let id = insert_grid(&tx, track, grid, GridSource::Quick, None)?;
@@ -1613,8 +1640,7 @@ enum Tags {
     Ours,
 }
 
-/// A file is a bucket's object (its path a `s3://` URL), as SQL on `files`.
-const REMOTE: &str = "path BETWEEN x'73333a2f2f' AND x'73333a2f30'";
+use super::read::REMOTE;
 
 /// A track other than `except` with this audio in a file that's present and is a
 /// bucket's object (`remote`) or on this computer (not), and in none of the other

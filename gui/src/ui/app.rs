@@ -95,6 +95,8 @@ pub struct EarshotApp {
     /// "Do you really want to quit?" is showing; and the user said yes.
     asking_quit: bool,
     quitting: bool,
+    /// "Remove from the library? Delete the files too?" is showing, for these.
+    asking_remove: Option<(Vec<i64>, bool)>,
     /// Each player's track and the list it was loaded from, by `DeckId::index()`.
     loaded_from: [Option<(i64, LoadedFrom)>; session::SLOTS],
     /// When each deck's load button was last pressed, for a double tap (instant
@@ -113,10 +115,9 @@ pub struct EarshotApp {
     mappings: Vec<(String, String)>,
     /// Send track ids here to load their cover art.
     art_loader: crate::core::background::Mailbox<i64>,
-    /// Nudge after a scan: works out audio hashes the files' tags didn't have.
-    hasher: library::Hasher,
-    /// Gives new tracks their quick grid, if the setting says to.
-    quick: library::QuickAnalyser,
+    /// The library's own work on tracks, one queue for all of it (`core::work`):
+    /// first analysis, tags written into files, hashing, the downloads' room.
+    work: crate::core::work::Work,
     /// The tempo lock tool, and its tab's A/B player.
     tempo_lock: TempoLock,
     listener: tempo_lock::Listener,
@@ -131,7 +132,9 @@ pub struct EarshotApp {
     offline_asked: std::collections::HashSet<String>,
     /// Buckets being read through that the user didn't ask to be (at startup): a
     /// failure is logged, not shown (there may just be no connection).
-    bucket_quiet: std::collections::HashSet<crate::core::sources::SourceId>,
+    /// Which buckets are being read through, and what's waiting to go up to each:
+    /// the one copy, read by the upload queue and (in the `CoreView`) the panes.
+    /// What's waiting to be uploaded to buckets, and when it goes.
     /// The computer is online (`core::online`). While it isn't, bucket tracks that
     /// aren't downloaded are left out of the lists.
     online: bool,
@@ -371,8 +374,7 @@ impl EarshotApp {
         }
         let analyser =
             Analyser::start(sink.clone(), player.clone(), store.clone(), services.worker);
-        let hasher = library::start_hasher(store.clone());
-        let quick = library::start_quick_analyser(store.clone());
+        let work = crate::core::work::Work::start(store.clone());
         let folders = &services.folders;
         let keymap_path = folders.config.join(keymap::FILE_NAME);
         let (keymap, keymap_origin) = keymap::load_user(&keymap_path, spell_key);
@@ -385,7 +387,7 @@ impl EarshotApp {
                 store.clone(),
                 Arc::new(move |e| sink(Event::TempoLock(e))),
                 &folders.cache,
-                Some(hasher.clone()),
+                Some(work.clone()),
             )
         };
         crate::core::stems::init(
@@ -409,14 +411,16 @@ impl EarshotApp {
         let buckets = {
             let sink = sink.clone();
             crate::core::bucket::Buckets::new(
+                store.clone(),
                 &folders.cache,
                 (settings.s3_cache_gb.max(0.0) * 1e9) as u64,
                 services.secrets.clone(),
                 jobs.clone(),
+                work.clone(),
                 Arc::new(move |e| sink(Event::Bucket(e))),
             )
         };
-        buckets.tidy_at_start();
+        buckets.reconcile_at_start();
         let art_loader = library::start_art_loader(store.reader.clone(), sink.clone());
         let lib = Arc::new(Library { store, analyser });
         let mut prefs: UiPrefs = cc
@@ -458,6 +462,7 @@ impl EarshotApp {
             load_taps: Default::default(),
             notices: Notices::default(),
             asking_quit: false,
+            asking_remove: None,
             quitting: false,
             null_audio: services.null_audio,
             midi: Midi::default(),
@@ -466,15 +471,13 @@ impl EarshotApp {
             midi_found: vec![],
             mappings: vec![],
             art_loader,
-            hasher,
-            quick,
+            work,
             tempo_lock,
             listener: Default::default(),
             stems,
             buckets,
             offline: settings.s3_offline.iter().copied().collect(),
             offline_asked: Default::default(),
-            bucket_quiet: Default::default(),
             online,
             index: LibraryIndex::default(),
             collections: Collections::default(),
@@ -557,11 +560,25 @@ impl EarshotApp {
             );
         }
         app.restore_flow();
-        app.rescan();
+        // What's new or changed in the music folders and the buckets, unless that's
+        // been turned off (Settings > Analysis).
+        let scan = app.settings.scan_at_start;
+        if scan {
+            app.rescan();
+        } else if let Ok(tracks) = app.lib.store.reader.library() {
+            app.store_event(StoreEvent::Library(tracks));
+        }
         // The buckets are listed again too: quietly, as there may be no connection.
         app.sources = app.lib.store.reader.sources().unwrap_or_default();
         app.buckets.set_sources(&app.sources);
-        app.scan_buckets(true);
+        // What was waiting to be uploaded when the app last closed goes once its
+        // bucket has been read through (or after the usual wait, if it can't be).
+        let waiting = app.lib.store.reader.unsent().unwrap_or_default();
+        app.unsent_changed(waiting, None);
+        app.buckets.set_online(app.online);
+        if scan {
+            app.scan_buckets(true);
+        }
         // Sources' path rules whose folders have gone are dropped: the next read
         // looks for those files again.
         for mut s in app.lib.store.reader.sources().unwrap_or_default() {
@@ -1162,6 +1179,18 @@ impl EarshotApp {
                     .store
                     .send(settings::save(settings::QUICK_ANALYSE_NEW, &on));
             }
+            Command::App(AppCmd::ScanAtStart(on)) => {
+                self.settings.scan_at_start = on;
+                self.lib
+                    .store
+                    .send(settings::save(settings::SCAN_AT_START, &on));
+            }
+            Command::App(AppCmd::OnRemove(to)) => {
+                self.settings.on_remove = to;
+                self.lib
+                    .store
+                    .send(settings::save(settings::ON_REMOVE, &to));
+            }
             Command::App(AppCmd::ReloadKeymap) => self.reload_keymap(),
             Command::App(AppCmd::DismissNotice(id)) => self.notices.dismiss(id),
             Command::App(c @ (AppCmd::CountStale | AppCmd::QueueStale)) => {
@@ -1432,6 +1461,7 @@ impl EarshotApp {
                 }
             }
             ViewCmd::Aside(a) => self.prefs.layout_mut().aside = a,
+            ViewCmd::CuesPane(open) => self.prefs.layout_mut().cues = open,
             ViewCmd::Tool(t) => self.prefs.layout_mut().tool = t,
             ViewCmd::ToggleModal(m) => {
                 // Counted again each time the settings open.
@@ -1460,6 +1490,7 @@ impl EarshotApp {
                     Region::Source => sizes.source = size,
                     Region::Aside => sizes.aside = size,
                     Region::FlowLibrary => sizes.flow_library = size,
+                    Region::Cues => sizes.cues = size,
                 }
             }
         }
@@ -1533,6 +1564,7 @@ impl EarshotApp {
             Pane::Suggest => lib.browser.focused(),
             _ => lib.focused_track(flow),
         };
+        let activity = self.buckets.activity();
         let view = CoreView {
             lib: &self.index,
             history: &self.history,
@@ -1543,6 +1575,7 @@ impl EarshotApp {
             uses: &self.uses,
             loaded: &[],
             offline: &self.offline,
+            buckets: &activity,
         };
         lib.suggest.refresh(&view, &decks, selected);
     }
@@ -1573,6 +1606,7 @@ impl EarshotApp {
                 self.prefs.decks().len(),
             );
         }
+        let activity = self.buckets.activity();
         let mut cx = Cx {
             core: CoreView {
                 lib: &self.index,
@@ -1584,6 +1618,7 @@ impl EarshotApp {
                 uses: &self.uses,
                 loaded: &loaded,
                 offline: &self.offline,
+                buckets: &activity,
             },
             engine: &self.frame,
             theme: &THEME,
@@ -1623,6 +1658,11 @@ impl EarshotApp {
                     },
                     undo: self.edits.next_undo().map(|e| e.label()),
                     redo: self.edits.next_redo().map(|e| e.label()),
+                    selected: self.panels.library.browser.selected(),
+                    edit_blocked: crate::ui::panels::status::edit_blocked(
+                        &self.index,
+                        &self.panels.library.browser.selected(),
+                    ),
                 }
                 .ui(ui, &mut cx)
             });
@@ -1659,6 +1699,8 @@ impl EarshotApp {
             mode: self.prefs.mode,
             analysis: AnalysisEnv {
                 quick_new: self.settings.quick_analyse_new,
+                scan_at_start: self.settings.scan_at_start,
+                on_remove: self.settings.on_remove,
                 workers: self.background_workers,
                 cores: analysis::cores(),
                 stale: &self.stale,
@@ -1762,6 +1804,7 @@ impl eframe::App for EarshotApp {
             .is_some_and(|sh| sh.live().iter().any(|d| d.playing));
         self.lib.analyser.set_playing(playing);
         self.confirm_quit(ctx);
+        self.remove_dialog(ctx);
         self.keyboard(ctx);
         input::full_screen_key(ctx);
         self.window.fit(ctx, self.prefs.ui_scale);
@@ -1834,6 +1877,7 @@ mod frame;
 mod input;
 mod library_ops;
 mod preview;
+pub(crate) mod remove;
 mod sampler;
 mod tempo_lock;
 #[cfg(test)]

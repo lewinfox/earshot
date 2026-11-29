@@ -820,7 +820,7 @@ fn analysis_of_a_new_track_sets_grid_bpm_and_thumbnail() {
 fn a_quick_grid_is_saved_only_for_a_track_without_a_grid() {
     let (_dir, mut w, id) = one_track("quick");
     w.take_events();
-    let saved = w.save_quick_grid(id, &grid(126.0), 1.5).unwrap();
+    let saved = w.save_quick_grid(id, &grid(126.0), 1.5, false).unwrap();
     assert!(saved.is_some());
     assert!(w.take_events().iter().any(|e| matches!(
         e,
@@ -831,14 +831,31 @@ fn a_quick_grid_is_saved_only_for_a_track_without_a_grid() {
     assert_eq!((g, src), (grid(126.0).model(), GridSource::Quick));
     assert_eq!(read::first_beat(w.conn(), id).unwrap(), Some(1.5));
     // Not over another quick grid, an analysed one or a hand-fixed one.
-    assert_eq!(w.save_quick_grid(id, &grid(100.0), 0.0).unwrap(), None);
+    assert_eq!(
+        w.save_quick_grid(id, &grid(100.0), 0.0, false).unwrap(),
+        None
+    );
     assert_eq!(library(&mut w)[0].bpm, Some(126.0));
     w.save_user_grid(id, &grid(127.0)).unwrap();
-    assert_eq!(w.save_quick_grid(id, &grid(100.0), 0.0).unwrap(), None);
+    assert_eq!(
+        w.save_quick_grid(id, &grid(100.0), 0.0, false).unwrap(),
+        None
+    );
     assert_eq!(
         (library(&mut w)[0].bpm, library(&mut w)[0].grid_source),
         (Some(127.0), Some(GridSource::User))
     );
+    // Asked for again, it takes the place of whatever grid there is.
+    assert!(
+        w.save_quick_grid(id, &grid(100.0), 0.5, true)
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(
+        (library(&mut w)[0].bpm, library(&mut w)[0].grid_source),
+        (Some(100.0), Some(GridSource::Quick))
+    );
+    assert_eq!(read::first_beat(w.conn(), id).unwrap(), Some(0.5));
 }
 
 /// Full analysis replaces a quick grid: asked for or not, and even a quick grid
@@ -846,14 +863,14 @@ fn a_quick_grid_is_saved_only_for_a_track_without_a_grid() {
 #[test]
 fn analysis_replaces_a_quick_grid() {
     let (_dir, mut w, id) = one_track("quick-replaced");
-    let quick = w.save_quick_grid(id, &grid(126.0), 0.0).unwrap();
+    let quick = w.save_quick_grid(id, &grid(126.0), 0.0, false).unwrap();
     let out = w.save_analysis(analysis(id, 125.0, quick, false)).unwrap();
     assert!(out.switched);
     assert_eq!(out.source, Some(GridSource::Analysis));
 
     let (_dir, mut w, id) = one_track("quick-raced");
     // The job started with no grid; the quick grid arrived before it saved.
-    w.save_quick_grid(id, &grid(126.0), 0.0).unwrap();
+    w.save_quick_grid(id, &grid(126.0), 0.0, false).unwrap();
     let out = w.save_analysis(analysis(id, 125.0, None, false)).unwrap();
     assert!(out.switched);
     assert_eq!(
@@ -866,7 +883,7 @@ fn analysis_replaces_a_quick_grid() {
 #[test]
 fn a_quick_grid_fixed_by_hand_becomes_the_users() {
     let (_dir, mut w, id) = one_track("quick-fixed");
-    let quick = w.save_quick_grid(id, &grid(126.0), 0.0).unwrap();
+    let quick = w.save_quick_grid(id, &grid(126.0), 0.0, false).unwrap();
     w.take_events();
     let fixed = w.save_user_grid(id, &grid(126.5)).unwrap();
     assert_eq!(
@@ -1318,8 +1335,9 @@ fn smart_playlists_run_their_query_in_sql_like_in_memory() {
     // A grid for one of them (so is:analysed and the grid's BPM count).
     w.save_user_grid(id("Other"), &grid(141.0)).unwrap();
     // And a quick grid for another: a BPM, but not "analysed".
-    w.save_quick_grid(id("Warm Up"), &grid(123.0), 0.0).unwrap();
-    w.save_quick_grid(id("Deep Space"), &grid(125.0), 0.0)
+    w.save_quick_grid(id("Warm Up"), &grid(123.0), 0.0, false)
+        .unwrap();
+    w.save_quick_grid(id("Deep Space"), &grid(125.0), 0.0, false)
         .unwrap();
     w.create_collection(9, None, Crate, "C", None).unwrap();
     w.add_tracks(9, &[id("Shallow"), id("Warm Up")]).unwrap();
@@ -2557,18 +2575,18 @@ fn an_imported_playlist_deleted_and_undone_is_still_updated_by_importing_again()
     assert_eq!(external(&mut w, 1).as_deref(), Some("x"));
 }
 
-/// `001_s3.sql` makes `sources` again (for its CHECK): what was in it, and the rows
-/// that refer to it, come through, and foreign keys are enforced again afterwards.
+/// A migration that makes `sources` again (SQLite can't alter a CHECK, so that's
+/// how a kind of source is added): what was in it, and the rows that refer to it,
+/// come through, and foreign keys are enforced again afterwards.
 #[test]
-fn the_s3_migration_keeps_the_sources_and_their_tracks() {
-    let dir = std::env::temp_dir().join(format!("earshot-store-s3-{}", std::process::id()));
+fn a_migration_that_remakes_sources_keeps_them_and_their_tracks() {
+    let dir = std::env::temp_dir().join(format!("earshot-store-remake-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join(FILE_NAME);
     let mut conn = Connection::open(&path).unwrap();
     conn.pragma_update(None, "foreign_keys", "ON").unwrap();
-    // As a database made before buckets was.
-    super::migrate_with(&mut conn, &path, &MIGRATIONS[..1]).unwrap();
+    super::migrate_with(&mut conn, &path, MIGRATIONS).unwrap();
     conn.execute_batch(
         "INSERT INTO sources(id, kind, name, location, added_at)
            VALUES (7, 'folder', 'Music', x'2f6d', 1);
@@ -2580,14 +2598,31 @@ fn the_s3_migration_keeps_the_sources_and_their_tracks() {
     .unwrap();
     assert!(
         conn.execute(
-            "INSERT INTO sources(kind, name, added_at) VALUES ('s3', 'B', 1)",
+            "INSERT INTO sources(kind, name, added_at) VALUES ('tape', 'B', 1)",
             []
         )
         .is_err(),
-        "no buckets before the migration"
+        "no tapes before the migration"
     );
 
-    super::migrate_with(&mut conn, &path, MIGRATIONS).unwrap();
+    // (Migrations run with foreign keys off, so dropping the old table leaves
+    // `track_sources` as it is.)
+    let tapes = "CREATE TABLE sources_new (
+           id INTEGER PRIMARY KEY,
+           kind TEXT NOT NULL CHECK (kind IN ('folder', 's3', 'tape')),
+           name TEXT NOT NULL,
+           location BLOB,
+           config TEXT NOT NULL DEFAULT '{}',
+           enabled INTEGER NOT NULL DEFAULT 1,
+           added_at INTEGER NOT NULL,
+           UNIQUE (kind, location)
+         ) STRICT;
+         INSERT INTO sources_new(id, kind, name, location, config, enabled, added_at)
+           SELECT id, kind, name, location, config, enabled, added_at FROM sources;
+         DROP TABLE sources;
+         ALTER TABLE sources_new RENAME TO sources;";
+    let with_tapes: Vec<&str> = MIGRATIONS.iter().copied().chain([tapes]).collect();
+    super::migrate_with(&mut conn, &path, &with_tapes).unwrap();
     let count = |sql: &str| -> i64 { conn.query_row(sql, [], |r| r.get(0)).unwrap() };
     assert_eq!(
         count("SELECT count(*) FROM sources WHERE id = 7 AND name = 'Music'"),
@@ -2597,11 +2632,15 @@ fn the_s3_migration_keeps_the_sources_and_their_tracks() {
         count("SELECT count(*) FROM track_sources WHERE source_id = 7"),
         1
     );
-    assert_eq!(count("SELECT count(*) FROM files WHERE etag IS NULL"), 1);
-    // A bucket is a source now; other kinds are still refused.
-    conn.execute(
-        "INSERT INTO sources(kind, name, location, added_at) VALUES ('s3', 'B', x'73', 1)",
-        [],
+    // A file starts with no ETag and nothing waiting to be uploaded.
+    assert_eq!(
+        count("SELECT count(*) FROM files WHERE etag IS NULL AND unsent = 0"),
+        1
+    );
+    // A tape is a source now, as a bucket is; other kinds are still refused.
+    conn.execute_batch(
+        "INSERT INTO sources(kind, name, location, added_at) VALUES ('s3', 'B', x'73', 1);
+         INSERT INTO sources(kind, name, location, added_at) VALUES ('tape', 'T', x'74', 1);",
     )
     .unwrap();
     assert!(
@@ -2884,4 +2923,85 @@ fn a_local_file_with_the_audio_of_a_bucket_track_takes_it_in() {
         None
     );
     assert_eq!(library(&mut w).len(), 2);
+}
+
+/// What's waiting to be uploaded: a copy that's written is, until it has been sent.
+/// One written again while it was being sent is still waiting (that upload may not
+/// have had the second write in it); the bucket's copy changing drops what waited.
+/// It's only said (`StoreEvent::Unsent`) when it changes, or a copy is written.
+#[test]
+fn an_upload_only_clears_what_it_sent() {
+    let (_dir, mut w) = setup("unsent");
+    let source = w
+        .add_source(&NewSource {
+            kind: SourceKind::S3,
+            name: "Gig box".into(),
+            location: Some("s3://tunes".into()),
+            config: Default::default(),
+        })
+        .unwrap();
+    let (a, b) = ("s3://tunes/a.mp3", "s3://tunes/b.mp3");
+    w.record_objects(source, &[object(a, "A"), object(b, "B")])
+        .unwrap();
+    let said = |w: &mut Writer| -> Vec<(Vec<String>, Option<Written>)> {
+        w.take_events()
+            .into_iter()
+            .filter_map(|e| match e {
+                StoreEvent::Unsent { all, written } => Some((all, written)),
+                _ => None,
+            })
+            .collect()
+    };
+    let waiting = |w: &Writer, url: &str| read::object(w.conn(), url).unwrap().unwrap().unsent;
+    // Nothing is waiting: said once, to begin with.
+    assert_eq!(said(&mut w), [(vec![], None)]);
+
+    // Written: waiting, and said with the copy that was written.
+    let wrote = Written {
+        url: a.to_string(),
+        settling: false,
+    };
+    w.mark_unsent(a, false).unwrap();
+    assert_eq!(said(&mut w), [(vec![a.to_string()], Some(wrote.clone()))]);
+    let reading = waiting(&w, a);
+    assert_ne!(reading, 0);
+
+    // Written again while that was going up: said again (its wait starts again),
+    // and the upload, done, leaves it waiting, with the object's new ETag and size.
+    w.mark_unsent(a, false).unwrap();
+    assert_eq!(said(&mut w), [(vec![a.to_string()], Some(wrote.clone()))]);
+    w.sent(a, Some("\"e2\"".into()), 1200, reading).unwrap();
+    assert_eq!(said(&mut w), [], "what's waiting hasn't changed");
+    assert_ne!(waiting(&w, a), 0);
+    assert_eq!(
+        read::objects(w.conn(), "s3://tunes").unwrap()[a],
+        (1200, Some("\"e2\"".into()))
+    );
+
+    // The next upload has it all: nothing is waiting.
+    let reading = waiting(&w, a);
+    w.sent(a, Some("\"e3\"".into()), 1200, reading).unwrap();
+    assert_eq!(said(&mut w), [(vec![], None)]);
+    assert_eq!(waiting(&w, a), 0);
+
+    // A scan that finds nothing waiting changed says nothing; one that finds an
+    // object changed in the bucket drops what was waiting for it.
+    w.mark_unsent(b, true).unwrap();
+    said(&mut w);
+    let mut changed = object(a, "A");
+    changed.etag = Some("\"e4\"".into());
+    w.record_objects(source, &[changed]).unwrap();
+    assert_eq!(said(&mut w), []);
+    let mut changed = object(b, "Theirs");
+    changed.etag = Some("\"e5\"".into());
+    w.record_objects(source, &[changed]).unwrap();
+    assert_eq!(said(&mut w), [(vec![], None)]);
+
+    // An upload given up on: nothing is waiting for it any more.
+    w.mark_unsent(b, true).unwrap();
+    w.mark_unsent(b, true).unwrap();
+    said(&mut w);
+    w.drop_unsent(b).unwrap();
+    assert_eq!(said(&mut w), [(vec![], None)]);
+    assert_eq!(waiting(&w, b), 0);
 }

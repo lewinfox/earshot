@@ -4,15 +4,10 @@ use super::*;
 
 impl EarshotApp {
     /// Play a track in the headphones from `start` (0..1), decoding it first. A track
-    /// with no beatgrid yet is queued for analysis too.
+    /// with no beatgrid yet gets its quick analysis too.
     pub(super) fn start_preview(&mut self, id: i64, start: f32) {
         if self.index.get(id).is_some_and(|t| !t.has_grid()) && self.index.analysis(id).is_none() {
-            self.lib
-                .analyser
-                .queue(id, None, false, false, AnalysisMode::Static);
-            if self.hud.low_resource {
-                self.quick.send(vec![id]);
-            }
+            self.work.analyse(vec![id], false);
         }
         let decoding = Arc::new(AtomicBool::new(true));
         self.preview = Some(Preview {

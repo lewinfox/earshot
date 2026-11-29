@@ -147,34 +147,41 @@ its budget, with slow-callback and xrun counts. The footer is a MIDI monitor.
   _Load to deck A/B_, drag it onto a deck, or `Shift+←`/`Shift+→`. Right-click →
   _Preview in headphones_ plays it on the headphones only (on the main output if the
   headphones are off, e.g. a laptop with no controller).
-- **Analysis**: a track new to the library gets a _quick grid_ in the background: one
-  steady tempo worked out in a fraction of a second by signal processing (ported from
-  [ClubCraft](https://github.com/beneaze/ClubCraft), MIT). It's saved, so the track
-  has a BPM and a grid on a deck straight away (_Menu → Settings… → Analysis →
-  Quick-analyse new tracks_ turns this off). The full analysis is yours to run:
-  right-click a track → _Analyse_, or a folder → _Analyse unanalysed tracks_. It
-  replaces the quick grid, as fixing the grid by hand does. While the computer is
-  short of resources (a low-power profile, capped CPUs, the audio struggling to keep
-  up, or under 1.5 GB of memory left: the top bar says _background work on hold_),
-  the audio gets what there is: the full analysis waits in its queue and the tracks
-  asked for get a quick grid meanwhile, and stems aren't started (ones under way stop
-  if the audio is struggling). It all carries on by itself once there's room again.
-  Nothing is taken from the sound: keylock and the effects stay as they are. A track with no grid at
-  all (the quick grid wasn't sure of it, or the setting was off) is analysed in the
-  background when it's loaded: it plays at once, on a quick grid or a placeholder from
-  its BPM tag, and the deck switches to the analysed grid when it's done. Like
-  Rekordbox there are two modes:
-  - **Static** (the default): one steady tempo for the whole track, preferring whole
-    numbers, in about 3–5 s. A fast tempo pass over the whole track, then Beat This!'s
-    small model on five 15 s excerpts for the phase and the downbeat
+- **Analysis**: every track gets the _quick analysis_ in the background when it's new
+  to the library: its beatgrid (one steady tempo, worked out in a fraction of a second
+  by signal processing, ported from [ClubCraft](https://github.com/beneaze/ClubCraft),
+  MIT) and its key. It's saved, so the track has a BPM, a key and a grid on a deck
+  straight away (_Menu → Settings… → Analysis → Quick-analyse new tracks_ turns this
+  off). Right-click a track → _Analyse_ runs it by hand (_Analyse again_ in place of
+  whatever grid and key the track has), and a track with no grid gets it when it's
+  loaded: it plays at once, and the grid arrives a moment later. The _detailed
+  analysis_ is the slower one, by Beat This! in the Python worker, and yours to run:
+  right-click a track, or a folder. It replaces the quick grid, as fixing the grid by
+  hand does. Like Rekordbox it has two modes:
+  - **Detailed analysis (constant BPM)**: one steady tempo for the whole track,
+    preferring whole numbers, in about 3–5 s. A fast tempo pass over the whole track,
+    then Beat This!'s small model on five 15 s excerpts for the phase and the downbeat
     (`worker/earshot_worker/static_tempo.py`).
-  - **Dynamic** (_Analyse (dynamic)_): Beat This! over the whole track, so the grid
+  - **Detailed analysis (variable BPM)**: Beat This! over the whole track, so the grid
     follows a drifting tempo (live drummers); about 15–30 s.
 
-  Static analysis flags tracks whose tempo seems to drift with an amber ≈; right-click
-  → _Analyse (dynamic)_ for those. The status column shows the state (green dot =
-  fully analysed, amber dot = quick grid only, amber ring or percentage = queued or
-  running, red = failed, drifting or marked as needing attention; hover for the
+  The constant-BPM analysis flags tracks whose tempo seems to drift with a red ≈;
+  right-click → _Detailed analysis (variable BPM)_ for those. The quick analysis
+  can't tell: a track that drifts gets a steady grid from it like any other. Only a
+  track whose beat the quick analysis couldn't make out is sent to the detailed
+  analysis by itself, when it's loaded (it plays meanwhile on a placeholder from its
+  BPM tag).
+
+  While the computer is short of resources (a low-power profile, capped CPUs, the
+  audio struggling to keep up, or under 1.5 GB of memory left: the top bar says
+  _background work on hold_), the audio gets what there is: the detailed analysis
+  waits in its queue, and stems aren't started (ones under way stop if the audio is
+  struggling). It all carries on by itself once there's room again. Nothing is taken
+  from the sound: keylock and the effects stay as they are.
+
+  The status column shows the state (green dot = analysed, quick or detailed; green ≈
+  = variable BPM; amber ring or percentage = queued or running; red = failed, drifting
+  or marked as needing attention; hover for the
   reason). Four tracks
   analyse at a time (`EARSHOT_ANALYSIS_JOBS` to change); a track you load onto a deck
   jumps the queue. Grid edits on a deck are saved and are never overwritten by
@@ -235,6 +242,14 @@ its budget, with slow-callback and xrun counts. The footer is a MIDI monitor.
   shows unless its tags, another library or you say otherwise. Tracks analysed before
   this have none until they're loaded or analysed again (_Settings → Analysis →
   Re-analyse stale tracks_ does them all).
+- **Tags**: what earshot shows is what the file says. A track's BPM and key (once
+  analysed, or when you fix its grid) and the title, artist, album, genre and key you
+  set in _Edit metadata…_ (right-click a track, or _Menu → Edit_) are written into
+  the file's tags straight away, without asking; undo writes the old values back.
+  Everything else in the tags is kept, and the audio isn't touched. The quick
+  analysis's BPM is written like any other. Not written: read-only files, Ogg files, tracks in a bucket
+  that earshot isn't let change (see _Writing back_ under buckets) or that aren't
+  downloaded, and a file another program has changed since the last scan.
 - **Beatgrids** are fixed in the grid editor (Prepare mode, or _GRID_ on a deck): the
   red-over-white bar puts the 1 at the playhead, plus _BPM_, nudge, ÷2 and ×2. A tempo-lock
   `<file>.beats.json` sidecar next to a file is still used if there's no analysed grid.
@@ -296,7 +311,42 @@ as you like, each under its own name.
   tracks: on AWS roughly US$1.80 in transfer fees (R2 has none). Unchanged objects are
   never downloaded twice while they're in the cache.
 
-earshot only ever lists and reads, so give it a **read-only key**:
+- **Writing back** is off unless you turn it on for a bucket: _Edit…_ → _Let earshot
+  change this bucket_ (the key is checked there and then: a small hidden object is
+  put under the prefix and removed). With it on, what earshot writes into a
+  downloaded track's tags goes back to the bucket by itself, with nothing to sync by
+  hand:
+  - A track is stamped with its audio hash when it's downloaded (MP3 and AAC), so
+    another computer, or this one after its downloads are gone, knows it's the same
+    track as a local file without downloading it. A downloaded track gets its quick
+    analysis (grid and key) and its hash as one job, so the copy is written, and
+    uploaded, once.
+  - Its BPM and key once analysed, and what you set in _Edit metadata…_, as for a
+    file in a folder (see _Tags_ above).
+  - The copy is uploaded straight away, on a deck or not. Only a BPM waits: a grid
+    being fixed by hand changes it over and over, so the copy goes up once it has
+    been left alone for 30 seconds. The bucket's
+    icon has a light, and its pane a count, while tracks are waiting. What's waiting
+    when earshot closes, or while it's offline, goes the next time, after the bucket
+    has been read through.
+  - **The bucket's copy wins.** An upload only replaces the object earshot last saw
+    (the service checks that as it writes). If another computer changed it
+    meanwhile, nothing is uploaded over it: earshot reads what the bucket has,
+    including for fields you'd set here.
+  - Each upload is the whole file, replacing the object: there's no undo in the
+    bucket unless it keeps versions.
+  - A bucket track's metadata can only be edited once it's downloaded (_Edit
+    metadata…_ is greyed out until then, in any bucket).
+  - **Deleting**: right-click → _Remove from the library_ asks whether to delete
+    the files too, wherever they are. A file on this computer goes to the system's
+    bin; a bucket's track is deleted from its bucket for good (only from a bucket
+    earshot may change), with its downloaded copy. _Don't ask again_ makes your
+    answer the rule (_Menu → Settings… → Analysis → Removing tracks from the
+    library_ changes it back).
+
+Without that, earshot only ever lists and reads, so give it a **read-only key**
+(to let it change the bucket, add `s3:PutObject` and `s3:DeleteObject` on the same
+`my-bucket/music/*`; on R2, a token with _Object Read & Write_ on the one bucket):
 
 - **AWS**: an IAM user with this policy (drop the `Condition` and use `my-bucket/*`
   for the whole bucket):
@@ -386,8 +436,10 @@ make packages    # the .deb and .rpm of it: target/packages
 - Windows: USB sticks are found (as they're plugged in), exported to, imported from and ejected, but none of
   that has been tried on a real machine yet, and earshot can't format a stick there
   (format it as FAT32 in Windows first).
-- Buckets: nothing is written back to one (no uploads or tag edits), and nothing
-  streams from one. A key with an empty part (`a//b.mp3`)
+- Buckets: tracks can't be added to or deleted from one yet (only the tags of ones
+  already there are written back), a file is uploaded in one request (no multipart,
+  so a service's single-upload limit applies: 5 GB on AWS and R2), conditional
+  uploads have only been tried on Cloudflare R2, and nothing streams from one. A key with an empty part (`a//b.mp3`)
   can't be listed.
 - The worker has no timeout: if it hangs, the analysis queue stops until restart.
 

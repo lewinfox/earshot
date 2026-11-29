@@ -271,6 +271,8 @@ pub struct Layout {
     pub aside: Option<Aside>,
     /// Prepare's tool tab.
     pub tool: Tool,
+    /// The cue list is open, right of the library in Prepare's Cues tab.
+    pub cues: bool,
     pub sizes: Sizes,
 }
 
@@ -280,6 +282,7 @@ impl Default for Layout {
             source: Some(Source::AllTracks),
             aside: Some(Aside::Suggestions),
             tool: Tool::default(),
+            cues: true,
             sizes: Sizes::default(),
         }
     }
@@ -299,6 +302,8 @@ pub struct Sizes {
     pub aside: f32,
     /// The library beside a Prepare tool, of the two's width.
     pub flow_library: f32,
+    /// The cue list beside the library (Prepare's Cues tab), of the two's width.
+    pub cues: f32,
 }
 
 impl Default for Sizes {
@@ -308,6 +313,7 @@ impl Default for Sizes {
             source: 0.17,
             aside: 0.24,
             flow_library: 0.42,
+            cues: 0.22,
         }
     }
 }
@@ -328,6 +334,7 @@ impl Sizes {
             source: share(self.source, d.source),
             aside: share(self.aside, d.aside),
             flow_library: share(self.flow_library, d.flow_library),
+            cues: share(self.cues, d.cues),
         }
     }
 }

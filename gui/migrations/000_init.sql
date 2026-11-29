@@ -11,10 +11,21 @@
 -- root, the path rules that find a library's files here). A disabled source's tracks
 -- aren't listed; a program's library the user removed stays as a disabled row, so
 -- looking in the usual places doesn't bring it back.
+--
+-- An S3-compatible bucket (core/bucket.rs: AWS S3, Cloudflare R2, Backblaze B2,
+-- Wasabi, MinIO; any number, each with its own name) is `kind` 's3': `location` is
+-- `s3://<bucket>/<prefix>`, and `config` holds its endpoint and region and whether
+-- earshot may change it (`SourceConfig::s3`). Its access key is never here: it's in
+-- the OS keychain. Each of its objects is a `files` row whose `path` is its URL
+-- (`s3://<bucket>/<key>`), with its size, when it was last modified and its `etag`;
+-- `track_sources.external_id` is the object's key. The local copy a load downloads
+-- is in the cache folder and isn't recorded here: it's found by the URL
+-- (`bucket::Cache`).
 CREATE TABLE sources (
   id        INTEGER PRIMARY KEY,
   kind      TEXT NOT NULL CHECK (kind IN ('folder', 'rekordbox_db', 'rekordbox_xml',
-                                          'rekordbox_usb', 'serato', 'serato_usb', 'mixxx')),
+                                          'rekordbox_usb', 'serato', 'serato_usb', 'mixxx',
+                                          's3')),
   name      TEXT NOT NULL,
   location  BLOB,
   config    TEXT NOT NULL DEFAULT '{}',
@@ -72,7 +83,20 @@ CREATE TABLE files (
   size           INTEGER NOT NULL,
   mtime_ns       INTEGER NOT NULL,
   content_hash   BLOB,
-  missing_since  INTEGER
+  missing_since  INTEGER,
+  -- A bucket object's ETag, as its bucket listed it (or answered an upload with):
+  -- with its size, how a rescan tells the object has changed. NULL for a file on
+  -- this computer.
+  etag           TEXT,
+  -- A bucket object's cached copy has changes the bucket hasn't got yet: earshot
+  -- wrote its tags or stamped its audio hash (core/tagger.rs), and the copy is to be
+  -- uploaded over the object (core/bucket/sync.rs), if the user lets earshot change
+  -- the bucket. Not 0 while there are any: it counts the times the copy has been
+  -- written since the bucket last had it, so an upload only clears what it sent (a
+  -- copy written again while it was going up is still waiting). Cleared when the
+  -- copy has been uploaded (with the object's new `etag` and `size`), or when a scan
+  -- finds the object changed in the bucket: what the bucket has wins.
+  unsent         INTEGER NOT NULL DEFAULT 0
 ) STRICT;
 CREATE INDEX files_track ON files(track_id);
 CREATE INDEX files_hash ON files(content_hash);

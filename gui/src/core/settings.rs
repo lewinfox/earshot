@@ -45,8 +45,26 @@ pub const SAMPLER: &str = "sampler.slots";
 pub const IMPORT_WITHOUT_ASKING: &str = "import.without_asking";
 
 /// Give tracks new to the library a quick grid in the background
-/// (`library::QuickAnalyser`). On until it's turned off.
+/// (`Work::analyse`). On until it's turned off.
 pub const QUICK_ANALYSE_NEW: &str = "analysis.quick_new_tracks";
+
+/// Look through the music folders and the buckets for what's new or changed when
+/// the app starts. On until it's turned off.
+pub const SCAN_AT_START: &str = "library.scan_at_start";
+pub const ON_REMOVE: &str = "library.on_remove";
+
+/// What removing tracks from the library does with their files.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OnRemove {
+    /// Ask each time (the dialog's "Don't ask again" picks one of the others).
+    #[default]
+    Ask,
+    /// Leave the files where they are.
+    Keep,
+    /// Delete them too, wherever they are (`core::delete`).
+    Delete,
+}
 
 /// What was saved, read once at startup.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -64,6 +82,8 @@ pub struct Settings {
     pub s3_cache_gb: f64,
     pub s3_offline: Vec<CollectionId>,
     pub quick_analyse_new: bool,
+    pub scan_at_start: bool,
+    pub on_remove: OnRemove,
     pub sampler: Bank,
 }
 
@@ -103,6 +123,8 @@ impl Settings {
             s3_cache_gb: read(reader, S3_CACHE_GB).unwrap_or(super::bucket::CACHE_GB_DEFAULT),
             s3_offline: read(reader, S3_OFFLINE).unwrap_or_default(),
             quick_analyse_new: read(reader, QUICK_ANALYSE_NEW).unwrap_or(true),
+            scan_at_start: read(reader, SCAN_AT_START).unwrap_or(true),
+            on_remove: read(reader, ON_REMOVE).unwrap_or_default(),
             sampler: read(reader, SAMPLER).unwrap_or_default(),
         }
     }

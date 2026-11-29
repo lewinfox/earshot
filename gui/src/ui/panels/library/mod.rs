@@ -44,7 +44,7 @@ use self::suggest::SuggestUi;
 use self::table::{TableView, Tables};
 use self::tracks::Media;
 use super::flow::FlowUi;
-use super::{Cx, Panel, drag_to_resize};
+use super::{Cx, Panel, RightPanes, drag_to_resize};
 use crate::core::collections::{CollectionCmd, CollectionId, CollectionKind, Collections, Section};
 use crate::core::command::{Command, ViewCmd};
 use crate::core::external::NodePath;
@@ -53,7 +53,7 @@ use crate::core::sources::SourceId;
 use crate::core::track::TrackId;
 use crate::core::view::{Aside, Mode, Pane, Region, Source};
 use crate::ui::layout::{self, Edge};
-use crate::ui::widgets::{Opens, StackItem, icon_stack, icon_stack_with_menu};
+use crate::ui::widgets::{Opens, StackItem, icon_stack_with_menu};
 
 /// The left icon stack's views of earshot's own library (the other sources follow).
 const VIEWS: [StackItem<Source>; 4] = [
@@ -112,6 +112,8 @@ pub enum TreeKey {
     All(AllRow),
     /// Another library's All tracks, playlist or folder.
     Node(NodeKey),
+    /// A row of a bucket's pane.
+    Bucket(SourceId, buckets::BucketRow),
 }
 
 /// What Next does on a tree row.
@@ -273,6 +275,16 @@ impl LibraryPane {
                     into: if folder { Into::Folder } else { Into::List },
                 })
                 .collect(),
+            Source::Bucket(id) => self
+                .buckets
+                .nav_rows(id)
+                .into_iter()
+                .map(|(row, parent, branch)| TreeRow {
+                    key: TreeKey::Bucket(id, row),
+                    parent: parent.map(|p| TreeKey::Bucket(id, p)),
+                    into: if branch { Into::Folder } else { Into::List },
+                })
+                .collect(),
             _ => vec![],
         }
     }
@@ -298,6 +310,13 @@ impl LibraryPane {
                 self.browser.nav_cursor = Some(row.clone());
             }
             TreeKey::Node(node) => self.external.open_node(node, cx.out),
+            TreeKey::Bucket(id, row) => {
+                let table = self.tables.get_mut(TableView::Bucket);
+                if let Some(scope) = self.buckets.show_row(*id, row, table) {
+                    self.browser.set_scope(scope);
+                    self.external.close();
+                }
+            }
         }
     }
 
@@ -306,6 +325,7 @@ impl LibraryPane {
         match key {
             TreeKey::Collection(id) => self.collections.set_open(*id, open),
             TreeKey::Node((id, Some(path))) => self.external.set_node_open(*id, path.clone(), open),
+            TreeKey::Bucket(id, row) => self.buckets.set_open(*id, row.clone(), open),
             // The History's sessions show while it's listed.
             TreeKey::All(_) | TreeKey::Node(_) => {}
         }
@@ -349,7 +369,7 @@ impl LibraryPane {
                         self.tree_to(first.key.clone(), cx);
                     } else if !matches!(
                         source,
-                        None | Some(Source::Program(_) | Source::Library(_))
+                        None | Some(Source::Program(_) | Source::Library(_) | Source::Bucket(_))
                     ) {
                         // Manage, a stick: nothing to step through. (A library not read
                         // yet: nothing until it has its tree.)
@@ -370,6 +390,13 @@ impl LibraryPane {
                     let Some(i) = at else { continue };
                     let row = rows[i].clone();
                     match row.into {
+                        // Open (its rows are showing): pressed, it closes, as a
+                        // click on it does. The knob stays on it.
+                        Into::Folder
+                            if rows.iter().any(|r| r.parent.as_ref() == Some(&row.key)) =>
+                        {
+                            self.set_folder_open(&row.key, false);
+                        }
                         Into::Folder => {
                             self.set_folder_open(&row.key, true);
                             self.show_row(&row.key, cx);
@@ -403,9 +430,9 @@ impl LibraryPane {
                 }
                 (Level::List, Nav::Prev) => match self.focused_pane {
                     Pane::Suggest => self.focus(Pane::Library),
-                    Pane::Library | Pane::Flow => self.back_out(at.is_some()),
+                    Pane::Library | Pane::Flow => self.back_out(at.is_some(), &rows),
                 },
-                (Level::Inside, Nav::Prev) => self.back_out(at.is_some()),
+                (Level::Inside, Nav::Prev) => self.back_out(at.is_some(), &rows),
                 (Level::Inside, _) => {}
             }
         }
@@ -419,13 +446,28 @@ impl LibraryPane {
             Some(k @ TreeKey::Node(node)) if on(k) => Some(node.clone()),
             _ => None,
         };
+        self.buckets.nav_cursor = match &self.tree_cursor {
+            Some(k @ TreeKey::Bucket(id, row)) if on(k) => Some((*id, row.clone())),
+            _ => None,
+        };
         self.browser.nav_scroll = self.scroll;
         self.external.nav_scroll = self.scroll;
+        self.buckets.nav_scroll = self.scroll;
     }
 
-    /// Out of a list or a Flow: to the tree row it came from, or the sources.
-    fn back_out(&mut self, tree: bool) {
-        self.level = if tree { Level::Tree } else { Level::Sources };
+    /// Out of a list or a Flow, one step up: to the source's tree, on the row it came
+    /// from (`on_row`) or else its first; to the sources only if the source has no
+    /// tree. The same for every source: sources, then its tree, then the list.
+    fn back_out(&mut self, on_row: bool, rows: &[TreeRow]) {
+        match (on_row, rows.first()) {
+            (true, _) => self.level = Level::Tree,
+            // (Not shown as the knob lands: the list stays what it was.)
+            (false, Some(first)) => {
+                self.level = Level::Tree;
+                self.tree_cursor = Some(first.key.clone());
+            }
+            (false, None) => self.level = Level::Sources,
+        }
     }
 
     /// The focused list's focused track: what "load selected" loads and the
@@ -603,9 +645,20 @@ impl LibraryPane {
                 }
                 let scope = self.browser.scope().clone();
                 let table = self.tables.get_mut(TableView::Bucket);
+                let before = self.buckets.nav_cursor.clone();
                 if let Some(picked) = self.buckets.pane(ui, id, &cx.core, &scope, table, cx.out) {
                     self.browser.set_scope(picked);
                     self.external.close();
+                }
+                // A row clicked: the knob is there.
+                if let Some((id, row)) = self
+                    .buckets
+                    .nav_cursor
+                    .clone()
+                    .filter(|c| Some(c) != before.as_ref())
+                {
+                    self.level = Level::Tree;
+                    self.tree_cursor = Some(TreeKey::Bucket(id, row));
                 }
             }
             Source::Program(_) | Source::Library(_) | Source::Stick(_) => {
@@ -732,7 +785,7 @@ impl LibraryPane {
         items.extend(self.external.stack_items(&cx.core));
         // The buckets, before Manage (the last, which adds sources).
         let manage = items.len() - 1;
-        items.splice(manage..manage, self.buckets.stack_items());
+        items.splice(manage..manage, self.buckets.stack_items(cx.core.buckets));
         self.navigate(&items, cx);
         let width = ui.available_width();
         let row = layout::library_row(
@@ -777,23 +830,17 @@ impl LibraryPane {
                     drag_to_resize(ui, Edge::Right, Region::Source, width, cx);
                 });
         }
-        egui::SidePanel::right(id("aside-stack"))
-            .resizable(false)
-            .exact_width(cx.theme.spacing.stack_w)
-            .frame(stack_frame)
-            .show_animated_inside(ui, asides, |ui| {
-                if let Some(a) = icon_stack(ui, &ASIDES, layout.aside, Opens::Left) {
-                    cx.send(ViewCmd::Aside(a));
-                }
-            });
-        if let Some(aside) = layout.aside.filter(|_| row.aside > 0.0 || !asides) {
-            egui::SidePanel::right(id("aside"))
-                .resizable(false)
-                .exact_width(row.aside.max(1.0))
-                .show_animated_inside(ui, asides, |ui| {
-                    self.aside(ui, aside, cx);
-                    drag_to_resize(ui, Edge::Left, Region::Aside, width, cx);
-                });
+        let panes = RightPanes {
+            id: &id("aside"),
+            items: &ASIDES,
+            open: layout.aside,
+            shown: asides,
+            width: row.aside,
+            region: Region::Aside,
+            row: width,
+        };
+        if let Some(a) = panes.show(ui, cx, |ui, aside, cx| self.aside(ui, aside, cx)) {
+            cx.send(ViewCmd::Aside(a));
         }
         // Room on the right: right against a pane's drag handle, the list's scroll
         // bar and the handle would take the hover in turns.

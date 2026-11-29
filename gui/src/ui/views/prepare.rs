@@ -1,6 +1,7 @@
 //! Prepare: the same decks as Perform across the top, then the tool tabs (what we're
 //! doing to the target track: the deck picked in the top bar), each with the library
-//! on its left: `| library | tool |` (Flow adds its suggestions on the right).
+//! on its left: `| library | tool |` (Flow adds its suggestions on the right; Cues
+//! is the library with the cue list opening from the right).
 //!
 //! To add a tool: a variant of `core::view::Tool`, an entry in [`TOOLS`] and an arm
 //! in [`tool`].
@@ -10,15 +11,24 @@ use egui::Ui;
 use super::perform::decks_rows;
 use super::{Panels, body, pane_frame, tab_bar};
 use crate::core::command::ViewCmd;
+use crate::core::view::Region;
 use crate::core::view::Tool;
+use crate::ui::layout;
 use crate::ui::panels::deck::CuePane;
 use crate::ui::panels::export::ExportPanel;
 use crate::ui::panels::flow::FlowTab;
 use crate::ui::panels::stems::StemsPanel;
 use crate::ui::panels::tempo_lock::TempoLockPanel;
 use crate::ui::panels::trim::TrimPanel;
-use crate::ui::panels::{Cx, Panel};
-use crate::ui::widgets::{Tab, tool_tabs};
+use crate::ui::panels::{Cx, Panel, RightPanes};
+use crate::ui::widgets::{StackItem, Tab, tool_tabs};
+
+/// The Cues tab's right icon stack.
+const CUES: [StackItem<()>; 1] = [StackItem::new(
+    (),
+    "🏁",
+    "Cues: the target track's memory cues and loops",
+)];
 
 const TOOLS: [Tab<Tool>; 6] = [
     Tab {
@@ -71,6 +81,31 @@ pub fn show(ctx: &egui::Context, panels: &mut Panels, cx: &mut Cx) {
                 library: &mut panels.library,
             }
             .ui(ui, cx),
+            // The library, with the cue list opening from the right.
+            Tool::Cues => {
+                let row = ui.available_width();
+                let open = cx.prefs.prepare.cues.then_some(());
+                let share = open.map(|()| cx.prefs.prepare.sizes.cues);
+                let panes = RightPanes {
+                    id: "cues",
+                    items: &CUES,
+                    open,
+                    shown: true,
+                    width: layout::cues_aside(row, share),
+                    region: Region::Cues,
+                    row,
+                };
+                let target = cx.prefs.target().index();
+                let picked = panes.show(ui, cx, |ui, (), cx| {
+                    CuePane(&mut panels.decks[target]).ui(ui, cx)
+                });
+                if let Some(open) = picked {
+                    cx.send(ViewCmd::CuesPane(open.is_some()));
+                }
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::new().fill(cx.theme.bg))
+                    .show_inside(ui, |ui| panels.library.show(ui, cx, false));
+            }
             _ => {
                 panels.library.show_beside(ui, cx);
                 egui::CentralPanel::default()
@@ -84,9 +119,8 @@ pub fn show(ctx: &egui::Context, panels: &mut Panels, cx: &mut Cx) {
 /// A tool's body, right of the library.
 fn tool(ui: &mut Ui, tool: Tool, panels: &mut Panels, cx: &mut Cx) {
     match tool {
-        // Drawn by its own tab.
-        Tool::Flow => {}
-        Tool::Cues => CuePane(&mut panels.decks[cx.prefs.target().index()]).ui(ui, cx),
+        // Drawn by their own tabs.
+        Tool::Flow | Tool::Cues => {}
         Tool::TempoLock => TempoLockPanel {
             tab: &mut panels.tempo_lock,
             roots: &panels.library.browser.folders,

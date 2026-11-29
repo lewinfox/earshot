@@ -251,6 +251,8 @@ pub enum ViewCmd {
     Source(Option<Source>),
     /// Open a pane on the library's right (`None` closes it).
     Aside(Option<Aside>),
+    /// Open or close the cue list beside the library (Prepare's Cues tab).
+    CuesPane(bool),
     Tool(Tool),
     /// Open a window, or close it if it's open.
     ToggleModal(Modal),
@@ -284,4 +286,6 @@ pub enum Region {
     Aside,
     /// The library beside the Flow canvas (its width).
     FlowLibrary,
+    /// The cue list beside the library, in Prepare's Cues tab (its width).
+    Cues,
 }

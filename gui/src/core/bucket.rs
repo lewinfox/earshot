@@ -10,10 +10,13 @@
 //!   downstream reads that file. This is the `s3://` [`Remote`] that
 //!   `earshot_audio::media` reads URLs through.
 //! - **The cache** is `<cache folder>/s3`, kept under a size limit: over it, the
-//!   copies used least recently go ([`Cache::tidy`]), never ones the user asked to
-//!   keep ([`Buckets::pin`]).
+//!   copies used least recently go, never ones the user asked to keep
+//!   ([`Buckets::pin`]). What's downloaded is recorded in the database, a track at
+//!   a time ([`downloads`]).
 //! - **Access keys** are in the OS keychain ([`Keychain`]), never in the database.
-//!   A read-only key is all that's needed: nothing is ever written to a bucket.
+//!   A read-only key is all that's needed, unless the user lets earshot change the
+//!   bucket (`S3Config::writable`): then what earshot writes into a downloaded
+//!   track's tags is uploaded over its object ([`sync`]).
 //!
 //! A track's file is its object's URL, `s3://<bucket>/<key>`. The bucket's name finds
 //! its source ([`Buckets::set_sources`]), and with it the service and the key.
@@ -45,9 +48,23 @@ use super::library;
 use super::sources::{S3Config, Source, SourceId};
 use super::store::{ScannedObject, Store};
 use super::track::TrackId;
+use super::work::Work;
 
 /// The scheme of a bucket object's URL.
 pub const SCHEME: &str = "s3";
+
+/// Whether a track's path (or a folder's) is in a bucket: an `s3://` URL, not a
+/// path on this computer. The one test of that, for everything outside the
+/// database (inside it: `store::read::REMOTE`).
+pub fn in_bucket(path: &str) -> bool {
+    after_scheme(path).is_some()
+}
+
+/// A bucket URL without its `s3://`: the bucket, then a slash and the key or prefix.
+/// Every reading of such a URL starts here.
+fn after_scheme(url: &str) -> Option<&str> {
+    url.strip_prefix(SCHEME)?.strip_prefix("://")
+}
 
 /// The most the cache of downloaded tracks may take, GB, until it's set
 /// (`settings::S3_CACHE_GB`).
@@ -75,7 +92,7 @@ impl BucketAt {
 
     /// From a source's location, or an object's URL (the key is then the prefix).
     pub fn parse(url: &str) -> Option<BucketAt> {
-        let rest = url.strip_prefix("s3://")?;
+        let rest = after_scheme(url)?;
         let (bucket, prefix) = rest.split_once('/').unwrap_or((rest, ""));
         (!bucket.is_empty()).then(|| BucketAt::new(bucket, prefix))
     }
@@ -104,8 +121,44 @@ impl BucketAt {
 
 /// An object URL's bucket and key.
 fn split_url(url: &str) -> Option<(&str, &str)> {
-    let (bucket, key) = url.strip_prefix("s3://")?.split_once('/')?;
+    let (bucket, key) = after_scheme(url)?.split_once('/')?;
     (!bucket.is_empty() && !key.is_empty()).then_some((bucket, key))
+}
+
+/// What the app's buckets are doing now: which are being read through, and how many
+/// tracks of each have changes waiting to be uploaded. The upload queue has the one
+/// copy ([`uploads`]) and is all that changes it; the buckets' panes and icons are
+/// drawn from what it says then ([`Buckets::activity`]).
+#[derive(Clone, Default)]
+pub struct Activity {
+    scanning: HashSet<SourceId>,
+    waiting: HashMap<SourceId, usize>,
+}
+
+impl Activity {
+    /// A bucket is being read through.
+    fn scan_started(&mut self, source: SourceId) {
+        self.scanning.insert(source);
+    }
+
+    /// It has been, or couldn't be.
+    fn scan_ended(&mut self, source: SourceId) {
+        self.scanning.remove(&source);
+    }
+
+    pub fn is_scanning(&self, source: SourceId) -> bool {
+        self.scanning.contains(&source)
+    }
+
+    /// How many of each bucket's tracks have changes waiting to be uploaded.
+    fn set_waiting(&mut self, counts: HashMap<SourceId, usize>) {
+        self.waiting = counts;
+    }
+
+    /// How many of this bucket's tracks have changes waiting to be uploaded.
+    pub fn waiting(&self, source: SourceId) -> usize {
+        self.waiting.get(&source).copied().unwrap_or(0)
+    }
 }
 
 /// What the user fills in to add a bucket (or change one's name, service or key).
@@ -121,6 +174,8 @@ pub struct BucketForm {
     pub prefix: String,
     pub access_key_id: String,
     pub secret_access_key: String,
+    /// Let earshot change the bucket (`S3Config::writable`).
+    pub writable: bool,
 }
 
 impl std::fmt::Debug for BucketForm {
@@ -132,6 +187,7 @@ impl std::fmt::Debug for BucketForm {
             .field("region", &self.region)
             .field("bucket", &self.bucket)
             .field("prefix", &self.prefix)
+            .field("writable", &self.writable)
             .finish_non_exhaustive()
     }
 }
@@ -145,9 +201,10 @@ impl BucketForm {
         BucketForm {
             name: source.name.clone(),
             endpoint: s3.endpoint.unwrap_or_default(),
-            region: s3.region,
+            region: s3.region.clone(),
             bucket: at.as_ref().map(|a| a.bucket.clone()).unwrap_or_default(),
             prefix: at.map(|a| a.prefix).unwrap_or_default(),
+            writable: s3.writable,
             ..Default::default()
         }
     }
@@ -182,7 +239,11 @@ impl BucketForm {
             ("", Some(_)) => "auto".to_string(),
             (r, _) => r.to_string(),
         };
-        S3Config { endpoint, region }
+        S3Config {
+            endpoint,
+            region,
+            writable: self.writable,
+        }
     }
 
     /// The key typed, if both halves were.
@@ -344,7 +405,7 @@ fn runtime() -> &'static tokio::runtime::Runtime {
     })
 }
 
-/// A connection to one bucket. Reads only: nothing here writes to a bucket.
+/// A connection to one bucket.
 pub struct Client {
     store: AmazonS3,
 }
@@ -468,6 +529,113 @@ impl Client {
             Ok(size)
         })
     }
+}
+
+/// What an upload ([`Client::put`]) may replace.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Expect {
+    /// The object as it was last seen, by its ETag: if it has changed since (or
+    /// gone), nothing is written.
+    Is(String),
+    /// Nothing: if there's an object of that key already, nothing is written. (For
+    /// uploading tracks to a bucket, which nothing does yet.)
+    #[allow(dead_code)]
+    New,
+}
+
+/// Why an upload didn't happen.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PutError {
+    /// The object isn't the one expected: the bucket refused, and has what it had.
+    Changed,
+    Failed(String),
+}
+
+impl Client {
+    /// Upload the file `from` as the object `key`, whole, in one request: the bucket
+    /// either takes all of it or keeps what it had. Only if the object is as
+    /// `expect`ed, which the bucket checks as it writes (`If-Match`), so nothing
+    /// another program wrote meanwhile is overwritten. Returns the object's new ETag.
+    pub fn put(&self, key: &str, from: &Path, expect: Expect) -> Result<Option<String>, PutError> {
+        use object_store::{Attribute, Attributes, PutMode, PutOptions, UpdateVersion};
+        let failed = |e: String| PutError::Failed(e);
+        let name = key.to_string();
+        let key = Client::key(key).map_err(failed)?;
+        let bytes = std::fs::read(from).map_err(|e| failed(format!("{}: {e}", from.display())))?;
+        let mut attributes = Attributes::new();
+        if let Some(kind) = content_type(&name) {
+            attributes.insert(Attribute::ContentType, kind.into());
+        }
+        let options = PutOptions {
+            mode: match expect {
+                Expect::Is(e_tag) => PutMode::Update(UpdateVersion {
+                    e_tag: Some(e_tag),
+                    version: None,
+                }),
+                Expect::New => PutMode::Create,
+            },
+            attributes,
+            ..Default::default()
+        };
+        runtime().block_on(async {
+            match self.store.put_opts(&key, bytes.into(), options).await {
+                Ok(put) => Ok(put.e_tag),
+                Err(
+                    object_store::Error::Precondition { .. }
+                    | object_store::Error::AlreadyExists { .. }
+                    | object_store::Error::NotFound { .. },
+                ) => Err(PutError::Changed),
+                Err(e) => Err(failed(explain(&e))),
+            }
+        })
+    }
+
+    /// Remove an object. (Removing one that isn't there is no error.)
+    pub fn delete(&self, key: &str) -> Result<(), String> {
+        let key = Client::key(key)?;
+        runtime().block_on(async {
+            match self.store.delete(&key).await {
+                Ok(()) | Err(object_store::Error::NotFound { .. }) => Ok(()),
+                Err(e) => Err(explain(&e)),
+            }
+        })
+    }
+
+    /// Whether this key can write under `prefix`: a small hidden object is put there
+    /// and removed again.
+    pub fn check_writing(&self, prefix: &str) -> Result<(), String> {
+        let unique = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let name = format!(".earshot-write-check-{unique:x}");
+        let key = match prefix.trim_matches('/') {
+            "" => name,
+            p => format!("{p}/{name}"),
+        };
+        let parsed = Client::key(&key)?;
+        runtime().block_on(async {
+            self.store
+                .put(&parsed, Bytes::from_static(b"earshot").into())
+                .await
+                .map_err(|e| explain(&e))
+        })?;
+        self.delete(&key)
+    }
+}
+
+/// The `Content-Type` an object of this name is uploaded with.
+fn content_type(key: &str) -> Option<&'static str> {
+    let ext = Location::Url(format!("s3://b/{key}")).extension()?;
+    Some(match ext.as_str() {
+        "mp3" => "audio/mpeg",
+        "flac" => "audio/flac",
+        "wav" => "audio/wav",
+        "aif" | "aiff" => "audio/aiff",
+        "m4a" | "mp4" => "audio/mp4",
+        "aac" => "audio/aac",
+        "ogg" => "audio/ogg",
+        _ => return None,
+    })
 }
 
 /// Whether a request failed because the service couldn't be reached at all (no
@@ -681,18 +849,24 @@ impl Media for Ranged {
 
 // ---- the cache of downloaded tracks -----------------------------------------------------
 
-/// Downloaded tracks: `<cache folder>/s3/<bucket>/<hash of the URL>.<ext>`, found by
-/// the object's URL alone (nothing about them is in the database, so a cleaner that
-/// empties the cache folder loses nothing but the downloads). A copy's modified time
-/// is when it was last used.
+/// Where downloaded tracks are kept: `<cache folder>/s3/<bucket>/<hash of the
+/// URL>.<ext>`, found by the object's URL alone. Which objects have a copy, how big
+/// and when last used is in the database (`files.cached_size`, [`downloads`]); a
+/// cleaner that empties the folder loses nothing but the downloads.
 pub struct Cache {
     root: PathBuf,
     /// The most it may take, bytes.
     limit: AtomicU64,
-    /// What it takes now, bytes, as of the last [`Cache::tidy`] plus downloads since.
+    /// What it takes now, bytes, as of the last look through the folder
+    /// ([`downloads::reconcile`]) plus downloads and removals since.
     usage: AtomicU64,
     /// URLs whose copies are never removed to make room.
     pinned: RwLock<HashSet<String>>,
+    /// Files in the folder that are no track's copy, and their sizes: the first to
+    /// go when room is needed.
+    orphans: Mutex<Vec<(PathBuf, u64)>>,
+    /// Held while room is being made ([`downloads::make_room`]).
+    room: Mutex<()>,
 }
 
 /// A download that isn't finished: `<name>.part`, renamed when it's all there.
@@ -705,6 +879,8 @@ impl Cache {
             limit: AtomicU64::new(limit),
             usage: AtomicU64::new(0),
             pinned: RwLock::default(),
+            orphans: Mutex::default(),
+            room: Mutex::default(),
         }
     }
 
@@ -728,27 +904,17 @@ impl Cache {
         p.is_file().then_some(p)
     }
 
-    /// The copy was used just now: it's the last to go when room is needed.
-    fn touch(path: &Path) {
-        if let Ok(f) = std::fs::File::options().write(true).open(path) {
-            let _ = f.set_modified(SystemTime::now());
-        }
-    }
-
-    /// Remove an object's copy (the object changed, or its source went).
-    pub fn forget(&self, url: &str) {
-        let p = self.path(url);
-        if let Ok(m) = std::fs::metadata(&p)
-            && std::fs::remove_file(&p).is_ok()
-        {
-            self.sub_usage(m.len());
-        }
-    }
-
     /// Remove every copy of a bucket's objects (its source was removed).
     pub fn forget_bucket(&self, bucket: &str) {
-        let _ = std::fs::remove_dir_all(self.root.join(safe_name(bucket)));
-        self.tidy(None);
+        let folder = self.root.join(safe_name(bucket));
+        let size: u64 = self
+            .files()
+            .iter()
+            .filter(|f| f.0.starts_with(&folder))
+            .map(|f| f.1)
+            .sum();
+        let _ = std::fs::remove_dir_all(folder);
+        self.sub_usage(size);
     }
 
     fn sub_usage(&self, n: u64) {
@@ -761,12 +927,6 @@ impl Cache {
 
     pub fn limit(&self) -> u64 {
         self.limit.load(Ordering::Relaxed)
-    }
-
-    /// Change the most it may take, and make it fit.
-    pub fn set_limit(&self, limit: u64) {
-        self.limit.store(limit, Ordering::Relaxed);
-        self.tidy(None);
     }
 
     /// What it takes on disk, bytes.
@@ -786,17 +946,6 @@ impl Cache {
                 let _ = std::fs::remove_file(path);
             }
         }
-    }
-
-    /// The path of every download in the cache: an object is downloaded if its
-    /// [`Cache::path`] is among them. (One look at the folder, for asking about a
-    /// whole library's tracks at once.)
-    pub fn present(&self) -> HashSet<PathBuf> {
-        self.files()
-            .into_iter()
-            .map(|f| f.0)
-            .filter(|p| p.extension().is_none_or(|e| e != PART))
-            .collect()
     }
 
     /// Every file in the cache: (path, size, last used).
@@ -821,40 +970,6 @@ impl Cache {
             }
         }
         out
-    }
-
-    /// Make it fit its limit: the copies used least recently go first. Never the
-    /// pinned ones, or `keep` (the one just downloaded, about to be read), so it can
-    /// stay over the limit when those alone are. Returns what it takes afterwards.
-    pub fn tidy(&self, keep: Option<&Path>) -> u64 {
-        let limit = self.limit();
-        let pinned: HashSet<PathBuf> = self
-            .pinned
-            .read()
-            .unwrap()
-            .iter()
-            .map(|u| self.path(u))
-            .collect();
-        let mut files = self.files();
-        // Oldest first.
-        files.sort_by_key(|f| f.2);
-        let mut total: u64 = files.iter().map(|f| f.1).sum();
-        for (path, size, _) in &files {
-            if total <= limit {
-                break;
-            }
-            if Some(path.as_path()) == keep
-                || pinned.contains(path)
-                || path.extension().is_some_and(|e| e == PART)
-            {
-                continue;
-            }
-            if std::fs::remove_file(path).is_ok() {
-                total -= size;
-            }
-        }
-        self.usage.store(total, Ordering::Relaxed);
-        total
     }
 }
 
@@ -907,16 +1022,20 @@ pub enum BucketEvent {
     Saved(Result<SourceId, String>),
     /// A bucket was read through: how many tracks it has, and how many of those
     /// couldn't be read this time.
+    /// `quiet`: the user didn't ask for it, so a failure is only to be logged.
     Scanned {
         source: SourceId,
         result: Result<Scan, String>,
+        quiet: bool,
     },
     /// An object was downloaded to the cache.
     Downloaded { url: String },
-    /// Tracks asked to be downloaded ([`Buckets::download`]) have been, or couldn't be.
+    /// The tracks asked to be downloaded ([`Buckets::download`]) all have been, or
+    /// couldn't be: none is waiting any more.
     Fetched { done: usize, failed: Vec<String> },
-    /// Downloads were removed from the cache (its limit changed).
-    CacheChanged,
+    /// An upload couldn't be sent, and none has got through since the last time
+    /// this was said. It will be tried again ([`uploads`]).
+    UploadFailing(String),
 }
 
 /// What a scan of a bucket found.
@@ -943,6 +1062,10 @@ struct Entry {
     config: S3Config,
     secrets: Arc<dyn Secrets>,
     cache: Arc<Cache>,
+    /// Where what's downloaded is recorded.
+    store: Store,
+    work: Work,
+    transfers: Arc<downloads::Transfers>,
     jobs: Jobs,
     tell: Tell,
     /// Made when first needed (it reads the keychain), then kept.
@@ -950,6 +1073,12 @@ struct Entry {
 }
 
 impl Entry {
+    /// Whether earshot may change this bucket (the user's switch): the one place
+    /// that's read, behind [`sync::writable`] and [`Buckets::writable`].
+    fn writable(&self) -> bool {
+        self.config.writable
+    }
+
     fn client(&self) -> Result<Arc<Client>, String> {
         let mut client = self.client.lock().unwrap();
         if let Some(c) = &*client {
@@ -993,12 +1122,6 @@ fn entry_for(url: &str) -> Result<(Arc<Entry>, &str), String> {
         .ok_or_else(|| format!("{url}: its bucket isn't one of the sources (any more)"))
 }
 
-/// Downloads under way, by URL: a second request for one waits for the first.
-fn in_flight() -> &'static Mutex<HashMap<String, Arc<Mutex<()>>>> {
-    static IN_FLIGHT: OnceLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> = OnceLock::new();
-    IN_FLIGHT.get_or_init(Default::default)
-}
-
 /// The `s3://` remote (`earshot_audio::media`): how everything that reads audio reads
 /// a bucket's.
 struct S3;
@@ -1010,69 +1133,12 @@ impl Remote for S3 {
 
     fn fetch(&self, url: &str) -> Result<PathBuf, String> {
         let (e, key) = entry_for(url)?;
-        let path = e.cache.path(url);
-        if path.is_file() {
-            Cache::touch(&path);
-            return Ok(path);
-        }
-        // One download of it at a time: whoever else wants it waits here, then
-        // finds it.
-        let gate = in_flight()
-            .lock()
-            .unwrap()
-            .entry(url.to_string())
-            .or_default()
-            .clone();
-        let result = {
-            let _turn = gate.lock().unwrap();
-            if path.is_file() {
-                Ok(path)
-            } else {
-                download(&e, key, url, &path).map(|()| path)
-            }
-        };
-        in_flight().lock().unwrap().remove(url);
-        result
+        downloads::fetch(&e, key, url)
     }
 
     fn peek(&self, url: &str) -> Result<Box<dyn Media>, String> {
         let (e, key) = entry_for(url)?;
         Ok(Box::new(Ranged::new(e.client()?, key, None)))
-    }
-}
-
-/// Download an object into the cache at `path`, then make room if the cache is over
-/// its limit.
-fn download(e: &Entry, key: &str, url: &str, path: &Path) -> Result<(), String> {
-    let name = Location::Url(url.into()).file_name();
-    let job = e.jobs.start(format!("Downloading {name} from {}", e.name));
-    let client = e.client().map_err(|err| format!("{name}: {err}"))?;
-    let dir = path.parent().expect("a cache path has a folder");
-    std::fs::create_dir_all(dir).map_err(|err| format!("{}: {err}", dir.display()))?;
-    let mut part = path.as_os_str().to_owned();
-    part.push(".");
-    part.push(PART);
-    let part = PathBuf::from(part);
-    // In MB, as the status line counts.
-    let mb = |b: u64| b.div_ceil(1_000_000);
-    let got = client.download(key, &part, |done, of| job.progress(mb(done), mb(of)));
-    match got.and_then(|size| {
-        std::fs::rename(&part, path)
-            .map(|()| size)
-            .map_err(|err| format!("{}: {err}", path.display()))
-    }) {
-        Ok(size) => {
-            e.cache.usage.fetch_add(size, Ordering::Relaxed);
-            if e.cache.usage() > e.cache.limit() {
-                e.cache.tidy(Some(path));
-            }
-            (e.tell)(BucketEvent::Downloaded { url: url.into() });
-            Ok(())
-        }
-        Err(err) => {
-            let _ = std::fs::remove_file(&part);
-            Err(format!("downloading {name} from {}: {err}", e.name))
-        }
     }
 }
 
@@ -1083,7 +1149,12 @@ pub struct Buckets {
     owner: usize,
     pub cache: Arc<Cache>,
     pub secrets: Arc<dyn Secrets>,
+    /// Where what's downloaded is recorded.
+    store: Store,
+    transfers: Arc<downloads::Transfers>,
     jobs: Jobs,
+    /// The library's work queue: the downloads' housekeeping takes its turn there.
+    work: Work,
     tell: Tell,
 }
 
@@ -1091,10 +1162,12 @@ impl Buckets {
     /// `cache_folder`: the app's (`Folders::cache`); `limit`: the most downloads may
     /// take there, bytes.
     pub fn new(
+        store: Store,
         cache_folder: &Path,
         limit: u64,
         secrets: Arc<dyn Secrets>,
         jobs: Jobs,
+        work: Work,
         tell: Tell,
     ) -> Buckets {
         static OWNERS: AtomicU64 = AtomicU64::new(1);
@@ -1105,19 +1178,12 @@ impl Buckets {
             owner: OWNERS.fetch_add(1, Ordering::Relaxed) as usize,
             cache,
             secrets,
+            store,
+            transfers: Arc::default(),
             jobs,
+            work,
             tell,
         }
-    }
-
-    /// At startup, in the background: clear out half-done downloads and make the
-    /// cache fit its limit.
-    pub fn tidy_at_start(&self) {
-        let cache = self.cache.clone();
-        super::background::spawn("earshot-s3-cache", move || {
-            cache.clear_parts();
-            cache.tidy(None);
-        });
     }
 
     /// The sources, whenever they change (`StoreEvent::Sources`): the enabled buckets
@@ -1145,6 +1211,9 @@ impl Buckets {
                     config,
                     secrets: self.secrets.clone(),
                     cache: self.cache.clone(),
+                    store: self.store.clone(),
+                    work: self.work.clone(),
+                    transfers: self.transfers.clone(),
                     jobs: self.jobs.clone(),
                     tell: self.tell.clone(),
                     client: Mutex::new(same.and_then(|e| e.client.lock().unwrap().clone())),
@@ -1179,29 +1248,15 @@ impl Buckets {
         self.cache.set_pinned(urls);
     }
 
-    /// Download these objects to the cache, one after another, in the background:
-    /// "make available offline". Answered with [`BucketEvent::Fetched`].
-    pub fn download(&self, urls: Vec<String>) {
-        let (jobs, tell) = (self.jobs.clone(), self.tell.clone());
-        super::background::spawn("earshot-s3-download", move || {
-            let job = jobs.start("Making tracks available offline");
-            let stop = Arc::new(AtomicBool::new(false));
-            let asked = stop.clone();
-            job.on_cancel(move || asked.store(true, Ordering::Relaxed));
-            let (mut done, mut failed) = (0, vec![]);
-            for (i, url) in urls.iter().enumerate() {
-                if stop.load(Ordering::Relaxed) {
-                    break;
-                }
-                job.progress(i as u64, urls.len() as u64);
-                match Location::Url(url.clone()).local() {
-                    Ok(_) => done += 1,
-                    Err(e) => failed.push(e),
-                }
-            }
-            drop(job);
-            tell(BucketEvent::Fetched { done, failed });
-        });
+    /// The source an object is in, if it's one of the app's buckets.
+    pub fn source_of(&self, url: &str) -> Option<SourceId> {
+        let (e, _) = entry_for(url).ok()?;
+        (e.owner == self.owner).then_some(e.source)
+    }
+
+    /// Whether earshot may change this source's bucket.
+    pub fn writable(&self, source: SourceId) -> bool {
+        self.entry(source).is_ok_and(|e| e.writable())
     }
 }
 
@@ -1237,6 +1292,17 @@ pub fn save(
     Client::new(&at, &config, &keys)?
         .check(&at.prefix)
         .map_err(|e| format!("Couldn't list {}: {e}", at.url()))?;
+    if config.writable {
+        Client::new(&at, &config, &keys)?
+            .check_writing(&at.prefix)
+            .map_err(|e| {
+                format!(
+                    "This key can't write to {}: {e}. Give one that can, or leave \
+                     changing the bucket off.",
+                    at.url()
+                )
+            })?;
+    }
     let acct = account(&at, &config);
     buckets.secrets.set(&acct, &keys)?;
     let new = super::sources::NewSource {
@@ -1355,11 +1421,12 @@ pub fn scan(store: &Store, buckets: &Buckets, source: SourceId) -> Result<Scan, 
         failed += rows.iter().filter(|r| r.is_none()).count();
         let rows: Vec<ScannedObject> = rows.into_iter().flatten().collect();
         // A changed object's old copy isn't it any more.
-        for r in &rows {
-            if known.contains_key(&r.url) {
-                e.cache.forget(&r.url);
-            }
-        }
+        let old: Vec<String> = rows
+            .iter()
+            .filter(|r| known.contains_key(&r.url))
+            .map(|r| r.url.clone())
+            .collect();
+        downloads::remove(store, &e.cache, old);
         store
             .call(move |w| w.record_objects(source, &rows))
             .map_err(|err| err.to_string())?;
@@ -1373,6 +1440,9 @@ pub fn scan(store: &Store, buckets: &Buckets, source: SourceId) -> Result<Scan, 
     store
         .call(move |w| w.bucket_listed(source, &root, &found))
         .map_err(|err| err.to_string())?;
+    // Copies in the cache folder of objects the library has only just heard of (a
+    // new database, with the downloads of an old one) are theirs from now on.
+    downloads::reconcile(store, &e.cache, false);
     Ok(Scan {
         tracks,
         read: changed.len() - failed,
@@ -1419,6 +1489,10 @@ fn read_object(client: &Arc<Client>, at: &BucketAt, o: &Object) -> Option<Scanne
         tag_hash,
     })
 }
+
+pub mod downloads;
+pub mod sync;
+pub mod uploads;
 
 #[cfg(test)]
 pub(crate) mod tests;
