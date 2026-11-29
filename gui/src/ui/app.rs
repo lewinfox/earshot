@@ -1461,6 +1461,7 @@ impl EarshotApp {
                 }
             }
             ViewCmd::Aside(a) => self.prefs.layout_mut().aside = a,
+            ViewCmd::CuesPane(open) => self.prefs.layout_mut().cues = open,
             ViewCmd::Tool(t) => self.prefs.layout_mut().tool = t,
             ViewCmd::ToggleModal(m) => {
                 // Counted again each time the settings open.
@@ -1489,6 +1490,7 @@ impl EarshotApp {
                     Region::Source => sizes.source = size,
                     Region::Aside => sizes.aside = size,
                     Region::FlowLibrary => sizes.flow_library = size,
+                    Region::Cues => sizes.cues = size,
                 }
             }
         }

@@ -452,6 +452,28 @@ pub fn beside_row(width: f32, share: f32) -> f32 {
     library
 }
 
+/// The least width of the cue list beside the library.
+const CUES_MIN_W: f32 = 180.0;
+
+/// Prepare's Cues tab, `| library | cue list | stack |`: the cue list's width (0 if
+/// closed, or if there's no room for it beside the library at its least), given its
+/// `share` of `width`.
+pub fn cues_aside(width: f32, share: Option<f32>) -> f32 {
+    let stack = THEME.spacing.stack_w;
+    let Some(share) = share.filter(|_| width - stack - BESIDE_MIN_W >= CUES_MIN_W) else {
+        return 0.0;
+    };
+    let [_library, cues, _stack] = split(
+        width,
+        [
+            Track::fill(BESIDE_MIN_W),
+            Track::sized(width * share.min(PANE_MAX_SHARE), CUES_MIN_W).yields(1),
+            Track::fixed(stack),
+        ],
+    );
+    cues
+}
+
 /// The Flow editor's `| library | canvas | suggestions | stack |`: the suggestions'
 /// width (0 if closed), given their `share` of `width`. The library's is
 /// [`beside_row`]'s of what's left.

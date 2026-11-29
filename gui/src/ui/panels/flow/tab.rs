@@ -7,11 +7,11 @@ use egui::Ui;
 use super::FlowUi;
 use crate::core::command::ViewCmd;
 use crate::core::view::{Aside, Pane, Region};
-use crate::ui::layout::{self, Edge};
+use crate::ui::layout;
 use crate::ui::panels::library::LibraryPane;
 use crate::ui::panels::library::table::TableView;
-use crate::ui::panels::{Cx, Panel, drag_to_resize};
-use crate::ui::widgets::{Opens, StackItem, icon_stack};
+use crate::ui::panels::{Cx, Panel, RightPanes};
+use crate::ui::widgets::StackItem;
 
 /// The right icon stack.
 const ASIDES: [StackItem<Aside>; 1] = [StackItem::new(
@@ -28,39 +28,32 @@ pub struct FlowTab<'a> {
 impl Panel for FlowTab<'_> {
     fn ui(&mut self, ui: &mut Ui, cx: &mut Cx) {
         let layout = cx.prefs.prepare.clone();
-        let stack_frame = egui::Frame::new()
-            .fill(cx.theme.bg)
-            .inner_margin(egui::Margin::symmetric(3, 6));
         let row = ui.available_width();
-        let aside_w = layout::flow_aside(row, layout.aside.map(|_| layout.sizes.aside));
-        egui::SidePanel::right("flow-aside-stack")
-            .resizable(false)
-            .exact_width(cx.theme.spacing.stack_w)
-            .frame(stack_frame)
-            .show_inside(ui, |ui| {
-                if let Some(a) = icon_stack(ui, &ASIDES, layout.aside, Opens::Left) {
-                    cx.send(ViewCmd::Aside(a));
+        let panes = RightPanes {
+            id: "flow-aside",
+            items: &ASIDES,
+            open: layout.aside,
+            shown: true,
+            width: layout::flow_aside(row, layout.aside.map(|_| layout.sizes.aside)),
+            region: Region::Aside,
+            row,
+        };
+        let picked = panes.show(ui, cx, |ui, aside, cx| match aside {
+            Aside::Suggestions => {
+                let lib = &mut *self.library;
+                let focus = lib.focused_pane == Pane::Suggest;
+                let table = lib.tables.get_mut(TableView::Suggest);
+                if lib
+                    .suggest
+                    .show(ui, &cx.core, focus, &mut lib.media, table, cx.out)
+                {
+                    cx.send(ViewCmd::FocusPane(Pane::Suggest));
                 }
-            });
-        egui::SidePanel::right("flow-aside")
-            .resizable(false)
-            .exact_width(aside_w.max(1.0))
-            .show_animated_inside(ui, layout.aside.is_some(), |ui| {
-                match layout.aside {
-                    Some(Aside::Suggestions) | None => {
-                        let lib = &mut *self.library;
-                        let focus = lib.focused_pane == Pane::Suggest;
-                        let table = lib.tables.get_mut(TableView::Suggest);
-                        if lib
-                            .suggest
-                            .show(ui, &cx.core, focus, &mut lib.media, table, cx.out)
-                        {
-                            cx.send(ViewCmd::FocusPane(Pane::Suggest));
-                        }
-                    }
-                }
-                drag_to_resize(ui, Edge::Left, Region::Aside, row, cx);
-            });
+            }
+        });
+        if let Some(a) = picked {
+            cx.send(ViewCmd::Aside(a));
+        }
         self.library.show_beside(ui, cx);
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(cx.theme.bg).inner_margin(4))

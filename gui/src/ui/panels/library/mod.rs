@@ -44,7 +44,7 @@ use self::suggest::SuggestUi;
 use self::table::{TableView, Tables};
 use self::tracks::Media;
 use super::flow::FlowUi;
-use super::{Cx, Panel, drag_to_resize};
+use super::{Cx, Panel, RightPanes, drag_to_resize};
 use crate::core::collections::{CollectionCmd, CollectionId, CollectionKind, Collections, Section};
 use crate::core::command::{Command, ViewCmd};
 use crate::core::external::NodePath;
@@ -53,7 +53,7 @@ use crate::core::sources::SourceId;
 use crate::core::track::TrackId;
 use crate::core::view::{Aside, Mode, Pane, Region, Source};
 use crate::ui::layout::{self, Edge};
-use crate::ui::widgets::{Opens, StackItem, icon_stack, icon_stack_with_menu};
+use crate::ui::widgets::{Opens, StackItem, icon_stack_with_menu};
 
 /// The left icon stack's views of earshot's own library (the other sources follow).
 const VIEWS: [StackItem<Source>; 4] = [
@@ -830,23 +830,17 @@ impl LibraryPane {
                     drag_to_resize(ui, Edge::Right, Region::Source, width, cx);
                 });
         }
-        egui::SidePanel::right(id("aside-stack"))
-            .resizable(false)
-            .exact_width(cx.theme.spacing.stack_w)
-            .frame(stack_frame)
-            .show_animated_inside(ui, asides, |ui| {
-                if let Some(a) = icon_stack(ui, &ASIDES, layout.aside, Opens::Left) {
-                    cx.send(ViewCmd::Aside(a));
-                }
-            });
-        if let Some(aside) = layout.aside.filter(|_| row.aside > 0.0 || !asides) {
-            egui::SidePanel::right(id("aside"))
-                .resizable(false)
-                .exact_width(row.aside.max(1.0))
-                .show_animated_inside(ui, asides, |ui| {
-                    self.aside(ui, aside, cx);
-                    drag_to_resize(ui, Edge::Left, Region::Aside, width, cx);
-                });
+        let panes = RightPanes {
+            id: &id("aside"),
+            items: &ASIDES,
+            open: layout.aside,
+            shown: asides,
+            width: row.aside,
+            region: Region::Aside,
+            row: width,
+        };
+        if let Some(a) = panes.show(ui, cx, |ui, aside, cx| self.aside(ui, aside, cx)) {
+            cx.send(ViewCmd::Aside(a));
         }
         // Room on the right: right against a pane's drag handle, the list's scroll
         // bar and the handle would take the hover in turns.

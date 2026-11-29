@@ -473,6 +473,23 @@ fn prepare() {
     settle_until(&mut h, |a| {
         a.cues.get(&id).is_some_and(|c| !c.memories.is_empty())
     });
+    // The cue list opens from the right of the library: its tab closes it and opens
+    // it again, and its edge drags it wider.
+    h.state_mut().dispatch(ViewCmd::Tool(Tool::Cues).into());
+    steps(&mut h, 5);
+    h.get_by_label("MEMORY");
+    render(&mut h, "prepare-cues");
+    h.state_mut().dispatch(ViewCmd::CuesPane(false).into());
+    steps(&mut h, 5);
+    assert!(h.query_by_label("MEMORY").is_none());
+    render(&mut h, "prepare-cues-closed");
+    h.state_mut().dispatch(ViewCmd::CuesPane(true).into());
+    h.state_mut()
+        .dispatch(ViewCmd::Resize(crate::core::view::Region::Cues, 0.4).into());
+    steps(&mut h, 5);
+    h.get_by_label("MEMORY");
+    assert_eq!(h.state().prefs.prepare.sizes.cues, 0.4);
+    render(&mut h, "prepare-cues-wide");
     h.state_mut()
         .dispatch(ViewCmd::ToggleModal(crate::core::view::Modal::Keys).into());
     steps(&mut h, 5);
