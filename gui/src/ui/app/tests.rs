@@ -2840,8 +2840,9 @@ fn a_new_layout_lands_in_one_frame() {
     }
 }
 
-/// Every deck is drawn as big as one of four would be, so two decks look as they do
-/// in four: the same controls at the same size, with and without the mixer.
+/// Every deck's controls are as big as one of four's, so two decks look as they do
+/// in four: the same controls at the same size, with and without the mixer. (A deck
+/// beside the mixer can be taller than that: its overview takes the rest.)
 #[test]
 fn two_decks_are_as_big_as_four() {
     use egui_kittest::kittest::Queryable;
@@ -2860,6 +2861,12 @@ fn two_decks_are_as_big_as_four() {
             .filter(|s| s.x > big - 0.5)
             .collect::<Vec<_>>()
     };
+    // The controls row's height: its page tabs span it.
+    let rows = |h: &H| -> Vec<f32> {
+        h.query_all_by_label("Player controls")
+            .map(|n| n.rect().height())
+            .collect()
+    };
     for size in [vec2(1280.0, 720.0), vec2(1920.0, 1080.0)] {
         h.set_size(size);
         for mixer in [true, false] {
@@ -2867,9 +2874,11 @@ fn two_decks_are_as_big_as_four() {
             h.state_mut().dispatch(ViewCmd::DeckCount(4).into());
             steps(&mut h, 6);
             let four = cue(&h);
+            let four_rows = rows(&h);
             h.state_mut().dispatch(ViewCmd::DeckCount(2).into());
             steps(&mut h, 6);
             let two = cue(&h);
+            let two_rows = rows(&h);
             let what = format!("{size:?}, mixer {mixer}");
             assert_eq!((four.len(), two.len()), (4, 2), "{what}");
             assert!(
@@ -2877,6 +2886,13 @@ fn two_decks_are_as_big_as_four() {
                 "{what}: CUE is {:?} with two decks, {:?} with four",
                 two[0],
                 four[0]
+            );
+            assert_eq!((four_rows.len(), two_rows.len()), (4, 2), "{what}");
+            assert!(
+                (two_rows[0] - four_rows[0]).abs() < 0.5,
+                "{what}: the controls are {} tall with two decks, {} with four",
+                two_rows[0],
+                four_rows[0]
             );
         }
     }

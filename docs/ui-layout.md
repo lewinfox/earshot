@@ -87,6 +87,9 @@ width is its column's.
 
 Inside, it's all flexbox. The header is as tall as its content; the overview and the
 controls row share the rest (the overview a quarter, up to `OVERVIEW_MAX_H`). The
+controls row never grows past what it gets at the deck's basis height
+(`controls_h`, a `max-height`), so a deck stretched beside the mixer keeps the
+controls a four-deck deck has, and its overview takes the extra height. The
 controls row is `| CUE / play + jog ring | page | tabs |`, mirrored on a left deck
 with `.reverse(true)`:
 

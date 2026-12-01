@@ -205,6 +205,8 @@ const OVERVIEW_MIN_H: f32 = 24.0;
 const OVERVIEW_MAX_H: f32 = 56.0;
 /// The header: the title over the BPM, or two lines of buttons.
 const HEADER_H: f32 = 39.0;
+/// Between the header, the overview and the controls.
+const COL_GAP: f32 = 5.0;
 /// The least a deck's panel is tall: its tempo fader's height.
 pub const MIN_H: f32 = 156.0;
 
@@ -338,6 +340,8 @@ pub struct DeckUi {
     side: Side,
     /// Its controls row's scale, from the row's height as last laid out.
     dims: Dims,
+    /// Its header's height as last laid out (it fits what's in it).
+    header_h: f32,
     bpm_text: String,
     /// The engine's state for this frame.
     state: DeckSnap,
@@ -377,6 +381,7 @@ impl DeckUi {
             page: Page::Player,
             side: Side::Left,
             dims: Dims::FULL,
+            header_h: HEADER_H,
             bpm_text: String::new(),
             state: DeckSnap::default(),
             pending: None,
@@ -577,15 +582,21 @@ impl DeckUi {
                         });
                     }
                     // The header, then the overview and the controls sharing the
-                    // height: the overview a quarter of it, up to its most.
-                    t.style(col().grow().gap(5.0)).add(|t| {
-                        flex::fit(t, leaf(), |ui| self.header(ui, info, out, !tempo_fader));
-                        let overview = leaf().grow().min_h(OVERVIEW_MIN_H).max_h(OVERVIEW_MAX_H);
+                    // height: at `height`, the overview a quarter of it, up to its
+                    // most. The controls stay that size when the deck is taller (the
+                    // mixer beside it is), and the overview takes the rest.
+                    t.style(col().grow().gap(COL_GAP)).add(|t| {
+                        self.header_h = flex::fit(t, leaf(), |ui| {
+                            self.header(ui, info, out, !tempo_fader);
+                            ui.min_rect().height()
+                        });
+                        let overview = leaf().grow().min_h(OVERVIEW_MIN_H);
                         flex::pane(t, overview, |ui| {
                             let h = ui.max_rect().height();
                             self.overview(ui, info, out, h)
                         });
-                        self.controls(t, info, out);
+                        let max_h = self.controls_h(height);
+                        self.controls(t, info, out, max_h);
                     });
                 });
             rect
@@ -711,18 +722,30 @@ impl DeckUi {
         });
     }
 
+    /// The controls row's height in a deck `height` tall: what's left of it under the
+    /// header, less the overview's share (a quarter, between its least and most).
+    /// The row is never taller, however tall the deck: the overview takes the rest.
+    fn controls_h(&self, height: f32) -> f32 {
+        let frame = THEME.panel_frame();
+        let around = frame.inner_margin.sum().y + 2.0 * frame.stroke.width;
+        let free = height - around - self.header_h - 2.0 * COL_GAP;
+        free - (free / 4.0).clamp(OVERVIEW_MIN_H, OVERVIEW_MAX_H)
+    }
+
     /// CUE / play and the BPM ring nearest the mixer (like Rekordbox), then the page
     /// (hot cue pads, loops and beat jumps, or the grid editor) filling the width to
     /// spare, and its tabs on the outer edge. A left deck's row is mirrored.
     ///
-    /// The row takes the deck's height (less the overview's share); CUE / play and
+    /// The row takes the deck's height, less the overview's share, up to `max_h`
+    /// ([`Self::controls_h`]); CUE / play and
     /// the ring are round, so the row's height sizes them, and the page's buttons
     /// stretch across what's left.
-    fn controls(&mut self, t: &mut Tui, info: &DeckInfo, out: &mut Vec<Command>) {
+    fn controls(&mut self, t: &mut Tui, info: &DeckInfo, out: &mut Vec<Command>, max_h: f32) {
         let mirrored = self.side == Side::Left;
         let style = row()
             .grow_by(3.0)
             .min_h(CONTROLS_MIN_H)
+            .max_h(max_h)
             .gap(self.dims.px(GROUP_GAP))
             .reverse(mirrored);
         flex::framed(t, style, egui::Frame::NONE, |t, rect| {
