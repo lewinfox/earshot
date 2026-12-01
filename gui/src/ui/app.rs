@@ -60,7 +60,7 @@ pub struct EarshotApp {
     ctx: egui::Context,
     /// The window kept to the screen, and the UI size applied.
     window: super::window::WindowFit,
-    /// How the window was divided last frame (`layout::shell`).
+    /// What the window showed last frame (`views::shell`).
     shell: super::layout::Shell,
     /// The part of the window that was divided: between the bars.
     shell_rect: egui::Rect,
@@ -687,6 +687,14 @@ impl EarshotApp {
                 && l.control
                     == crate::core::bus::Control::Master(earshot_engine::MasterParam::HeadMix)
         });
+        eprintln!(
+            "[init] headphones: {}",
+            if on {
+                "the cued decks only (the controller blends in the master itself)"
+            } else {
+                "earshot blends the cued decks and the master"
+            }
+        );
         self.dispatch(Command::Mixer(
             crate::core::command::MixerCmd::PhonesCueOnly(on),
         ));

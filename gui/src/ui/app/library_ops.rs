@@ -7,6 +7,7 @@ use crate::core::external::ExternalCmd;
 use crate::core::outside::is_outside;
 use crate::core::sources::NewSource;
 use crate::core::store::FlowCamera;
+use crate::core::view::Source;
 
 impl EarshotApp {
     pub(super) fn library_cmd(&mut self, c: LibraryCmd) {
@@ -181,7 +182,16 @@ impl EarshotApp {
                     self.panels.flow.add_tracks(&tracks);
                     self.show_flow_tab();
                 } else {
+                    // Shown where it lives (the Playlists or Crates tab), picked in
+                    // its tree, its name ready to type over (`pending_rename`).
                     lib.browser.set_scope(Scope::Collection(id));
+                    let tab = match kind.section() {
+                        Some(Section::Crates) => Some(Source::Crates),
+                        _ => Some(Source::Playlists),
+                    };
+                    self.prefs.layout_mut().source = tab;
+                    lib.level = crate::ui::panels::library::Level::Tree;
+                    lib.tree_cursor = Some(crate::ui::panels::library::TreeKey::Collection(id));
                 }
                 self.pending_rename = Some(id);
             }

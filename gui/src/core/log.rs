@@ -7,7 +7,8 @@
 //! app grows by another [`STEP`] or the machine runs low (the kernel's out-of-memory
 //! kill can end the whole desktop session, so it's worth seeing coming).
 //!
-//! Linux only for the copy (it moves fd 2 onto a pipe); elsewhere stderr is left as is.
+//! Linux and macOS for the copy (it moves fd 2 onto a pipe); on Windows stderr is left
+//! as is.
 
 use std::collections::VecDeque;
 use std::fs::File;
@@ -148,7 +149,7 @@ fn prune(dir: &Path) {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 fn tee_stderr() -> Result<(), String> {
     let mut fds = [0; 2];
     // SAFETY: plain fd calls; `fds` has room for the two ends.
@@ -180,9 +181,9 @@ fn tee_stderr() -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(unix))]
 fn tee_stderr() -> Result<(), String> {
-    Err("logging to a file is only set up on Linux".into())
+    Err("logging to a file is only set up on Linux and macOS".into())
 }
 
 /// A panic's message, where it happened and a backtrace: straight into the log file

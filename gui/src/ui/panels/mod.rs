@@ -75,57 +75,57 @@ pub fn drag_to_resize(
     }
 }
 
-/// Panes that open from the right edge of `ui`: an icon stack down the edge, a tab
-/// for each of `items`, and beside it the pane of the one that's `open`, which its
-/// left edge drags wider or narrower. Draw it before what fills the rest. The one
-/// frame-with-tabs for every view that has panes on its right (the library's
-/// suggestions, the Flow editor's, Prepare's cue list).
+/// Panes that open from the right end of a flex row: beside what fills the rest of
+/// it, the pane of the one of `items` that's `open` (its left edge drags it wider or
+/// narrower), then an icon stack down the edge with a tab for each. Add it last in
+/// the row. The one frame-with-tabs for every view that has panes on its right (the
+/// library's suggestions, the Flow editor's, Prepare's cue list).
 pub struct RightPanes<'a, T> {
-    /// Names its panels: one per place it's used (and per mode, where each keeps
-    /// its own).
-    pub id: &'a str,
     pub items: &'a [StackItem<T>],
     pub open: Option<T>,
-    /// Whether it shows at all (it slides away when not).
+    /// Whether it shows at all.
     pub shown: bool,
-    /// The open pane's width, as the layout shares it out (`ui::layout`): 0 when
-    /// there's no room for it, and it isn't drawn (its tab stays lit).
-    pub width: f32,
+    /// The open pane's share of `row` as last dragged, and its least width.
+    pub share: f32,
+    pub min_w: f32,
     /// What dragging its edge resizes, as a share of `row`.
     pub region: Region,
     pub row: f32,
 }
 
 impl<T: Copy + PartialEq> RightPanes<'_, T> {
-    /// Draw the stack and the open pane (`body`). Returns what was clicked in the
-    /// stack: `Some(tab)` to open that one, `Some(None)` to close the open one.
+    /// Add the open pane (`body`) and the stack to the row `t`. Returns what was
+    /// clicked in the stack: `Some(tab)` to open that one, `Some(None)` to close the
+    /// open one.
     pub fn show(
         self,
-        ui: &mut egui::Ui,
+        t: &mut crate::ui::flex::Tui,
         cx: &mut Cx,
         body: impl FnOnce(&mut egui::Ui, T, &mut Cx),
     ) -> Option<Option<T>> {
+        use crate::ui::flex::{self, Flex, leaf};
+        use crate::ui::layout::{Edge, PANE_MAX_SHARE};
+        if !self.shown {
+            return None;
+        }
+        if let Some(open) = self.open {
+            let style = leaf()
+                .basis_pct(self.share.min(PANE_MAX_SHARE))
+                .min_w(self.min_w);
+            flex::pane(t, style, |ui| {
+                let frame = egui::Frame::side_top_panel(ui.style());
+                flex::boxed(ui, frame, |ui| body(ui, open, cx));
+                drag_to_resize(ui, Edge::Left, self.region, self.row, cx);
+            });
+        }
         let stack_frame = egui::Frame::new()
             .fill(cx.theme.bg)
             .inner_margin(egui::Margin::symmetric(3, 6));
-        let mut picked = None;
-        egui::SidePanel::right(format!("{}-stack", self.id))
-            .resizable(false)
-            .exact_width(cx.theme.spacing.stack_w)
-            .frame(stack_frame)
-            .show_animated_inside(ui, self.shown, |ui| {
-                picked = icon_stack(ui, self.items, self.open, Opens::Left);
-            });
-        if let Some(open) = self.open.filter(|_| self.width > 0.0 || !self.shown) {
-            egui::SidePanel::right(self.id.to_string())
-                .resizable(false)
-                .exact_width(self.width.max(1.0))
-                .show_animated_inside(ui, self.shown, |ui| {
-                    body(ui, open, cx);
-                    drag_to_resize(ui, crate::ui::layout::Edge::Left, self.region, self.row, cx);
-                });
-        }
-        picked
+        flex::pane(t, leaf().w(cx.theme.spacing.stack_w), |ui| {
+            flex::boxed(ui, stack_frame, |ui| {
+                icon_stack(ui, self.items, self.open, Opens::Left)
+            })
+        })
     }
 }
 

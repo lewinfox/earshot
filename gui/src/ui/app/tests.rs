@@ -1932,6 +1932,44 @@ fn add_to_flow_from_the_track_menu() {
     assert!(!c.linear, "two starting cards: not linked");
 }
 
+/// Add to Playlist ⏵ New playlist, from the track menu in All tracks: the library goes
+/// to the Playlists tab with the new playlist open, picked, and its name ready to type.
+#[test]
+fn a_new_playlist_from_the_track_menu_opens_in_playlists() {
+    use crate::ui::panels::library::browser::Scope;
+    let mut h = start("new-playlist-from-menu");
+    let ids = ids(&h);
+    h.state_mut().dispatch(ViewCmd::Aside(None).into());
+    h.state_mut()
+        .dispatch(ViewCmd::Source(Some(Source::AllTracks)).into());
+    steps(&mut h, 2);
+    h.get_by_label(&title(&h, ids[1])).click_secondary();
+    steps(&mut h, 2);
+    h.get_by_label("Add to Playlist ⏵").click();
+    steps(&mut h, 2);
+    h.get_by_label("New playlist").click();
+    let made = |a: &EarshotApp| {
+        a.collections
+            .children_in(Section::Playlists, None)
+            .into_iter()
+            .find(|c| c.kind == CollectionKind::Playlist)
+            .map(|c| c.id)
+    };
+    settle_until(&mut h, |a| made(a).is_some());
+    steps(&mut h, 3);
+    let id = made(h.state()).unwrap();
+    let a = h.state();
+    assert_eq!(a.prefs.layout().source, Some(Source::Playlists));
+    assert_eq!(a.panels.library.browser.scope(), &Scope::Collection(id));
+    assert_eq!(a.collections.get(id).unwrap().tracks, vec![ids[1]]);
+    // Its name, in the tree, is a field with the focus.
+    assert!(
+        h.ctx.memory(|m| m.focused()).is_some(),
+        "the new playlist's name is ready to type"
+    );
+    render(&mut h, "new-playlist-from-menu");
+}
+
 /// In Prepare, the suggestions' Master is the deck that plays, as in Perform. Then the
 /// suggestions take focus: browsing and "load selected" use them.
 #[test]
@@ -2799,6 +2837,64 @@ fn a_new_layout_lands_in_one_frame() {
             places(&h),
             "change {i}: things moved after its first frame"
         );
+    }
+}
+
+/// Every deck's controls are as big as one of four's, so two decks look as they do
+/// in four: the same controls at the same size, with and without the mixer. (A deck
+/// beside the mixer can be taller than that: its overview takes the rest.)
+#[test]
+fn two_decks_are_as_big_as_four() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = start("as-big-as-four");
+    h.state_mut()
+        .dispatch(ViewCmd::SetMode(Mode::Perform).into());
+    // The decks' CUE buttons: the biggest called CUE (the mixer's are smaller).
+    let cue = |h: &H| {
+        let sizes: Vec<egui::Vec2> = h
+            .query_all_by_label("CUE")
+            .map(|n| n.rect().size())
+            .collect();
+        let big = sizes.iter().map(|s| s.x).fold(0.0, f32::max);
+        sizes
+            .into_iter()
+            .filter(|s| s.x > big - 0.5)
+            .collect::<Vec<_>>()
+    };
+    // The controls row's height: its page tabs span it.
+    let rows = |h: &H| -> Vec<f32> {
+        h.query_all_by_label("Player controls")
+            .map(|n| n.rect().height())
+            .collect()
+    };
+    for size in [vec2(1280.0, 720.0), vec2(1920.0, 1080.0)] {
+        h.set_size(size);
+        for mixer in [true, false] {
+            h.state_mut().dispatch(ViewCmd::ShowMixer(mixer).into());
+            h.state_mut().dispatch(ViewCmd::DeckCount(4).into());
+            steps(&mut h, 6);
+            let four = cue(&h);
+            let four_rows = rows(&h);
+            h.state_mut().dispatch(ViewCmd::DeckCount(2).into());
+            steps(&mut h, 6);
+            let two = cue(&h);
+            let two_rows = rows(&h);
+            let what = format!("{size:?}, mixer {mixer}");
+            assert_eq!((four.len(), two.len()), (4, 2), "{what}");
+            assert!(
+                (two[0].x - four[0].x).abs() < 0.5,
+                "{what}: CUE is {:?} with two decks, {:?} with four",
+                two[0],
+                four[0]
+            );
+            assert_eq!((four_rows.len(), two_rows.len()), (4, 2), "{what}");
+            assert!(
+                (two_rows[0] - four_rows[0]).abs() < 0.5,
+                "{what}: the controls are {} tall with two decks, {} with four",
+                two_rows[0],
+                four_rows[0]
+            );
+        }
     }
 }
 

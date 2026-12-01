@@ -20,15 +20,16 @@
 //! the page (pads 7 and 8) and pick another hot cue (keyboard, pads 1-6); in pad FX
 //! mode, the bank's other 8 effects; stop a sampler slot.
 
-use egui::{Color32, Ui, vec2};
+use egui::{Color32, Ui};
 
 use super::design::*;
 use super::loops::size_label;
-use super::{DeckInfo, DeckUi};
+use super::{DeckInfo, DeckUi, buttons, cell, group, room};
 use crate::core::bus::{DeckControl, hot_cue_letter};
 use crate::core::command::Command;
 use crate::core::pads::{self, PadAction};
 use crate::core::view::PadMode;
+use crate::ui::flex::Tui;
 use crate::ui::theme::THEME;
 use crate::ui::util;
 use crate::ui::widgets::{HwButton, held};
@@ -52,64 +53,66 @@ struct Pad {
 }
 
 impl DeckUi {
-    pub(super) fn controller_pads(&mut self, ui: &mut Ui, info: &DeckInfo, out: &mut Vec<Command>) {
+    pub(super) fn controller_pads(&mut self, t: &mut Tui, info: &DeckInfo, out: &mut Vec<Command>) {
         let d = self.dims;
-        // Shown: as wide as the page box allows; measured: their least.
-        let gap = d.px(GAP_X);
-        let w = self.page_box.map_or(d.px(PAD_W), |b| {
-            ((b - 3.0 * gap) / 4.0).max(d.px(PAD_W)).floor()
-        });
         let mode = self.pad_mode;
-        let shift = self.shift_held || ui.input(|i| i.modifiers.shift);
-        egui::Grid::new(("controller-pads", self.id.index()))
-            // Columns as narrow as the pads: egui would keep each 40 points wide.
-            .min_col_width(0.0)
-            .min_row_height(0.0)
-            .spacing(vec2(d.px(GAP_X), d.px(GAP_Y)))
-            .show(ui, |ui| {
-                for row in 0..2 {
+        let shift = self.shift_held || t.egui_ui().input(|i| i.modifiers.shift);
+        group(t, d, 1.0, |t| {
+            for row in 0..2 {
+                buttons(t, d, |t| {
                     for col in 0..4 {
                         let i = row * 4 + col;
-                        let pad = if shift {
-                            self.shifted_pad(mode, i)
-                        } else {
-                            self.pad(mode, i, info)
-                        };
-                        let r = ui
-                            .add(
-                                HwButton::new(&pad.label, pad.colour, vec2(w, d.px(BTN_H)))
-                                    .font(d.px(FONT_PAD))
-                                    .caption_font(d.px(FONT_CAPTION))
-                                    .caption(pad.caption.as_deref())
-                                    .tinted(pad.tinted),
-                            )
-                            .on_hover_text(format!(
-                                "{} · pad {}\n{}",
-                                mode.label(),
-                                i + 1,
-                                pad.tip
-                            ));
-                        if mode == PadMode::Sampler {
-                            if held(ui, &r) == Some(true) {
-                                out.extend(self.sampler_press(i, shift));
-                            }
-                            continue;
-                        }
-                        let Some(control) = pad.control else { continue };
-                        match held(ui, &r) {
-                            Some(true) => self.control(out, control, pad.value),
-                            Some(false)
-                                if control == DeckControl::Hotcue(i as u8)
-                                    || matches!(control, DeckControl::ModePad { .. }) =>
-                            {
-                                self.control(out, control, 0.0)
-                            }
-                            _ => {}
-                        }
+                        cell(t, 1.0, |ui| {
+                            self.controller_pad(ui, info, out, mode, i, shift)
+                        });
                     }
-                    ui.end_row();
-                }
-            });
+                });
+            }
+        });
+    }
+
+    /// Performance pad `i` in `mode`, filling its cell.
+    fn controller_pad(
+        &mut self,
+        ui: &mut Ui,
+        info: &DeckInfo,
+        out: &mut Vec<Command>,
+        mode: PadMode,
+        i: usize,
+        shift: bool,
+    ) {
+        let d = self.dims;
+        let pad = if shift {
+            self.shifted_pad(mode, i)
+        } else {
+            self.pad(mode, i, info)
+        };
+        let r = ui
+            .add(
+                HwButton::new(&pad.label, pad.colour, room(ui))
+                    .font(d.px(FONT_PAD))
+                    .caption_font(d.px(FONT_CAPTION))
+                    .caption(pad.caption.as_deref())
+                    .tinted(pad.tinted),
+            )
+            .on_hover_text(format!("{} · pad {}\n{}", mode.label(), i + 1, pad.tip));
+        if mode == PadMode::Sampler {
+            if held(ui, &r) == Some(true) {
+                out.extend(self.sampler_press(i, shift));
+            }
+            return;
+        }
+        let Some(control) = pad.control else { return };
+        match held(ui, &r) {
+            Some(true) => self.control(out, control, pad.value),
+            Some(false)
+                if control == DeckControl::Hotcue(i as u8)
+                    || matches!(control, DeckControl::ModePad { .. }) =>
+            {
+                self.control(out, control, 0.0)
+            }
+            _ => {}
+        }
     }
 
     /// Pad `i` (0-based) in `mode`.
