@@ -1932,6 +1932,44 @@ fn add_to_flow_from_the_track_menu() {
     assert!(!c.linear, "two starting cards: not linked");
 }
 
+/// Add to Playlist ⏵ New playlist, from the track menu in All tracks: the library goes
+/// to the Playlists tab with the new playlist open, picked, and its name ready to type.
+#[test]
+fn a_new_playlist_from_the_track_menu_opens_in_playlists() {
+    use crate::ui::panels::library::browser::Scope;
+    let mut h = start("new-playlist-from-menu");
+    let ids = ids(&h);
+    h.state_mut().dispatch(ViewCmd::Aside(None).into());
+    h.state_mut()
+        .dispatch(ViewCmd::Source(Some(Source::AllTracks)).into());
+    steps(&mut h, 2);
+    h.get_by_label(&title(&h, ids[1])).click_secondary();
+    steps(&mut h, 2);
+    h.get_by_label("Add to Playlist ⏵").click();
+    steps(&mut h, 2);
+    h.get_by_label("New playlist").click();
+    let made = |a: &EarshotApp| {
+        a.collections
+            .children_in(Section::Playlists, None)
+            .into_iter()
+            .find(|c| c.kind == CollectionKind::Playlist)
+            .map(|c| c.id)
+    };
+    settle_until(&mut h, |a| made(a).is_some());
+    steps(&mut h, 3);
+    let id = made(h.state()).unwrap();
+    let a = h.state();
+    assert_eq!(a.prefs.layout().source, Some(Source::Playlists));
+    assert_eq!(a.panels.library.browser.scope(), &Scope::Collection(id));
+    assert_eq!(a.collections.get(id).unwrap().tracks, vec![ids[1]]);
+    // Its name, in the tree, is a field with the focus.
+    assert!(
+        h.ctx.memory(|m| m.focused()).is_some(),
+        "the new playlist's name is ready to type"
+    );
+    render(&mut h, "new-playlist-from-menu");
+}
+
 /// In Prepare, the suggestions' Master is the deck that plays, as in Perform. Then the
 /// suggestions take focus: browsing and "load selected" use them.
 #[test]
