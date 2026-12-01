@@ -48,27 +48,14 @@ pub fn decks_rows(t: &mut Tui, panels: &mut Panels, cx: &mut Cx) {
     if !shell.decks_row {
         return;
     }
-    // `| left decks | mixer | right decks |`: the decks share what the mixer leaves,
-    // and every deck is as big as one of four would be here, however many show (so
-    // two decks look as they do in four), and the row is as tall as they are (never
-    // more than its share of the window). The mixer stretches to the row's height.
-    let row_style = row()
-        .gap(sp.item.x)
-        .pad(sp.row_margin)
-        .max_h_pct(DECKS_SHARE)
-        .no_shrink();
+    // `| left decks | mixer | right decks |`: the decks share what the mixer leaves.
+    // Every deck is as tall as one of four would be (two to a side in the row's share
+    // of the window), however many show, so two decks look as they do in four; and
+    // taller if the mixer is. The mixer stretches to the row's height.
+    let row_style = row().gap(sp.item.x).pad(sp.row_margin).no_shrink();
     let tempo_fader = shell.mixer;
-    let margins = sp.row_margin.sum();
-    let row_room = egui::vec2(
-        shell.size.x - margins.x,
-        shell.size.y * DECKS_SHARE - margins.y,
-    );
-    let mixer4_w = if shell.mixer {
-        mixer::outer_size(4, mixer::SCALE).x
-    } else {
-        0.0
-    };
-    let four = deck::four_deck_size(row_room, mixer4_w, sp.item.x, STACK_GAP, tempo_fader);
+    let height =
+        ((shell.size.y * DECKS_SHARE - sp.row_margin.sum().y - STACK_GAP) / 2.0).max(deck::MIN_H);
     t.style(row_style).add(|t| {
         let side = |d: &DeckId| {
             if mixer::on_left(*d) {
@@ -88,7 +75,7 @@ pub fn decks_rows(t: &mut Tui, panels: &mut Panels, cx: &mut Cx) {
                         DeckLayout {
                             side: s,
                             tempo_fader,
-                            four,
+                            height,
                         },
                         info,
                         cx.out,

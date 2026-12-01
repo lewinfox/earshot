@@ -8,15 +8,16 @@ use earshot_engine::stems::{COUNT, NAMES};
 use earshot_engine::{DeckCmd as EngineCmd, Set};
 use std::sync::Arc;
 
-use egui::{Color32, Sense, Ui, vec2};
+use egui::Color32;
 
 use super::design::*;
 use super::wave::{self, DeckWave, Grid, Marks};
-use super::{DeckInfo, DeckUi};
+use super::{DeckInfo, DeckUi, buttons, cell, group, room};
 use crate::core::bus::{Range, VOLUME};
 use crate::core::command::Command;
 use crate::core::stems::StemsCmd;
 use crate::core::view::StemMode;
+use crate::ui::flex::{self, Flex, Tui, TuiBuilderLogic, leaf, row as row_style};
 use crate::ui::theme::THEME;
 use crate::ui::widgets::{HwButton, Knob};
 
@@ -50,23 +51,18 @@ pub(super) fn press(mode: StemMode, on: [bool; COUNT], s: usize) -> [bool; COUNT
 }
 
 impl DeckUi {
-    pub(super) fn stems(&mut self, ui: &mut Ui, info: &DeckInfo, out: &mut Vec<Command>) {
+    /// Two by two, filling the page: per stem its waveform (taking the width to
+    /// spare), level knob and button.
+    pub(super) fn stems(&mut self, t: &mut Tui, info: &DeckInfo, out: &mut Vec<Command>) {
         let d = self.dims;
-        let w = d.px(STEM_W);
-        // Before stems: one button, filling the page box (its own width when measured).
-        let whole = self.page_box.unwrap_or(w * 2.0 + d.px(GAP_X));
         let s = &self.state;
         if !s.stems {
-            let Some(track) = s.track_id else {
-                // Nothing loaded: hold the group's place.
-                ui.allocate_exact_size(vec2(whole, d.double()), egui::Sense::hover());
+            // Nothing loaded, or not a library track (only those, for now): the page
+            // stays empty.
+            let Some(track) = s.track_id.filter(|&t| !crate::core::outside::is_outside(t)) else {
                 return;
             };
-            if crate::core::outside::is_outside(track) {
-                // Library tracks only, for now.
-                ui.allocate_exact_size(vec2(whole, d.double()), egui::Sense::hover());
-                return;
-            }
+            // Before stems: one button filling the page.
             let job = info.stems_job;
             let label = match job {
                 Some(j) if j.cancelling => "STEMS\nstopping".to_string(),
@@ -74,43 +70,38 @@ impl DeckUi {
                 Some(j) => format!("STEMS\n{:.0} %", j.fraction * 100.0),
                 None => "STEMS".into(),
             };
-            let r = ui
-                .add(
-                    HwButton::new(&label, THEME.loop_button, vec2(whole, d.double()))
-                        .font(d.px(FONT_LOOP))
-                        .lit(job.is_some()),
-                )
-                .on_hover_text(match job {
-                    Some(_) => "Calculating stems",
-                    None => "Calculate stems",
-                });
-            if r.clicked() && job.is_none() {
-                out.push(StemsCmd::Calculate(track).into());
-            }
+            cell(t, 1.0, |ui| {
+                let r = ui
+                    .add(
+                        HwButton::new(&label, THEME.loop_button, room(ui))
+                            .font(d.px(FONT_LOOP))
+                            .lit(job.is_some()),
+                    )
+                    .on_hover_text(match job {
+                        Some(_) => "Calculating stems",
+                        None => "Calculate stems",
+                    });
+                if r.clicked() && job.is_none() {
+                    out.push(StemsCmd::Calculate(track).into());
+                }
+            });
             return;
         }
         let on: [bool; COUNT] = std::array::from_fn(|i| !s.stem_mute[i]);
         let level = s.stem_level;
         let (pos, colour) = (self.shown, self.colour());
-        // As wide as the page box (or the least that fits). The waveforms take the room.
-        let (gap, group) = (d.px(GAP_X), d.px(GROUP_GAP));
-        let knob = d.px(STEM_KNOB_D);
-        let fixed = knob + 4.0 + w + 2.0 * gap;
-        let least = 2.0 * (d.px(STEM_WAVE_MIN) + fixed) + group;
-        let across = self.page_box.unwrap_or(least).max(least);
-        let wave_w = ((across - group) / 2.0 - fixed).floor();
-        let h = d.px(BTN_H);
         if let Some(sw) = &info.stem_waves
             && self
                 .stem_waves
                 .as_ref()
                 .is_none_or(|(had, _)| !Arc::ptr_eq(had, sw))
         {
+            let ctx = t.egui_ui().ctx().clone();
             let drawn = (0..COUNT)
                 .map(|i| {
                     let (bands, detail) = &sw.waves[i];
                     let name = format!("deck-{}-stem-{i}", self.id.index());
-                    DeckWave::new(ui.ctx(), &name, bands.clone(), detail.clone())
+                    DeckWave::new(&ctx, &name, bands.clone(), detail.clone())
                 })
                 .collect();
             self.stem_waves = Some((sw.clone(), drawn));
@@ -126,41 +117,56 @@ impl DeckUi {
         };
         let mut pressed = None;
         let mut levels = Vec::new();
-        ui.vertical(|ui| {
+        let knob_w = d.px(STEM_KNOB_D + 4.0);
+        group(t, d, 1.0, |t| {
             for row in [[0, 1], [2, 3]] {
-                ui.horizontal(|ui| {
-                    for (n, i) in row.into_iter().enumerate() {
-                        if n > 0 {
-                            ui.add_space(group - gap);
-                        }
-                        let (rect, _) = ui.allocate_exact_size(vec2(wave_w, h), Sense::hover());
-                        let painter = ui.painter_at(rect);
-                        let view = (pos - HALF, pos + HALF);
-                        wave::window(&painter, rect, waves.map(|w| &w[i]), view, pos, &marks);
-                        // A stem not heard is dimmed, as much as it's turned down.
-                        let gain = if on[i] { level[i] } else { 0.0 };
-                        if gain < 1.0 {
-                            let a = (200.0 * (1.0 - gain)) as u8;
-                            painter.rect_filled(rect, 4.0, Color32::from_black_alpha(a));
-                        }
-                        let mut v = level[i];
-                        let r = ui.add_sized(
-                            vec2(knob + 4.0, h),
-                            Knob::new(&LEVEL, &mut v).diameter(knob).colour(colour),
-                        );
-                        if r.changed() {
-                            levels.push((i, v));
-                        }
-                        let r = ui
-                            .add(
-                                HwButton::new(LABELS[i], THEME.loop_button, vec2(w, h))
-                                    .font(d.px(FONT_STEM))
-                                    .lit(on[i]),
-                            )
-                            .on_hover_text(NAMES[i]);
-                        if r.clicked() {
-                            pressed = Some(i);
-                        }
+                t.style(row_style().grow().gap(d.px(GROUP_GAP))).add(|t| {
+                    for i in row {
+                        buttons(t, d, |t| {
+                            flex::pane(t, leaf().grow().min_w(d.px(STEM_WAVE_MIN)), |ui| {
+                                let rect = ui.max_rect();
+                                let painter = ui.painter_at(rect);
+                                let view = (pos - HALF, pos + HALF);
+                                wave::window(
+                                    &painter,
+                                    rect,
+                                    waves.map(|w| &w[i]),
+                                    view,
+                                    pos,
+                                    &marks,
+                                );
+                                // A stem not heard is dimmed, as much as it's turned down.
+                                let gain = if on[i] { level[i] } else { 0.0 };
+                                if gain < 1.0 {
+                                    let a = (200.0 * (1.0 - gain)) as u8;
+                                    painter.rect_filled(rect, 4.0, Color32::from_black_alpha(a));
+                                }
+                            });
+                            flex::pane(t, leaf().w(knob_w), |ui| {
+                                let size = room(ui);
+                                let mut v = level[i];
+                                let knob = (size.x - 4.0).min(size.y);
+                                let r = ui.add_sized(
+                                    size,
+                                    Knob::new(&LEVEL, &mut v).diameter(knob).colour(colour),
+                                );
+                                if r.changed() {
+                                    levels.push((i, v));
+                                }
+                            });
+                            flex::pane(t, leaf().w(d.px(STEM_W)), |ui| {
+                                let r = ui
+                                    .add(
+                                        HwButton::new(LABELS[i], THEME.loop_button, room(ui))
+                                            .font(d.px(FONT_STEM))
+                                            .lit(on[i]),
+                                    )
+                                    .on_hover_text(NAMES[i]);
+                                if r.clicked() {
+                                    pressed = Some(i);
+                                }
+                            });
+                        });
                     }
                 });
             }

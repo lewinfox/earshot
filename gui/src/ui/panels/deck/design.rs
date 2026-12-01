@@ -1,9 +1,9 @@
-//! The deck's controls row at its design size: every size in the row (CUE / play,
-//! the jog ring, the pages and their tabs) is one of these times the row's scale
-//! (see [`super::Dims`]), so the row grows and shrinks as one piece.
-//!
-//! The row is as tall as the jog ring (`JOG_D * JOG_SCALE`) at scale 1: two rows of
-//! buttons (`2 * BTN_H + GAP_Y`) fill it, with CUE over play (`CUE_D` each) beside it.
+//! The deck's controls row at its design size. The row is as tall as the jog ring
+//! (`JOG_D * JOG_SCALE`) at scale 1, and its scale (see [`super::Dims`]) is the height
+//! the layout gives it over that: CUE / play, the ring, fonts and gaps are these
+//! times the scale. The buttons' widths here are only shares: each group takes the
+//! page's width in proportion to them, and its buttons stretch to fill it, two rows
+//! filling the row's height.
 //!
 //! Mocked up in HTML (`deck-mockup.html`, "Copy sizes"): tweak it there and paste the
 //! block it copies over this one.
@@ -18,16 +18,12 @@ pub const GROUP_GAP: f32 = 6.0;
 // ---- buttons ----
 /// A hot cue pad (and the grid page's anchor button, as wide).
 pub const BTN_W: f32 = 30.0;
-pub const BTN_H: f32 = 61.0;
 /// Loop buttons: ½, ⟲ n, ×2 over IN, OUT, RELOOP.
 pub const LOOP_W: f32 = 32.0;
 /// Beat jump: ◀ n, n ▶ (BEAT JUMP n under them spans both).
 pub const JUMP_W: f32 = 34.0;
-/// The grid page: the BPM row's buttons (its BPM box is two wide) and the nudges.
+/// The grid page: the BPM row's buttons (its BPM box is two wide).
 pub const GRID_W: f32 = 38.0;
-pub const NUDGE_W: f32 = 57.0;
-/// A controller's performance pad (4 by 2): wider than a hot cue pad, for its label.
-pub const PAD_W: f32 = 50.0;
 /// A stem, two by two: its waveform (at least this wide; it takes the page's spare
 /// width), level knob and button, a button high.
 pub const STEM_W: f32 = 44.0;

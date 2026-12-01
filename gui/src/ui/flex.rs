@@ -21,7 +21,8 @@
 //! | `.grow()` | `flex: 1 1 0` |
 //! | `.basis_pct(0.3)` | `flex: 0 1 30%` |
 //! | `.min_w(240.0)` | `min-width: 240px` |
-//! | `.max_h_pct(0.45)` | `max-height: 45%` |
+//! | `.max_h(56.0)` | `max-height: 56px` |
+//! | `.shape(1.5)` | `height: 100%; aspect-ratio: 1.5; flex-shrink: 0` |
 //! | `.gap(4.0)` | `gap: 4px` |
 //! | `.pad(m)` | `padding: m` |
 //!
@@ -112,8 +113,21 @@ pub trait Flex: Sized {
         self.style().min_size.height = length(h);
         self
     }
-    fn max_h_pct(mut self, p: f32) -> Self {
-        self.style().max_size.height = percent(p);
+    fn max_h(mut self, h: f32) -> Self {
+        self.style().max_size.height = length(h);
+        self
+    }
+    fn max_w_pct(mut self, p: f32) -> Self {
+        self.style().max_size.width = percent(p);
+        self
+    }
+    /// As tall as its container, and as wide as its shape (width over height) makes
+    /// it: for round things (a jog ring, a knob) sized by the row they're in.
+    fn shape(mut self, aspect: f32) -> Self {
+        let s = self.style();
+        s.size.height = percent(1.0_f32);
+        s.aspect_ratio = Some(aspect);
+        s.flex_shrink = 0.0;
         self
     }
     /// Never squeezed below its own size by its neighbours.

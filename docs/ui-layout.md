@@ -30,8 +30,8 @@ window (ui/window.rs: smallest 1024 x 640, kept on the screen, UI size)
 ├─ shell              views/mod.rs        one column, everything between the bars:
 │  ├─ waveforms         views/perform.rs    its share of the height, draggable
 │  ├─ decks + mixer     views/perform.rs    | decks | mixer | decks |, every deck the
-│  │                                        size of one of four, the row as tall as
-│  │                                        they are, at most 45% of the window
+│  │                                        height of one of four, the row as tall as
+│  │                                        they are (or the mixer)
 │  ├─ tab bar           views/mod.rs        Prepare's tools, Controller's tabs
 │  └─ body              views/mod.rs        the rest: the library, a tool beside it,
 │                                           the Flow canvas
@@ -60,7 +60,8 @@ Styles start from `leaf()`, `row()` or `col()` and read like their CSS:
 | `.grow()` | `flex: 1 1 0` |
 | `.basis_pct(0.3)` | `flex: 0 1 30%` |
 | `.min_w(240.0)` | `min-width: 240px` |
-| `.max_h_pct(0.45)` | `max-height: 45%` |
+| `.max_h(56.0)` | `max-height: 56px` |
+| `.shape(1.5)` | `height: 100%; aspect-ratio: 1.5; flex-shrink: 0` |
 | `.no_shrink()` | `flex-shrink: 0` |
 | `.gap(4.0)` / `.pad(margin)` | `gap` / `padding` |
 | `.reverse(true)` | `row-reverse` / `column-reverse` |
@@ -79,19 +80,24 @@ One thing to know:
 
 ## The decks
 
-Every deck is as big as one of four would be, whether one, two or four show, so the
-decks look the same in every mode. `deck::four_deck_size` works that size out from the
-row: two decks to a side keeping their design shape (`deck::aspect()`, width over
-height at scale 1), as wide as their column, or as tall as the row's share of the
-window (45%) lets two of them be. Each deck starts at that height (`flex-basis`) and
-stretches if its column is taller (beside a taller mixer), and draws its controls at
-the biggest scale that fits both its box and a four-deck deck
-(`deck::scale_to_fit`). The overview takes the height to spare.
+Every deck is as tall as one of four would be (two to a side in the row's 45% share
+of the window, never under `deck::MIN_H`), whether one, two or four show: that's its
+`flex-basis`, and it stretches if its column is taller (beside a taller mixer). Its
+width is its column's.
 
-The controls row is flexbox too: `| CUE / play | page | tabs |`, mirrored on a left
-deck with `.reverse(true)`. The page takes the width to spare and stretches its
-buttons across it (up to 1.3 times their own width). The page widths it scales from
-are design constants in `panels/deck/mod.rs` (`PLAYER_PAGE_W`, `PAGE_W`).
+Inside, it's all flexbox. The header is as tall as its content; the overview and the
+controls row share the rest (the overview a quarter, up to `OVERVIEW_MAX_H`). The
+controls row is `| CUE / play + jog ring | page | tabs |`, mirrored on a left deck
+with `.reverse(true)`:
+
+- CUE / play and the jog ring are round, so the row's height sizes them
+  (`.shape(aspect)`: `height: 100%` with an aspect ratio, at most half the row).
+- The page is `flex: 1`: a row of button groups (pads, loops, jumps; the grid
+  editor's rows; the stems; a controller's pads), each taking the page's width in
+  proportion to its design width, and each button a cell (`flex: 1`) that fills its
+  share of the width and half the height. Nothing on the page has a width of its own.
+- The row's scale (`Dims::k`, its height over its design height) sizes the round
+  controls, fonts and gaps. A label too wide for its button is drawn smaller.
 
 The mixer is drawn at a fixed scale (`mixer::SCALE`), so its width is fixed, and it
 stretches to the row's height (its faders take the height).
@@ -111,9 +117,10 @@ window.
 in `views/perform.rs::decks_rows` (or the mode's view): a `flex::pane` with its height
 (`.h(..)` or `.h_pct(..)`) and `.no_shrink()`.
 
-**Add a button to the deck's controls.** Draw it with `d.px(SIZE)` like its
-neighbours. If its page got wider, raise `PLAYER_PAGE_W` or `PAGE_W` to the page's new
-width at scale 1: `a_deck_fits_the_box_it_is_given` fails while it's too small.
+**Add a button to the deck's controls.** Add a `cell` to its group's row (or a new
+`group` on the page, with its design width as its share), and draw the button at
+`room(ui)`: it fills the cell. `a_deck_fills_the_box_it_is_given` checks the page
+still fills the deck.
 
 **Add a window (modal).** Show it with `modals::show_fitted(ctx, egui::Window::new(..),
 |ui| ..)`: it can't be bigger than the app's window and scrolls if it's too tall.

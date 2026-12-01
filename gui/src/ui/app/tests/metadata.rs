@@ -88,10 +88,23 @@ fn edit_info_saves_undoes_and_reverts() {
     sources_shown(&mut h, "edited");
     h.get_by_label("2 tracks");
     render(&mut h, "edit-info-bulk");
-    // The rating's "4", on the Rating row.
+    // The rating's "4", on the Rating row with its "5" beside it (a deck's hot cue
+    // pad "4" can be on the same line behind the window).
     let row = h.get_by_label("Rating").rect().center().y;
+    let on_row = |n: &egui_kittest::Node<'_>| (n.rect().center().y - row).abs() < 8.0;
+    let fives: Vec<egui::Rect> = h
+        .get_all_by_label("5")
+        .filter(|n| on_row(n))
+        .map(|n| n.rect())
+        .collect();
     h.get_all_by_label("4")
-        .find(|n| (n.rect().center().y - row).abs() < 8.0)
+        .find(|n| {
+            let r = n.rect();
+            on_row(n)
+                && fives
+                    .iter()
+                    .any(|f| f.left() > r.right() && f.left() - r.right() < r.width())
+        })
         .expect("the rating's 4")
         .click();
     steps(&mut h, 2);

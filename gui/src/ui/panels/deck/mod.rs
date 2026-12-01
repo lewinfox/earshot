@@ -157,9 +157,9 @@ const FADER_GAP: f32 = 8.0;
 /// two lines, no taller than the title and details beside them.
 const BUTTONS_W: f32 = 2.0 * TEMPO_W + 4.0 + 6.0;
 
-/// The controls row's scale: every size in it is [`design`]'s times `k`, so the row
-/// grows and shrinks as one piece. The deck picks it from the box the layout gave it
-/// ([`scale_to_fit`]): the biggest at which its controls fit.
+/// The controls row's scale: its height (as the layout gave it) over its design
+/// height. Round things (CUE / play, the jog ring), fonts and gaps are their design
+/// sizes times `k`; the buttons' widths aren't: they stretch to fill.
 #[derive(Clone, Copy, PartialEq, Debug)]
 struct Dims {
     k: f32,
@@ -171,20 +171,6 @@ impl Dims {
     /// A design size, scaled.
     fn px(self, v: f32) -> f32 {
         v * self.k
-    }
-
-    /// The height of one row of buttons, or both (with the gap between them).
-    fn single(self) -> f32 {
-        self.px(design::BTN_H)
-    }
-
-    fn double(self) -> f32 {
-        self.px(2.0 * design::BTN_H + design::GAP_Y)
-    }
-
-    /// The controls row: the two rows of buttons, or the jog ring if it's taller.
-    fn controls_h(self) -> f32 {
-        self.px(ROW_H)
     }
 
     fn jog(self) -> f32 {
@@ -202,107 +188,52 @@ impl Dims {
 // ---- the deck's size, for the layout ----
 //
 // A deck is a frame round a header, the overview and the controls row, with the tempo
-// fader beside them. Only the controls row scales; the rest is fixed. The layout gives
-// a deck its design shape ([`aspect`]) at whatever width its row has, and the deck
-// draws its controls at the biggest scale that fits that box ([`scale_to_fit`]).
+// fader beside them, all flexbox: the layout gives the deck its box, the overview and
+// the controls share its height, and in the controls row CUE / play and the jog ring
+// (round: sized by the row's height) take what they need and the page's buttons
+// stretch to fill the rest of the width.
 
 /// The controls row's height at its design size: the jog ring's, which two rows of
-/// buttons match.
+/// buttons match. The row's scale (`Dims::k`) is its height over this.
 const ROW_H: f32 = design::JOG_D * design::JOG_SCALE;
-/// The on-screen player page's width (hot cues, loops and beat jumps) at its design
-/// size: drawn wider, it's stretched to fill its box. Change it when the page gains
-/// or loses a button (`a_deck_fits_the_box_it_is_given` fails if it's too small).
-const PLAYER_PAGE_W: f32 = 351.0;
-/// The other pages' (the grid editor's, a controller's pads) at their design size.
-const PAGE_W: f32 = 361.0;
-/// CUE / play and the jog ring beside them, at the design size.
+/// CUE / play and the jog ring beside them, across, at the design size.
 const TRANSPORT_W: f32 = CUE_D + TRANSPORT_GAP + (JOG_D + JOG_LEFT) * JOG_SCALE;
-/// The controls row's width at its design size: CUE / play, the widest page and the
-/// tabs, with the gaps between them.
-const CONTROLS_W: f32 = TRANSPORT_W + GROUP_GAP + PAGE_W + GROUP_GAP + TABS_W;
-/// The most a page is stretched across its box, times its own width.
-const PAGE_STRETCH_MAX: f32 = 1.3;
-/// The frame's margins and border, and the gap kept inside it, across.
-const FRAME_W: f32 = 18.0 + 6.0;
-/// The frame's margins and border, the header and the gaps between the three, down.
-const FIXED_H: f32 = 14.0 + HEADER_H + 2.0 * 5.0;
-/// The header: the title over the BPM, or two lines of buttons.
-const HEADER_H: f32 = 39.0;
-/// The least a deck's panel is tall, whatever the scale: its tempo fader's height.
-const MIN_H: f32 = 153.0;
-/// The overview's least height, and its most: it grows with the scale between them.
+/// The least the controls row is tall, and the overview (it takes a share of the
+/// room to spare up to its most; the controls take the rest).
+const CONTROLS_MIN_H: f32 = 0.4 * ROW_H;
 const OVERVIEW_MIN_H: f32 = 24.0;
 const OVERVIEW_MAX_H: f32 = 56.0;
+/// The header: the title over the BPM, or two lines of buttons.
+const HEADER_H: f32 = 39.0;
+/// The least a deck's panel is tall: its tempo fader's height.
+pub const MIN_H: f32 = 156.0;
 
-/// The biggest the controls are drawn (a controls row 150 points tall), and the
-/// smallest: under it some labels stop shrinking, and the row is wider than [`width`]
-/// says (never reached by choice: the layout drops the mixer first).
-pub const SCALE_MAX: f32 = 150.0 / ROW_H;
-pub const SCALE_MIN: f32 = 0.45;
+/// Each group of buttons on the player page takes the page's width in proportion to
+/// its design width: the hot cue pads, the loops, the beat jumps.
+const PADS_W: f32 = 4.0 * BTN_W + 3.0 * GAP_X;
+const LOOPS_W: f32 = 3.0 * LOOP_W + 2.0 * GAP_X;
+const JUMPS_W: f32 = 2.0 * JUMP_W + GAP_X;
 
-/// The smallest scale for a deck with or without its tempo fader: without, its header
-/// holds the fader's buttons too, and needs the width.
-pub fn scale_min(tempo_fader: bool) -> f32 {
-    if tempo_fader { SCALE_MIN } else { 0.55 }
+/// A group of buttons on a page: a column of rows, taking `grow` shares of the page's
+/// width.
+fn group(t: &mut Tui, d: Dims, grow: f32, add: impl FnOnce(&mut Tui)) {
+    t.style(col().grow_by(grow).gap(d.px(GAP_Y))).add(add);
 }
 
-/// The overview's height at scale `k`.
-fn overview_h(k: f32) -> f32 {
-    (0.4 * ROW_H * k - 4.0).clamp(OVERVIEW_MIN_H, OVERVIEW_MAX_H)
+/// A row of buttons in a group, sharing its width.
+fn buttons(t: &mut Tui, d: Dims, add: impl FnOnce(&mut Tui)) {
+    t.style(row().grow().gap(d.px(GAP_X))).add(add);
 }
 
-/// A deck's width at scale `k`, with or without its tempo fader.
-pub fn width(k: f32, tempo_fader: bool) -> f32 {
-    let fader = if tempo_fader {
-        TEMPO_W + FADER_GAP
-    } else {
-        0.0
-    };
-    FRAME_W + fader + k * CONTROLS_W
+/// A button's cell: `grow` shares of its row's width (or the page's), all its height. `add` draws in
+/// it (the button as big as `ui.max_rect()`).
+fn cell(t: &mut Tui, grow: f32, add: impl FnOnce(&mut Ui)) {
+    flex::pane(t, leaf().grow_by(grow), add);
 }
 
-/// The biggest scale at which a deck is no wider than `w`.
-pub fn scale_for_width(w: f32, tempo_fader: bool) -> f32 {
-    // A hair under, so rounding never pushes the row a pixel past its place.
-    (w - width(0.0, tempo_fader)) / CONTROLS_W * 0.995
-}
-
-/// A deck's height at scale `k`.
-pub fn height(k: f32) -> f32 {
-    (FIXED_H + overview_h(k) + ROW_H * k).max(MIN_H)
-}
-
-/// The shape a deck keeps as its row gives it more or less room: its width over its
-/// height at its design size.
-pub fn aspect(tempo_fader: bool) -> f32 {
-    width(1.0, tempo_fader) / height(1.0)
-}
-
-/// The size of each deck when four show in a decks' row `row` big (inside its
-/// margins; its height the most it may take): two to a side, `stack` apart, either
-/// side of the mixer `mixer` wide (0 if none), `gap` between the columns and the
-/// mixer. They keep their design shape ([`aspect`]), as wide as their column, or as
-/// tall as the row lets two of them be.
-pub fn four_deck_size(
-    row: egui::Vec2,
-    mixer: f32,
-    gap: f32,
-    stack: f32,
-    tempo_fader: bool,
-) -> egui::Vec2 {
-    let gaps = if mixer > 0.0 { 2.0 } else { 1.0 } * gap;
-    let w = ((row.x - mixer - gaps) / 2.0).max(0.0);
-    let h = (w / aspect(tempo_fader)).min(((row.y - stack) / 2.0).max(0.0));
-    vec2(w, h)
-}
-
-/// The biggest scale at which a deck's controls fit a deck `size` big (its frame
-/// included): as wide as it is, under the header and the overview at its least.
-pub fn scale_to_fit(size: egui::Vec2, tempo_fader: bool) -> f32 {
-    let by_height = (size.y - FIXED_H - OVERVIEW_MIN_H) / ROW_H;
-    scale_for_width(size.x, tempo_fader)
-        .min(by_height)
-        .clamp(scale_min(tempo_fader), SCALE_MAX)
+/// The size of the cell being drawn in.
+fn room(ui: &Ui) -> egui::Vec2 {
+    ui.max_rect().size()
 }
 
 /// The pages of a player's controls, picked with the tabs on their outer edge (as in
@@ -403,18 +334,9 @@ pub struct DeckUi {
     pub controller: bool,
     /// What the controls between the tabs and CUE / play show.
     page: Page,
-    /// The page box's width while the page shown is drawn: what a page that fills it
-    /// fills.
-    page_box: Option<f32>,
-    /// The page box's width as last drawn.
-    page_drawn: Option<f32>,
-    /// How much wider than its own width the player page is drawn, to fill the box:
-    /// its widths and the gaps across are times this (see [`DeckUi::wx`]); heights
-    /// aren't.
-    page_sx: f32,
     /// Where it was drawn last (see [`DeckUi::show`]).
     side: Side,
-    /// Its buttons' size, as last drawn.
+    /// Its controls row's scale, from the row's height as last laid out.
     dims: Dims,
     bpm_text: String,
     /// The engine's state for this frame.
@@ -453,9 +375,6 @@ impl DeckUi {
             active: false,
             controller: false,
             page: Page::Player,
-            page_box: None,
-            page_drawn: None,
-            page_sx: 1.0,
             side: Side::Left,
             dims: Dims::FULL,
             bpm_text: String::new(),
@@ -625,9 +544,9 @@ impl DeckUi {
 
     // ---- the deck panel -----------------------------------------------------------------
 
-    /// Draw the deck in its side's column of the decks' row: as tall as its width
-    /// makes it (it keeps its design shape), or taller if the row is. Its controls'
-    /// scale is the biggest at which they fit the box the layout gave it.
+    /// Draw the deck in its side's column of the decks' row: at least `height` tall,
+    /// and taller if the column is. The overview and the controls share its height;
+    /// the controls fill its width.
     pub fn show(
         &mut self,
         t: &mut Tui,
@@ -638,20 +557,15 @@ impl DeckUi {
         let DeckLayout {
             side,
             tempo_fader,
-            four,
+            height,
         } = layout;
         self.side = side;
         let loading = self.pending.as_ref().map(PendingLoad::info);
         let info = loading.as_ref().unwrap_or(info);
-        // As tall as a deck of four (`flex: 1 1 <four.y>`), and taller if the column is
-        // (the overview takes the room).
+        // `flex: 1 1 <height>`: as tall as asked, taller if the column is.
         let mut style = leaf().grow();
-        style.flex_basis = flex::taffy::style_helpers::length(four.y);
+        style.flex_basis = flex::taffy::style_helpers::length(height);
         let rect = flex::framed(t, style, THEME.panel_frame(), |t, rect| {
-            // Never bigger than a deck of four, so every deck is drawn the same.
-            self.dims = Dims {
-                k: scale_to_fit(rect.size(), tempo_fader).min(scale_to_fit(four, tempo_fader)),
-            };
             t.egui_style_mut().spacing.item_spacing = vec2(4.0, 5.0);
             // The tempo fader on the outside edge (its buttons in the header without it).
             t.style(row().grow().gap(FADER_GAP).reverse(side == Side::Right))
@@ -662,11 +576,12 @@ impl DeckUi {
                             self.tempo(ui, info, out, h)
                         });
                     }
-                    // The header, the overview taking what's spare, and the controls on
-                    // the bottom edge.
+                    // The header, then the overview and the controls sharing the
+                    // height: the overview a quarter of it, up to its most.
                     t.style(col().grow().gap(5.0)).add(|t| {
                         flex::fit(t, leaf(), |ui| self.header(ui, info, out, !tempo_fader));
-                        flex::pane(t, leaf().grow().min_h(OVERVIEW_MIN_H), |ui| {
+                        let overview = leaf().grow().min_h(OVERVIEW_MIN_H).max_h(OVERVIEW_MAX_H);
+                        flex::pane(t, overview, |ui| {
                             let h = ui.max_rect().height();
                             self.overview(ui, info, out, h)
                         });
@@ -797,106 +712,59 @@ impl DeckUi {
     }
 
     /// CUE / play and the BPM ring nearest the mixer (like Rekordbox), then the page
-    /// (hot cue pads, loops and beat jumps, or the grid editor), taking the room to
+    /// (hot cue pads, loops and beat jumps, or the grid editor) filling the width to
     /// spare, and its tabs on the outer edge. A left deck's row is mirrored.
+    ///
+    /// The row takes the deck's height (less the overview's share); CUE / play and
+    /// the ring are round, so the row's height sizes them, and the page's buttons
+    /// stretch across what's left.
     fn controls(&mut self, t: &mut Tui, info: &DeckInfo, out: &mut Vec<Command>) {
         let mirrored = self.side == Side::Left;
-        let d = self.dims;
         let style = row()
-            .h(d.controls_h())
-            .gap(d.px(GROUP_GAP))
+            .grow_by(3.0)
+            .min_h(CONTROLS_MIN_H)
+            .gap(self.dims.px(GROUP_GAP))
             .reverse(mirrored);
-        t.style(style).add(|t| {
-            flex::pane(t, leaf().w(d.px(TRANSPORT_W)), |ui| {
+        flex::framed(t, style, egui::Frame::NONE, |t, rect| {
+            // The row's scale: its height (as last laid out) over its design height.
+            self.dims = Dims {
+                k: (rect.height() / ROW_H).max(0.1),
+            };
+            let d = self.dims;
+            // Round: its height is the row's, its width follows (never more than half
+            // the row, in a deck too narrow for it).
+            let transport = leaf().shape(TRANSPORT_W / ROW_H).max_w_pct(0.5);
+            flex::pane(t, transport, |ui| {
+                let r = ui.max_rect();
+                let row = self.dims;
+                self.dims = Dims {
+                    k: (r.height() / ROW_H).min(r.width() / TRANSPORT_W),
+                };
                 ui.spacing_mut().item_spacing = vec2(d.px(GAP_X), d.px(GAP_Y));
                 ui.horizontal_top(|ui| self.transport(ui, out));
+                self.dims = row;
             });
-            flex::pane(t, leaf().grow(), |ui| self.page(ui, info, out, mirrored));
-            flex::pane(t, leaf().w(d.px(TABS_W)), |ui| self.page_tabs(ui));
+            self.page(t, info, out, mirrored);
+            flex::pane(t, leaf().w(d.px(TABS_W).max(14.0)), |ui| self.page_tabs(ui));
         });
     }
 
-    /// The page the tabs picked, filling the box between CUE / play and the tabs (the
-    /// same box whichever page shows, so switching doesn't move anything). `mirrored`:
-    /// the player page's groups run the other way (a left deck).
-    fn page(&mut self, ui: &mut Ui, info: &DeckInfo, out: &mut Vec<Command>, mirrored: bool) {
-        let page = self.page;
-        let on_screen_player = page == Page::Player && !self.controller;
-        // Its own width, and the most it's stretched to: past that, the room to spare
-        // is left beside it, on the outer side.
-        let own = self.dims.px(if on_screen_player {
-            PLAYER_PAGE_W
-        } else {
-            PAGE_W
-        });
-        let room = ui.max_rect().width();
-        let size = vec2(room.min(own * PAGE_STRETCH_MAX), self.dims.double());
-        // The pads are an egui grid, which sizes its columns from the last pass: when
-        // the box changes size, draw it again before it's shown.
-        if self.page_drawn != Some(size.x) {
-            self.page_drawn = Some(size.x);
-            ui.ctx().request_discard("a deck's page changed size");
-        }
-        self.page_box = Some(size.x);
-        // The on-screen player page is stretched from its own width to the box's; the
-        // other pages fill the box themselves.
-        self.page_sx = if on_screen_player {
-            (size.x / own).max(1.0)
-        } else {
-            1.0
-        };
-        let x = if mirrored { room - size.x } else { 0.0 };
-        let rect = Rect::from_min_size(ui.max_rect().min + vec2(x, 0.0), size);
-        let builder = egui::UiBuilder::new()
-            .max_rect(rect)
-            .layout(Layout::left_to_right(Align::Min));
-        ui.scope_builder(builder, |ui| {
-            self.page_contents(ui, info, out, mirrored, page)
-        });
-        self.page_box = None;
-        self.page_sx = 1.0;
-    }
-
-    /// A width on the page shown: a design size, scaled, and stretched to fill the
-    /// page box (see `page_sx`).
-    fn wx(&self, v: f32) -> f32 {
-        self.dims.px(v) * self.page_sx
-    }
-
-    /// One page's controls; returns how wide they are.
-    fn page_contents(
-        &mut self,
-        ui: &mut Ui,
-        info: &DeckInfo,
-        out: &mut Vec<Command>,
-        mirrored: bool,
-        page: Page,
-    ) -> f32 {
+    /// The page the tabs picked, filling the width between CUE / play and the tabs
+    /// (the same box whichever page shows, so switching doesn't move anything).
+    /// `mirrored`: its groups run the other way (a left deck).
+    fn page(&mut self, t: &mut Tui, info: &DeckInfo, out: &mut Vec<Command>, mirrored: bool) {
         let d = self.dims;
-        ui.spacing_mut().item_spacing = vec2(self.wx(GAP_X), d.px(GAP_Y));
-        let start = ui.cursor().min.x;
-        let group = self.wx(GROUP_GAP);
-        match page {
-            Page::Player if self.controller => self.controller_pads(ui, info, out),
+        let style = row().grow().gap(d.px(GROUP_GAP)).reverse(mirrored);
+        t.style(style).add(|t| match self.page {
+            Page::Player if self.controller => self.controller_pads(t, info, out),
             Page::Player => {
-                if mirrored {
-                    self.jumps(ui, info, out);
-                    ui.add_space(group);
-                    self.loops(ui, info, out);
-                    ui.add_space(group);
-                    self.pads(ui, info, out);
-                } else {
-                    self.pads(ui, info, out);
-                    ui.add_space(group);
-                    self.loops(ui, info, out);
-                    ui.add_space(group);
-                    self.jumps(ui, info, out);
-                }
+                self.pads(t, info, out);
+                self.loops(t, info, out);
+                self.jumps(t, info, out);
             }
-            Page::Grid => self.grid_editor(ui, info, out),
-            Page::Stems => self.stems(ui, info, out),
-        }
-        ui.cursor().min.x - start - ui.spacing().item_spacing.x
+            Page::Grid => self.grid_editor(t, info, out),
+            Page::Stems => self.stems(t, info, out),
+        });
     }
 
     /// The tabs on the controls' outer edge, as tall as the row together: the player's
@@ -904,7 +772,7 @@ impl DeckUi {
     fn page_tabs(&mut self, ui: &mut Ui) {
         let n = Page::ALL.len() as f32;
         let d = self.dims;
-        let h = (d.controls_h() - d.px(TAB_GAP) * (n - 1.0)) / n;
+        let h = (ui.max_rect().height() - d.px(TAB_GAP) * (n - 1.0)) / n;
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = d.px(TAB_GAP);
             for (page, tip) in [
@@ -912,7 +780,8 @@ impl DeckUi {
                 (Page::Grid, "Edit the beat grid"),
                 (Page::Stems, "Stems: drums, bass, vocals and the rest"),
             ] {
-                let (rect, r) = ui.allocate_exact_size(vec2(d.px(TABS_W), h), Sense::click());
+                let (rect, r) =
+                    ui.allocate_exact_size(vec2(ui.max_rect().width(), h), Sense::click());
                 let on = self.page == page;
                 let hovered = r.hovered();
                 let p = ui.painter();
@@ -995,9 +864,8 @@ pub struct DeckLayout {
     /// The tempo fader on its outer edge (off while the mixer's controls are hidden:
     /// a controller has its own); without it SYNC, Q and KEY go in the header.
     pub tempo_fader: bool,
-    /// A deck's size when four are showing ([`four_deck_size`]): every deck is drawn
-    /// at that size, whether one, two or four show.
-    pub four: egui::Vec2,
+    /// The least it is tall (it stretches if its column is taller).
+    pub height: f32,
 }
 
 #[cfg(test)]
@@ -1155,7 +1023,7 @@ mod tests {
         let layout = DeckLayout {
             side: Side::Left,
             tempo_fader: true,
-            four: size,
+            height: size.y,
         };
         let mut h = deck_harness(deck, info, size, layout);
         h.run_steps(4);
@@ -1166,41 +1034,69 @@ mod tests {
         assert!(h.query_by_label("Old track").is_some());
     }
 
-    /// A deck given its size at a scale is drawn at that scale, and everything in it
-    /// is inside it: on both sides, with and without the fader.
+    /// Whatever box a deck is given, everything in it is inside it, and its page's
+    /// buttons fill the width between CUE / play and the tabs: on both sides, with
+    /// and without the fader, wide and narrow, short and tall.
     #[test]
-    fn a_deck_fits_the_box_it_is_given() {
+    fn a_deck_fills_the_box_it_is_given() {
         use egui_kittest::kittest::{NodeT, Queryable, by};
-        for k in [0.6, 0.75, 1.0, SCALE_MAX] {
+        let rect_of = |n: &egui_kittest::Node<'_>| {
+            let b = n.accesskit_node().bounding_box()?;
+            Some(egui::Rect::from_min_max(
+                egui::pos2(b.x0 as f32, b.y0 as f32),
+                egui::pos2(b.x1 as f32, b.y1 as f32),
+            ))
+        };
+        for size in [
+            vec2(480.0, MIN_H),
+            vec2(680.0, 200.0),
+            vec2(900.0, 230.0),
+            vec2(560.0, 260.0),
+        ] {
             for side in [Side::Left, Side::Right] {
                 for tempo_fader in [false, true] {
-                    let size = vec2(width(k, tempo_fader), height(k)).ceil();
-                    let what = format!("scale {k}, {side:?}, fader {tempo_fader}");
-                    assert!((scale_to_fit(size, tempo_fader) - k).abs() < 0.01, "{what}");
+                    let what = format!("{size:?}, {side:?}, fader {tempo_fader}");
                     let deck = DeckUi::new(DeckId::new(0).unwrap());
                     let info = info("A track", TrackCues::default());
                     let layout = DeckLayout {
                         side,
                         tempo_fader,
-                        four: size,
+                        height: size.y,
                     };
                     let mut h = deck_harness(deck, info, size, layout);
                     h.run_steps(6);
                     let window = egui::Rect::from_min_size(egui::Pos2::ZERO, size).expand(0.5);
                     for n in h.query_all(by()) {
-                        let node = n.accesskit_node();
-                        if node.role() == egui::accesskit::Role::TextRun {
+                        if n.accesskit_node().role() == egui::accesskit::Role::TextRun {
                             continue;
                         }
-                        let Some(b) = node.bounding_box() else {
-                            continue;
-                        };
-                        let r = egui::Rect::from_min_max(
-                            egui::pos2(b.x0 as f32, b.y0 as f32),
-                            egui::pos2(b.x1 as f32, b.y1 as f32),
-                        );
+                        let Some(r) = rect_of(&n) else { continue };
                         assert!(window.contains_rect(r), "{what}: {n:?} at {r:?}");
                     }
+                    // The page: from the hot cues to the beat jumps (mirrored on a left
+                    // deck), reaching the tabs on the outer edge.
+                    let page = ["1", "8", "BEAT JUMP 4"]
+                        .into_iter()
+                        .filter_map(|l| rect_of(&h.get_by_label(l)))
+                        .reduce(|a, b| a.union(b))
+                        .unwrap();
+                    let tabs = rect_of(&h.get_by_label("Player controls")).unwrap();
+                    let cue = rect_of(&h.get_by_label("CUE")).unwrap();
+                    let (to_tabs, from_cue) = match side {
+                        Side::Right => (tabs.left() - page.right(), page.left() - cue.right()),
+                        Side::Left => (page.left() - tabs.right(), cue.left() - page.right()),
+                    };
+                    assert!(
+                        (0.0..12.0).contains(&to_tabs),
+                        "{what}: {to_tabs} to the tabs"
+                    );
+                    // Beyond CUE / play: the jog ring, then the page.
+                    assert!(from_cue > 0.0, "{what}: the page over CUE / play");
+                    assert!(
+                        page.width() > 0.3 * size.x,
+                        "{what}: the page only {} wide",
+                        page.width()
+                    );
                 }
             }
         }
