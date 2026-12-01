@@ -687,6 +687,14 @@ impl EarshotApp {
                 && l.control
                     == crate::core::bus::Control::Master(earshot_engine::MasterParam::HeadMix)
         });
+        eprintln!(
+            "[init] headphones: {}",
+            if on {
+                "the cued decks only (the controller blends in the master itself)"
+            } else {
+                "earshot blends the cued decks and the master"
+            }
+        );
         self.dispatch(Command::Mixer(
             crate::core::command::MixerCmd::PhonesCueOnly(on),
         ));

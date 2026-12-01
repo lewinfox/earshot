@@ -429,6 +429,17 @@ pub fn start_engine(player: &Player, opts: &OutputOptions) -> Result<OutputInfo,
     } else {
         Routing::default_for(info.channels)
     });
+    eprintln!(
+        "[init] audio: {} channel(s) on {:?}; master {:?}, headphones {:?}{}",
+        info.channels,
+        info.device,
+        routing.master,
+        routing.phones,
+        match &info.phones {
+            Some((name, ch)) => format!(" (on {name:?}, {ch} channel(s))"),
+            None => String::new(),
+        }
+    );
     engine.send(Command::SetRouting(routing))?;
     inner.midi.set(engine.sender());
     inner.engine = Some(engine);
