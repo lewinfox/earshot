@@ -8,17 +8,19 @@ use std::path::Path;
 
 fn main() {
     windows_resources();
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("controllers");
+    // Read when the script runs, not baked in with env!: cargo reuses a compiled build
+    // script across checkouts of the crate, and a baked-in path can name a copy that's
+    // gone (it then found no files and compiled in no mappings).
+    let manifest = std::env::var("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR");
+    let root = Path::new(&manifest).join("controllers");
     println!("cargo:rerun-if-changed={}", root.display());
     let mut entries = vec![];
     let mut makers: Vec<_> = std::fs::read_dir(&root)
-        .map(|d| {
-            d.filter_map(Result::ok)
-                .map(|e| e.path())
-                .filter(|p| p.is_dir())
-                .collect()
-        })
-        .unwrap_or_default();
+        .unwrap_or_else(|e| panic!("reading the controller files in {}: {e}", root.display()))
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| p.is_dir())
+        .collect();
     makers.sort();
     for dir in makers {
         println!("cargo:rerun-if-changed={}", dir.display());
@@ -40,6 +42,11 @@ fn main() {
             }
         }
     }
+    assert!(
+        entries.iter().any(|(_, model, _)| model.is_some()),
+        "no controller files in {}: earshot would have no built-in mappings",
+        root.display()
+    );
     let mut out = String::from("&[\n");
     for (maker, model, path) in entries {
         println!("cargo:rerun-if-changed={}", path.display());
