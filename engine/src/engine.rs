@@ -738,10 +738,16 @@ impl Deck {
             }
             DeckCmd::LoopOut => {
                 let end = self.snap(self.pos());
-                if let Some(i) = self.player.transport.loop_.start
-                    && end > i
-                {
+                // From the loop in just set, or the loop playing; with neither (an
+                // old loop left, or none), from the cue point, as rekordbox does.
+                let l = self.player.transport.loop_;
+                let start = match l.start {
+                    Some(i) if l.active || l.end.is_none() => i,
+                    _ => self.cue_point,
+                };
+                if end > start {
                     let l = self.loop_();
+                    l.start = Some(start);
                     l.end = Some(end);
                     l.active = true;
                     self.event_loop(out);
@@ -2968,6 +2974,49 @@ mod tests {
         let s = rig.snap().decks[0];
         assert!(s.loop_active && (s.position - 20.05).abs() < 0.01, "{s:?}");
         assert_eq!(s.cue_point, 3.0);
+    }
+
+    /// OUT with no loop in set (nothing yet, or only an old loop) loops from the cue
+    /// point; with a loop in just set, from there.
+    #[test]
+    fn loop_out_without_a_loop_in_loops_from_the_cue() {
+        let mut rig = Rig::new();
+        rig.load(0, 120.0, 120.0);
+        rig.deck(0, DeckCmd::SetCue(Some(4.0)));
+        rig.deck(0, DeckCmd::Seek(8.0));
+        rig.deck(0, DeckCmd::LoopOut);
+        rig.run(0.05);
+        let s = rig.snap().decks[0];
+        assert!(s.loop_active, "{s:?}");
+        assert_eq!(s.loop_in, Some(4.0));
+        assert!((s.loop_out.unwrap() - 8.0).abs() < 0.01, "{s:?}");
+        // Leave it, and OUT again further on: from the cue, not the old loop's in.
+        rig.deck(0, DeckCmd::Reloop(Set::Off));
+        rig.deck(0, DeckCmd::SetCue(Some(10.0)));
+        rig.deck(0, DeckCmd::Seek(12.0));
+        rig.deck(0, DeckCmd::LoopOut);
+        rig.run(0.05);
+        let s = rig.snap().decks[0];
+        assert!(s.loop_active && s.loop_in == Some(10.0), "{s:?}");
+        // IN then OUT still loops from the IN.
+        rig.deck(0, DeckCmd::Reloop(Set::Off));
+        rig.deck(0, DeckCmd::Seek(14.0));
+        rig.deck(0, DeckCmd::LoopIn);
+        rig.deck(0, DeckCmd::Seek(16.0));
+        rig.deck(0, DeckCmd::LoopOut);
+        rig.run(0.05);
+        let s = rig.snap().decks[0];
+        assert!(
+            s.loop_active && (s.loop_in.unwrap() - 14.0).abs() < 0.01,
+            "{s:?}"
+        );
+        // Behind the cue: nothing.
+        rig.deck(0, DeckCmd::Reloop(Set::Off));
+        rig.deck(0, DeckCmd::SetCue(Some(30.0)));
+        rig.deck(0, DeckCmd::Seek(20.0));
+        rig.deck(0, DeckCmd::LoopOut);
+        rig.run(0.05);
+        assert!(!rig.snap().decks[0].loop_active);
     }
 
     /// Shortening a loop with the playhead past the new end keeps its place in the
