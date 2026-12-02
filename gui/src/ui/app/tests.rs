@@ -3349,7 +3349,8 @@ fn pad_modes_label_the_pads() {
 }
 
 /// Keyboard mode: a pad picks a hot cue (an empty one is set at the playhead), then
-/// each pad plays it with the key shifted by its semitones; SHIFT + pad 7 turns to
+/// each pad plays it with the key shifted by its semitones, while it's held (on a
+/// playing deck too); SHIFT + pad 7 turns to
 /// the page with +12. Key shift mode: a pad sets the key.
 #[test]
 fn keyboard_and_key_shift_pads() {
@@ -3421,6 +3422,33 @@ fn keyboard_and_key_shift_pads() {
     pad(&mut h, PadMode::Keyboard, 1, false);
     assert_eq!(snap(&h).key_shift, 5.0);
     assert!((snap(&h).position - cue).abs() < 0.05, "at the hot cue");
+
+    // On a playing deck too, a pad plays only while it's held: let go, the deck
+    // waits at the hot cue (slip is off).
+    h.state_mut().dispatch((deck, EngineCmd::Seek(10.0)).into());
+    h.state_mut()
+        .dispatch((deck, EngineCmd::Play(earshot_engine::Set::On)).into());
+    settle(&mut h);
+    let hold = |h: &mut H, down| {
+        h.state_mut().dispatch(Command::View(ViewCmd::ModePad {
+            deck,
+            mode: PadMode::Keyboard,
+            pad: 4,
+            shift: false,
+            down,
+        }));
+        settle(h);
+    };
+    hold(&mut h, true);
+    assert!(snap(&h).playing && snap(&h).position < cue + 1.0);
+    hold(&mut h, false);
+    assert!(!snap(&h).playing, "stopped when let go");
+    assert!((snap(&h).position - cue).abs() < 0.05, "at the hot cue");
+    assert_eq!(
+        snap(&h).key_shift,
+        0.0,
+        "the key stays where the pad left it"
+    );
 
     // SHIFT + pad 7: page 1, whose pad 1 is an octave up.
     pad(&mut h, PadMode::Keyboard, 6, true);

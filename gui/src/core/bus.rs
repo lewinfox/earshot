@@ -808,7 +808,7 @@ impl DeckControl {
                 } else if mode == PadMode::KeyShift {
                     "key shift pad: set the key"
                 } else {
-                    "keyboard pad: pick the hot cue, then play it in this key"
+                    "keyboard pad: pick the hot cue, then play it in this key while held"
                 },
                 Button,
             ),

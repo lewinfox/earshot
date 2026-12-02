@@ -127,6 +127,15 @@ pub enum DeckCmd {
         press: Press,
     },
     HotcueClear(u8),
+    /// A hot cue that plays only while held, whether the deck was playing or not
+    /// (keyboard mode's pads): let go, the deck goes back to the hot cue and waits
+    /// there, or with slip on (and the deck playing) carries on from where the track
+    /// got to underneath. Pressed again while held (another pad), it plays from the
+    /// hot cue again. An empty hot cue does nothing.
+    HotcueGate {
+        slot: u8,
+        press: Press,
+    },
     /// Tempo change, as a fraction (within the deck's [`TempoRange`]).
     Rate(f64),
     /// The tempo fader moved to this position (-1..1 across its range). It sets the

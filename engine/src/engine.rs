@@ -854,6 +854,33 @@ impl Deck {
                     }
                 }
             }
+            DeckCmd::HotcueGate { slot, press } => {
+                let slot = slot as usize;
+                if self.track.is_none() || slot >= HOTCUES {
+                    return;
+                }
+                match (press, self.hotcues[slot]) {
+                    (Press::Down, Some(t)) => {
+                        if self.slip && self.playing() && self.preview == Preview::None {
+                            self.slip_begin();
+                            self.slip_hotcue = Some(slot);
+                        } else if self.slip_hotcue != Some(slot) {
+                            self.preview = Preview::Hotcue(slot);
+                        }
+                        self.jump(t, JumpReason::Hotcue);
+                        self.player.transport.playing = true;
+                    }
+                    (Press::Up, _) if self.slip_hotcue == Some(slot) => {
+                        self.slip_hotcue = None;
+                    }
+                    (Press::Up, Some(t)) if self.preview == Preview::Hotcue(slot) => {
+                        self.player.transport.playing = false;
+                        self.preview = Preview::None;
+                        self.jump(t, JumpReason::Hotcue);
+                    }
+                    _ => {}
+                }
+            }
             DeckCmd::Hotcue { slot, press } => {
                 let slot = slot as usize;
                 if self.track.is_none() || slot >= HOTCUES {
@@ -4227,6 +4254,59 @@ mod tests {
         );
         rig.run(0.5);
         assert!(rig.snap().decks[0].slip_position.is_none());
+    }
+
+    #[test]
+    fn a_gated_hot_cue_plays_only_while_held() {
+        let gate = |rig: &mut Rig, press| rig.deck(0, DeckCmd::HotcueGate { slot: 0, press });
+        // Playing: back to the hot cue, waiting there.
+        let mut rig = slipping_rig();
+        rig.deck(0, DeckCmd::Slip(Set::Off));
+        gate(&mut rig, Press::Down);
+        rig.run(0.5);
+        let d = rig.snap().decks[0];
+        assert!(d.playing, "{d:?}");
+        near(d.position, 1.5, "from the hot cue");
+        // Again while held (another pad): from the hot cue again.
+        gate(&mut rig, Press::Down);
+        rig.run(0.25);
+        near(rig.pos(0), 1.25, "again");
+        gate(&mut rig, Press::Up);
+        rig.run(0.25);
+        let d = rig.snap().decks[0];
+        assert!(!d.playing, "{d:?}");
+        near(d.position, 1.0, "back to the hot cue");
+        // Stopped: the same.
+        gate(&mut rig, Press::Down);
+        rig.run(0.5);
+        assert!(rig.snap().decks[0].playing);
+        gate(&mut rig, Press::Up);
+        rig.run(0.05);
+        assert!(!rig.snap().decks[0].playing);
+        near(rig.pos(0), 1.0, "back to the hot cue");
+        // Slip on and playing: on from where the track got to.
+        let mut rig = slipping_rig();
+        let from = rig.pos(0);
+        gate(&mut rig, Press::Down);
+        rig.run(0.5);
+        gate(&mut rig, Press::Down);
+        rig.run(0.5);
+        near(rig.pos(0), 1.5, "again, slipping");
+        gate(&mut rig, Press::Up);
+        rig.run(0.01);
+        let d = rig.snap().decks[0];
+        assert!(d.playing && d.slip_position.is_none(), "{d:?}");
+        near(d.position, from + 1.0, "where the track got to");
+        // An empty hot cue: nothing.
+        rig.deck(
+            0,
+            DeckCmd::HotcueGate {
+                slot: 5,
+                press: Press::Down,
+            },
+        );
+        rig.run(0.01);
+        assert_eq!(rig.snap().decks[0].hotcues[5], None);
     }
 
     #[test]
