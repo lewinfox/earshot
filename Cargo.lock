@@ -1477,7 +1477,7 @@ checksum = "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813"
 
 [[package]]
 name = "earshot-audio"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "half",
  "realfft",
@@ -1487,7 +1487,7 @@ dependencies = [
 
 [[package]]
 name = "earshot-engine"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "cpal",
  "earshot-audio",
@@ -1500,7 +1500,7 @@ dependencies = [
 
 [[package]]
 name = "earshot-gui"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "alsa",
  "bytes",
