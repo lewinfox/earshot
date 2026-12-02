@@ -51,12 +51,22 @@ pub struct LibTrack {
     pub plays: u32,
     /// When it last started a counted play (unix seconds).
     pub last_played: Option<i64>,
+    /// Its object in a bucket (`s3://bucket/key`), if it has one: its `path` too,
+    /// unless it's also a file on this computer.
+    pub remote: Option<String>,
+    /// That object has been downloaded (`files.cached_size`): it plays without a
+    /// connection.
+    pub downloaded: bool,
 }
 
 /// (track id, waveform thumbnail)
 pub type Preview = (i64, Vec<u8>);
 
 /// Metadata fields the track list needs.
+/// A file is a bucket's object (its path an `s3://` URL), as SQL on `files`: the one
+/// test of that in the database (outside it: `bucket::in_bucket`).
+pub(super) const REMOTE: &str = "path BETWEEN x'73333a2f2f' AND x'73333a2f30'";
+
 const LIST_FIELDS: &str = "('title', 'artist', 'album', 'genre', 'comment', 'bpm', 'key')";
 
 /// Lower is stronger: user > import > tag.
@@ -69,16 +79,19 @@ pub(super) fn source_rank(source: &str) -> u8 {
 }
 
 /// Tracks with a file that's present: every one an enabled source has (`None`), or
-/// just these ids (wherever they are).
+/// just these ids (wherever they are). A track's path is its file on this computer,
+/// if it has one, before a bucket's object.
 pub fn tracks(c: &Connection, ids: Option<&[i64]>) -> Result<Vec<LibTrack>> {
-    let base = "SELECT t.id, f.path, t.duration_s, t.bpm, g.source, t.rating, t.color,
+    let base = format!(
+        "SELECT t.id, f.path, t.duration_s, t.bpm, g.source, t.rating, t.color,
                 t.needs_attention
          FROM tracks t
          JOIN files f ON f.id = (SELECT id FROM files
                                  WHERE track_id = t.id AND missing_since IS NULL
-                                 ORDER BY id LIMIT 1)
+                                 ORDER BY {REMOTE}, id LIMIT 1)
          LEFT JOIN beatgrids g ON g.id = t.active_grid_id
-         WHERE t.deleted_at IS NULL";
+         WHERE t.deleted_at IS NULL"
+    );
     type Row = (
         i64,
         Vec<u8>,
@@ -107,6 +120,12 @@ pub fn tracks(c: &Connection, ids: Option<&[i64]>) -> Result<Vec<LibTrack>> {
     let mut feats: HashMap<(i64, String), f64> = HashMap::new();
     let mut tags: HashMap<i64, Vec<String>> = HashMap::new();
     let tag_sql = "SELECT tt.track_id, g.name FROM track_tags tt JOIN tags g ON g.id = tt.tag_id";
+    // Each track's object in a bucket, if it has one.
+    let mut remote: HashMap<i64, (String, bool)> = HashMap::new();
+    let remote_sql = format!(
+        "SELECT track_id, path, cached_size IS NOT NULL FROM files
+         WHERE missing_since IS NULL AND {REMOTE}"
+    );
     // (count, last start) by track.
     let mut played: HashMap<i64, (u32, i64)> = HashMap::new();
     let play_sql = "SELECT track_id, count(*), max(started_at) FROM plays";
@@ -121,7 +140,7 @@ pub fn tracks(c: &Connection, ids: Option<&[i64]>) -> Result<Vec<LibTrack>> {
         "SELECT track_id, field, source, value FROM track_meta WHERE field IN {LIST_FIELDS}"
     );
     let feat_sql = "SELECT track_id, name, value FROM track_features
-                    WHERE name IN ('energy', 'drifts')";
+                    WHERE name IN ('energy', 'drifts', 'key_pc', 'key_minor')";
     match ids {
         None => {
             let mut st = c.prepare(&format!(
@@ -153,6 +172,15 @@ pub fn tracks(c: &Connection, ids: Option<&[i64]>) -> Result<Vec<LibTrack>> {
             while let Some(r) = q.next()? {
                 played.insert(r.get(0)?, (r.get(1)?, r.get(2)?));
             }
+            let mut st = c.prepare(&format!("{remote_sql} ORDER BY id DESC"))?;
+            let mut q = st.query([])?;
+            while let Some(r) = q.next()? {
+                let url: Vec<u8> = r.get(1)?;
+                remote.insert(
+                    r.get(0)?,
+                    (String::from_utf8_lossy(&url).into_owned(), r.get(2)?),
+                );
+            }
         }
         Some(ids) => {
             let mut st = c.prepare_cached(&format!("{base} AND t.id = ?1"))?;
@@ -161,6 +189,8 @@ pub fn tracks(c: &Connection, ids: Option<&[i64]>) -> Result<Vec<LibTrack>> {
             let mut st_tag = c.prepare_cached(&format!("{tag_sql} WHERE tt.track_id = ?1"))?;
             let mut st_play =
                 c.prepare_cached(&format!("{play_sql} WHERE track_id = ?1 GROUP BY track_id"))?;
+            let mut st_remote =
+                c.prepare_cached(&format!("{remote_sql} AND track_id = ?1 ORDER BY id DESC"))?;
             for &id in ids {
                 rows.extend(st.query_row([id], map).optional()?);
                 let mut q = st_meta.query([id])?;
@@ -178,6 +208,14 @@ pub fn tracks(c: &Connection, ids: Option<&[i64]>) -> Result<Vec<LibTrack>> {
                 let mut q = st_play.query([id])?;
                 while let Some(r) = q.next()? {
                     played.insert(r.get(0)?, (r.get(1)?, r.get(2)?));
+                }
+                let mut q = st_remote.query([id])?;
+                while let Some(r) = q.next()? {
+                    let url: Vec<u8> = r.get(1)?;
+                    remote.insert(
+                        r.get(0)?,
+                        (String::from_utf8_lossy(&url).into_owned(), r.get(2)?),
+                    );
                 }
             }
         }
@@ -201,7 +239,13 @@ pub fn tracks(c: &Connection, ids: Option<&[i64]>) -> Result<Vec<LibTrack>> {
                     title: take("title").unwrap_or(stem),
                     artist: take("artist").unwrap_or_default(),
                     tag_bpm: take("bpm").and_then(|b| b.trim().parse().ok()),
-                    key: take("key"),
+                    // What its tags, another library or the user says; else what
+                    // analysis found.
+                    key: take("key").or_else(|| {
+                        let pc = feats.get(&(id, "key_pc".into()))?;
+                        let minor = feats.get(&(id, "key_minor".into()))?;
+                        crate::core::keys::analysed(*pc, *minor).map(crate::core::keys::key_name)
+                    }),
                     album: take("album").unwrap_or_default(),
                     genre: take("genre").unwrap_or_default(),
                     comment: take("comment").unwrap_or_default(),
@@ -220,6 +264,8 @@ pub fn tracks(c: &Connection, ids: Option<&[i64]>) -> Result<Vec<LibTrack>> {
                     needs_attention,
                     plays: played.get(&id).map_or(0, |p| p.0),
                     last_played: played.get(&id).map(|p| p.1),
+                    downloaded: remote.get(&id).is_some_and(|r| r.1),
+                    remote: remote.remove(&id).map(|r| r.0),
                     path: path.to_string_lossy().into_owned(),
                 }
             },
@@ -278,11 +324,14 @@ pub fn track_at(c: &Connection, path: &std::path::Path) -> Result<Option<i64>> {
     .optional()?)
 }
 
-/// Where a track's audio is now: its first file that isn't missing.
+/// Where a track's audio is now: its first file that isn't missing, one on this
+/// computer before a bucket's object (a track can be in both).
 pub fn track_location(c: &Connection, id: i64) -> Result<Location> {
     c.query_row(
-        "SELECT path FROM files WHERE track_id = ?1 AND missing_since IS NULL
-         ORDER BY id LIMIT 1",
+        &format!(
+            "SELECT path FROM files WHERE track_id = ?1 AND missing_since IS NULL
+             ORDER BY {REMOTE}, id LIMIT 1"
+        ),
         [id],
         |r| r.get::<_, Vec<u8>>(0),
     )
@@ -400,6 +449,15 @@ pub fn feature(c: &Connection, id: i64, name: &str) -> Result<Option<f64>> {
         |r| r.get(0),
     )
     .optional()?)
+}
+
+/// The key analysis found for a track (`track_features` key_pc, key_minor), if it
+/// has.
+pub fn analysed_key(c: &Connection, id: i64) -> Result<Option<crate::core::keys::Camelot>> {
+    let (Some(pc), Some(minor)) = (feature(c, id, "key_pc")?, feature(c, id, "key_minor")?) else {
+        return Ok(None);
+    };
+    Ok(crate::core::keys::analysed(pc, minor))
 }
 
 /// Where analysis found the track's beats start (s), if it has (grid analyser 3 on).
@@ -561,14 +619,128 @@ pub fn cues(c: &Connection, track: i64) -> Result<TrackCues> {
     })
 }
 
-pub fn files_without_hash(c: &Connection) -> Result<Vec<(i64, PathBuf)>> {
+pub fn track_files_without_hash(c: &Connection, track: i64) -> Result<Vec<(i64, Location)>> {
+    let mut st = c.prepare(
+        "SELECT id, path FROM files
+         WHERE track_id = ?1 AND content_hash IS NULL AND missing_since IS NULL ORDER BY id",
+    )?;
+    Ok(st
+        .query_map([track], |r| {
+            Ok((r.get(0)?, Location::from_bytes(r.get(1)?)))
+        })?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+pub fn files_without_hash(c: &Connection) -> Result<Vec<(i64, Location)>> {
     let mut st = c.prepare(
         "SELECT id, path FROM files WHERE content_hash IS NULL AND missing_since IS NULL
          ORDER BY id",
     )?;
     Ok(st
-        .query_map([], |r| Ok((r.get(0)?, bytes_path(r.get(1)?))))?
+        .query_map([], |r| Ok((r.get(0)?, Location::from_bytes(r.get(1)?))))?
         .collect::<rusqlite::Result<_>>()?)
+}
+
+/// The objects known under a bucket source's URL (`s3://bucket/prefix`): each one's
+/// URL → (size, ETag), as its bucket listed it last. Ones marked missing aren't
+/// known: found again, they're read again.
+pub fn objects(c: &Connection, root: &str) -> Result<HashMap<String, (i64, Option<String>)>> {
+    let prefix = format!("{}/", root.trim_end_matches('/')).into_bytes();
+    let mut st = c.prepare(
+        "SELECT path, size, etag FROM files
+         WHERE substr(path, 1, ?1) = ?2 AND missing_since IS NULL",
+    )?;
+    Ok(st
+        .query_map(params![prefix.len() as i64, prefix], |r| {
+            Ok((r.get::<_, Vec<u8>>(0)?, (r.get(1)?, r.get(2)?)))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?
+        .into_iter()
+        .map(|(path, stamp)| (String::from_utf8_lossy(&path).into_owned(), stamp))
+        .collect())
+}
+
+/// The bucket objects with changes not uploaded yet (`files.unsent`): their URLs.
+pub fn unsent(c: &Connection) -> Result<Vec<String>> {
+    let mut st = c.prepare(
+        "SELECT path FROM files WHERE unsent != 0 AND missing_since IS NULL ORDER BY path",
+    )?;
+    Ok(st
+        .query_map([], |r| r.get::<_, Vec<u8>>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?
+        .into_iter()
+        .map(|p| String::from_utf8_lossy(&p).into_owned())
+        .collect())
+}
+
+/// A bucket object's downloaded copy (`files.cached_size`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Download {
+    pub url: String,
+    /// Bytes.
+    pub size: u64,
+    /// Its copy has changes the bucket hasn't got yet: never removed for room.
+    pub unsent: bool,
+}
+
+/// The bucket objects that are downloaded, the copy used least recently first: the
+/// order they go in when the cache is over its limit.
+pub fn downloads(c: &Connection) -> Result<Vec<Download>> {
+    let mut st = c.prepare(
+        "SELECT path, cached_size, unsent != 0 FROM files
+         WHERE cached_size IS NOT NULL ORDER BY cached_used, id",
+    )?;
+    Ok(st
+        .query_map([], |r| {
+            Ok(Download {
+                url: String::from_utf8_lossy(&r.get::<_, Vec<u8>>(0)?).into_owned(),
+                size: r.get::<_, i64>(1)?.max(0) as u64,
+                unsent: r.get(2)?,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+/// Every bucket object's URL (of a file that's present).
+pub fn object_urls(c: &Connection) -> Result<Vec<String>> {
+    let mut st = c.prepare(&format!(
+        "SELECT path FROM files WHERE missing_since IS NULL AND {REMOTE}"
+    ))?;
+    Ok(st
+        .query_map([], |r| r.get::<_, Vec<u8>>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?
+        .into_iter()
+        .map(|p| String::from_utf8_lossy(&p).into_owned())
+        .collect())
+}
+
+/// A bucket object, as the library last saw it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ObjectRow {
+    pub track: i64,
+    pub etag: Option<String>,
+    pub hash: Option<[u8; 32]>,
+    /// Its cached copy has changes the bucket hasn't got yet, if this isn't 0: how
+    /// many times it has been written since the bucket last had it (`files.unsent`).
+    pub unsent: i64,
+}
+
+pub fn object(c: &Connection, url: &str) -> Result<Option<ObjectRow>> {
+    Ok(c.query_row(
+        "SELECT track_id, etag, content_hash, unsent FROM files
+         WHERE path = ?1 AND missing_since IS NULL",
+        [url.as_bytes()],
+        |r| {
+            let hash: Option<Vec<u8>> = r.get(2)?;
+            Ok(ObjectRow {
+                track: r.get(0)?,
+                etag: r.get(1)?,
+                hash: hash.and_then(|h| h.try_into().ok()),
+                unsent: r.get(3)?,
+            })
+        },
+    )
+    .optional()?)
 }
 
 /// A file of earshot's with this audio (`core::hash`), that's still there.

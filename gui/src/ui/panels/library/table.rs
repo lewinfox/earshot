@@ -35,6 +35,8 @@ pub enum ColumnId {
     /// The row's place in the list (a playlist's order).
     Index,
     Status,
+    /// For a track in a bucket: whether it has been downloaded.
+    Download,
     Wave,
     Title,
     Artist,
@@ -128,7 +130,7 @@ const fn col(
 }
 
 /// Every column, in the columns menu's order.
-pub const COLUMNS: [ColumnDef; 21] = [
+pub const COLUMNS: [ColumnDef; 22] = [
     col(
         ColumnId::Index,
         "#",
@@ -146,6 +148,15 @@ pub const COLUMNS: [ColumnDef; 21] = [
         34.0,
         true,
         |ui, c| status_mark(ui, c.t, c.v.lib.analysis(c.t.id)),
+    ),
+    col(
+        ColumnId::Download,
+        "",
+        "Downloaded (bucket tracks)",
+        None,
+        22.0,
+        true,
+        download_cell,
     ),
     col(ColumnId::Wave, "", "Waveform", None, 100.0, true, wave_cell),
     col(
@@ -328,6 +339,70 @@ pub const COLUMNS: [ColumnDef; 21] = [
     ),
 ];
 
+/// A bucket track's mark: a cloud while it's only in its bucket, a tick once it's
+/// downloaded and the same as the bucket's copy, a clock while its copy here has
+/// changes waiting to be uploaded, a dot if it's a file on this computer too. Nothing
+/// for a local file. (Which it is: `LibraryIndex::bucket_copy`.)
+fn download_cell(ui: &mut Ui, c: &mut Cell<'_>) {
+    use crate::core::index::BucketCopy;
+    let Some(copy) = c.v.lib.bucket_copy(c.t) else {
+        return;
+    };
+    let (rect, r) = ui.allocate_exact_size(egui::vec2(16.0, 12.0), egui::Sense::hover());
+    let p = ui.painter();
+    if copy == BucketCopy::Waiting {
+        // A clock: a face and two hands.
+        let (at, stroke) = (rect.center(), egui::Stroke::new(1.3_f32, THEME.warn));
+        p.circle_stroke(at, 5.0, stroke);
+        p.line_segment([at, at + egui::vec2(0.0, -3.2)], stroke);
+        p.line_segment([at, at + egui::vec2(2.4, 1.2)], stroke);
+        r.on_hover_text(
+            "Changed on this computer (its tags): waiting to be uploaded to its bucket",
+        );
+    } else if copy == BucketCopy::HereToo {
+        // A dot: here already.
+        p.circle_filled(rect.center(), 3.0, THEME.ok);
+        r.on_hover_text(
+            "On this computer too: it's played from there, so the bucket's copy \
+             is never downloaded",
+        );
+    } else if copy == BucketCopy::Downloaded {
+        // A tick.
+        let (a, b, d) = (
+            rect.left_center() + egui::vec2(3.0, 0.5),
+            rect.center_bottom() + egui::vec2(-1.5, -2.5),
+            rect.right_top() + egui::vec2(-2.5, 2.5),
+        );
+        let stroke = egui::Stroke::new(1.6_f32, THEME.ok);
+        p.line_segment([a, b], stroke);
+        p.line_segment([b, d], stroke);
+        r.on_hover_text(
+            "Downloaded, and the same as the bucket's copy: plays without a connection",
+        );
+    } else {
+        // A cloud, drawn (the fonts' own is a blob at this size): three bumps on a
+        // flat base.
+        let colour = THEME.muted;
+        let base = rect.bottom() - 2.5;
+        let c0 = rect.center();
+        p.rect_filled(
+            egui::Rect::from_min_max(
+                egui::pos2(rect.left() + 3.0, base - 3.0),
+                egui::pos2(rect.right() - 3.0, base),
+            ),
+            1.5,
+            colour,
+        );
+        p.circle_filled(egui::pos2(c0.x - 3.2, base - 2.6), 2.6, colour);
+        p.circle_filled(egui::pos2(c0.x + 0.4, base - 4.4), 3.4, colour);
+        p.circle_filled(egui::pos2(c0.x + 3.6, base - 2.4), 2.4, colour);
+        r.on_hover_text(
+            "In its bucket, not on this computer: downloaded when it's loaded or \
+             analysed (right-click > Download to fetch it now)",
+        );
+    }
+}
+
 pub fn def(id: ColumnId) -> &'static ColumnDef {
     COLUMNS
         .iter()
@@ -336,9 +411,10 @@ pub fn def(id: ColumnId) -> &'static ColumnDef {
 }
 
 /// The columns any library list can show.
-pub const LIBRARY_COLUMNS: [ColumnId; 18] = [
+pub const LIBRARY_COLUMNS: [ColumnId; 19] = [
     ColumnId::Index,
     ColumnId::Status,
+    ColumnId::Download,
     ColumnId::Wave,
     ColumnId::Colour,
     ColumnId::Title,
@@ -358,8 +434,9 @@ pub const LIBRARY_COLUMNS: [ColumnId; 18] = [
 ];
 
 /// The suggestions' columns: the library's and the score's.
-pub const SUGGEST_COLUMNS: [ColumnId; 20] = [
+pub const SUGGEST_COLUMNS: [ColumnId; 21] = [
     ColumnId::Status,
+    ColumnId::Download,
     ColumnId::Wave,
     ColumnId::Colour,
     ColumnId::Title,
@@ -390,6 +467,8 @@ pub enum TableView {
     Library,
     /// A folder on disk.
     Explorer,
+    /// A bucket source's tracks.
+    Bucket,
     Playlist,
     Smart,
     Crate,
@@ -423,6 +502,7 @@ impl TableView {
                 &[Index, Status, Wave, Title, Artist, Bpm, Key, Time]
             }
             TableView::Duplicates => &[Status, Title, Artist, Bpm, Time, File],
+            TableView::Bucket => &[Status, Download, Wave, Title, Artist, Genre, Bpm, Key, Time],
             _ => &[Status, Wave, Title, Artist, Bpm, Key, Time],
         };
         TableState {
@@ -431,6 +511,7 @@ impl TableView {
             filters: vec![],
             sized: BTreeSet::new(),
             fitted: 0,
+            download_offered: false,
         }
     }
 }
@@ -444,6 +525,9 @@ pub enum Filter {
     Status(BTreeSet<Status>),
     /// Any of these colours (`None`: no colour).
     Colour(BTreeSet<Option<u32>>),
+    /// Any of these values, whole (as a bucket pane's Artist and Genre lists pick
+    /// them); a genre matches one of a track's several.
+    Values(BTreeSet<String>),
 }
 
 impl Filter {
@@ -452,6 +536,7 @@ impl Filter {
             Filter::Text(s) => s.trim().is_empty(),
             Filter::Status(s) => s.is_empty(),
             Filter::Colour(s) => s.is_empty(),
+            Filter::Values(s) => s.is_empty(),
         }
     }
 
@@ -489,6 +574,11 @@ impl Filter {
                     })
                     .collect(),
             ),
+            Filter::Values(set) => Expr::Or(
+                set.iter()
+                    .map(|s| Expr::Cmp(field, Op::Eq, Value::Text(s.to_lowercase())))
+                    .collect(),
+            ),
         })
     }
 
@@ -506,6 +596,7 @@ impl Filter {
                 .map(|c| colour_name(*c))
                 .collect::<Vec<_>>()
                 .join(" or "),
+            Filter::Values(set) => set.iter().cloned().collect::<Vec<_>>().join(" or "),
         }
     }
 }
@@ -527,6 +618,9 @@ pub struct TableState {
     /// Bumped by "Fit columns to contents", so egui forgets the dragged widths.
     #[serde(skip)]
     pub fitted: u32,
+    /// The download column was put in once, when the library first had bucket
+    /// tracks ([`TableState::offer_download`]): taken out since, it stays out.
+    pub download_offered: bool,
 }
 
 impl Default for TableState {
@@ -536,6 +630,25 @@ impl Default for TableState {
 }
 
 impl TableState {
+    /// The library has bucket tracks: show which are downloaded, by putting the
+    /// download column in (after the status, or first) if it isn't there. Once: the
+    /// user may take it out again.
+    pub fn offer_download(&mut self) {
+        if std::mem::replace(&mut self.download_offered, true) {
+            return;
+        }
+        if self.columns.iter().any(|c| c.0 == ColumnId::Download) {
+            return;
+        }
+        let at = self
+            .columns
+            .iter()
+            .position(|c| c.0 == ColumnId::Status)
+            .map_or(0, |i| i + 1);
+        self.columns
+            .insert(at, (ColumnId::Download, def(ColumnId::Download).width));
+    }
+
     /// The sort for `core::query` (empty: the list's own order).
     pub fn sort(&self) -> Sort {
         match self.sort {
@@ -572,8 +685,27 @@ impl TableState {
             .map(|(_, f)| f)
     }
 
+    /// The values a column's [`Filter::Values`] picks (empty: it hasn't one).
+    pub fn values(&self, c: ColumnId) -> BTreeSet<String> {
+        match self.filter_of(c) {
+            Some(Filter::Values(set)) => set.clone(),
+            _ => BTreeSet::new(),
+        }
+    }
+
+    /// Show only the rows whose column is `value`, whole (`None`: stop filtering by it).
+    pub fn pick_value(&mut self, c: ColumnId, value: Option<String>) {
+        self.filters.retain(|(id, _)| *id != c);
+        if let Some(v) = value {
+            self.filters.push((c, Filter::Values([v].into())));
+        }
+    }
+
     /// The column's filter, made (empty, of the right kind) if it hasn't one.
     pub fn filter_mut(&mut self, c: ColumnId) -> &mut Filter {
+        // Values all let go of: the column's own kind again, to type in.
+        self.filters
+            .retain(|(id, f)| !(*id == c && matches!(f, Filter::Values(s) if s.is_empty())));
         if let Some(i) = self.filters.iter().position(|(id, _)| *id == c) {
             return &mut self.filters[i].1;
         }
@@ -731,47 +863,26 @@ impl TrackTable<'_> {
             auto.contains_key(&c) && !state.sized.contains(&c)
         });
         // Kept as they are while a column is dragged: a new layout would end the drag.
+        // So is which columns are sized by hand, for what the table is to egui
+        // (below): the first drag of a column makes it one, and a table that became
+        // another one halfway would lose the drag.
         let keep = ui.id().with((id, "filled"));
         let dragging = ui.input(|i| i.pointer.primary_down());
-        let shown: Vec<(ColumnId, f32)> = match ui.data(|d| d.get_temp(keep)) {
+        type Kept = (Vec<(ColumnId, f32)>, BTreeSet<ColumnId>);
+        let (shown, sized): Kept = match ui.data(|d| d.get_temp::<Kept>(keep)) {
             Some(old) if dragging => old,
             _ => {
-                ui.data_mut(|d| d.insert_temp(keep, filled.clone()));
-                filled
+                let now = (filled, state.sized.clone());
+                ui.data_mut(|d| d.insert_temp(keep, now.clone()));
+                now
             }
         };
         // A different set of columns is a different table to egui (its saved widths
         // are by position), and so are new fitted widths, so they take effect.
         let salt: Vec<(ColumnId, u32)> = shown
             .iter()
-            .map(|&(c, w)| {
-                (
-                    c,
-                    if state.sized.contains(&c) {
-                        0
-                    } else {
-                        w as u32
-                    },
-                )
-            })
+            .map(|&(c, w)| (c, if sized.contains(&c) { 0 } else { w as u32 }))
             .collect();
-        let mut table = TableBuilder::new(ui)
-            .id_salt((id, salt, state.fitted))
-            .striped(true)
-            .sense(Sense::click_and_drag())
-            .cell_layout(egui::Layout::left_to_right(Align::Center));
-        for &(c, w) in &shown {
-            let d = def(c);
-            table = table.column(if d.fixed {
-                Column::exact(d.width)
-            } else {
-                Column::initial(w).at_least(24.0).resizable(true).clip(true)
-            });
-        }
-        if let Some(r) = scroll_to {
-            table = table.scroll_to_row(r, Some(Align::Center));
-        }
-
         let mut header_click: Option<ColumnId> = None;
         let mut widths: Vec<(ColumnId, f32)> = vec![];
         let mut acts: Vec<RowAct> = vec![];
@@ -782,89 +893,121 @@ impl TrackTable<'_> {
         let row_height = row_height;
         let state_now = state.clone();
         let mut menu_state: Option<TableState> = None;
-        let body = table
-            .header(20.0, |mut h| {
-                for &(c, _) in &shown {
-                    // The column's width (not the header's contents').
-                    let mut col_w = 0.0;
-                    h.col(|ui| {
-                        col_w = ui.max_rect().width();
-                        let r =
-                            ui.interact(ui.max_rect(), ui.id().with(("header", c)), Sense::click());
-                        header_label(ui, c, &state_now);
-                        if r.clicked() {
-                            header_click = Some(c);
-                        }
-                        r.on_hover_cursor(egui::CursorIcon::PointingHand)
-                            .context_menu(|ui| {
-                                let s = menu_state.get_or_insert_with(|| state_now.clone());
-                                header_menu(ui, c, s, available, v);
-                            });
+        // Wider than its pane (columns dragged out, or more of them than fit at
+        // their narrowest), it scrolls across, with a bar along the bottom.
+        let area = egui::ScrollArea::horizontal()
+            .id_salt((id, "across"))
+            .auto_shrink(false)
+            .show(ui, |ui| {
+                let mut table = TableBuilder::new(ui)
+                    .id_salt((id, salt, state.fitted))
+                    .striped(true)
+                    .sense(Sense::click_and_drag())
+                    .cell_layout(egui::Layout::left_to_right(Align::Center));
+                for &(c, w) in &shown {
+                    let d = def(c);
+                    table = table.column(if d.fixed {
+                        Column::exact(d.width)
+                    } else {
+                        Column::initial(w).at_least(24.0).resizable(true).clip(true)
                     });
-                    widths.push((c, col_w));
                 }
-            })
-            .body(|body| {
-                body.rows(row_height, rows.len(), |mut row| {
-                    let i = row.index();
-                    let tid = rows[i];
-                    let Some(t) = v.lib.get(tid) else { return };
-                    row.set_selected(show_selection && sel.contains(tid));
-                    let loaded_on = v.loaded.iter().find(|l| l.0 == tid).map(|l| l.1);
-                    for &(c, _) in &shown {
-                        row.col(|ui| {
-                            let mut cell = Cell {
-                                t,
-                                v: *v,
-                                media: &mut *media,
-                                score: scores.and_then(|s| s.get(&tid)),
-                                row: i,
-                                two_lines,
-                                sel,
-                                rows,
-                                out: &mut *out,
-                            };
-                            (def(c).cell)(ui, &mut cell);
+                if let Some(r) = scroll_to {
+                    table = table.scroll_to_row(r, Some(Align::Center));
+                }
+
+                let body = table
+                    .header(20.0, |mut h| {
+                        for &(c, _) in &shown {
+                            // The column's width (not the header's contents').
+                            let mut col_w = 0.0;
+                            h.col(|ui| {
+                                col_w = ui.max_rect().width();
+                                let r = ui.interact(
+                                    ui.max_rect(),
+                                    ui.id().with(("header", c)),
+                                    Sense::click(),
+                                );
+                                header_label(ui, c, &state_now);
+                                if r.clicked() {
+                                    header_click = Some(c);
+                                }
+                                r.on_hover_cursor(egui::CursorIcon::PointingHand)
+                                    .context_menu(|ui| {
+                                        let s = menu_state.get_or_insert_with(|| state_now.clone());
+                                        header_menu(ui, c, s, available, v);
+                                    });
+                            });
+                            widths.push((c, col_w));
+                        }
+                    })
+                    .body(|body| {
+                        body.rows(row_height, rows.len(), |mut row| {
+                            let i = row.index();
+                            let tid = rows[i];
+                            let Some(t) = v.lib.get(tid) else { return };
+                            row.set_selected(show_selection && sel.contains(tid));
+                            // No highlight for the row under the mouse: it flickers down the
+                            // list as the pointer crosses it, and says nothing (the selection
+                            // and the tracks on the decks have their own marks).
+                            row.set_hovered(false);
+                            let loaded_on = v.loaded.iter().find(|l| l.0 == tid).map(|l| l.1);
+                            for &(c, _) in &shown {
+                                row.col(|ui| {
+                                    let mut cell = Cell {
+                                        t,
+                                        v: *v,
+                                        media: &mut *media,
+                                        score: scores.and_then(|s| s.get(&tid)),
+                                        row: i,
+                                        two_lines,
+                                        sel,
+                                        rows,
+                                        out: &mut *out,
+                                    };
+                                    (def(c).cell)(ui, &mut cell);
+                                });
+                            }
+                            let resp = row.response();
+                            row_rects.push((i, resp.rect));
+                            if let Some(d) = loaded_on {
+                                outlines.push((resp.rect, THEME.deck_colour(d)));
+                            }
+                            if resp.clicked() {
+                                let m = resp.ctx.input(|i| i.modifiers);
+                                acts.push(RowAct::Click(
+                                    tid,
+                                    Mods {
+                                        shift: m.shift,
+                                        command: m.command,
+                                    },
+                                ));
+                            }
+                            if resp.double_clicked() {
+                                out.push(LibraryCmd::Load(tid).into());
+                            }
+                            if resp.secondary_clicked() {
+                                acts.push(RowAct::RightClick(tid));
+                            }
+                            if resp.drag_started() {
+                                acts.push(RowAct::Drag(tid));
+                            }
+                            if resp.dragged() {
+                                resp.ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+                            }
+                            resp.context_menu(|ui| {
+                                let ids = if sel.contains(tid) {
+                                    sel.in_order(rows)
+                                } else {
+                                    vec![tid]
+                                };
+                                track_menu(ui, &ids, v, menu, out);
+                            });
                         });
-                    }
-                    let resp = row.response();
-                    row_rects.push((i, resp.rect));
-                    if let Some(d) = loaded_on {
-                        outlines.push((resp.rect, THEME.deck_colour(d)));
-                    }
-                    if resp.clicked() {
-                        let m = resp.ctx.input(|i| i.modifiers);
-                        acts.push(RowAct::Click(
-                            tid,
-                            Mods {
-                                shift: m.shift,
-                                command: m.command,
-                            },
-                        ));
-                    }
-                    if resp.double_clicked() {
-                        out.push(LibraryCmd::Load(tid).into());
-                    }
-                    if resp.secondary_clicked() {
-                        acts.push(RowAct::RightClick(tid));
-                    }
-                    if resp.drag_started() {
-                        acts.push(RowAct::Drag(tid));
-                    }
-                    if resp.dragged() {
-                        resp.ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
-                    }
-                    resp.context_menu(|ui| {
-                        let ids = if sel.contains(tid) {
-                            sel.in_order(rows)
-                        } else {
-                            vec![tid]
-                        };
-                        track_menu(ui, &ids, v, menu, out);
                     });
-                });
-            });
-        let area = body.inner_rect;
+                body.inner_rect
+            })
+            .inner;
         // The tracks on a player: outlined in its colour, over the rows.
         let p = ui.painter().with_clip_rect(area);
         for (rect, colour) in outlines {
@@ -1085,6 +1228,15 @@ fn header_menu(ui: &mut Ui, c: ColumnId, s: &mut TableState, available: &[Column
                     });
                 }
             }
+            Filter::Values(set) => {
+                // Picked in the bucket's pane: here they can only be let go of.
+                for value in set.clone() {
+                    let mut on = true;
+                    if ui.checkbox(&mut on, &value).changed() {
+                        set.remove(&value);
+                    }
+                }
+            }
         }
         if s.filter_of(c).is_some() && ui.button("Clear this filter").clicked() {
             s.filters.retain(|(id, _)| *id != c);
@@ -1296,9 +1448,9 @@ fn bpm_cell(ui: &mut Ui, c: &mut Cell) {
             egui::Label::new(if t.has_grid() { text } else { text.italics() }).selectable(false),
         )
         .on_hover_text(if t.analysed() {
-            "Analysed"
+            "From the detailed analysis, or a grid fixed by hand or imported"
         } else if t.quick() {
-            "From the quick grid (not fully analysed)"
+            "From the quick grid"
         } else {
             "From the file's tag (not analysed)"
         });
@@ -1469,6 +1621,30 @@ mod tests {
         );
         // Nothing to grow: left as it is.
         assert_eq!(fill(&natural, 900.0, |_| false), natural);
+    }
+
+    #[test]
+    fn picked_values_filter_whole_and_can_be_let_go_of() {
+        let mut s = TableView::Bucket.default_state();
+        s.pick_value(ColumnId::Genre, Some("Deep House".into()));
+        s.pick_value(ColumnId::Artist, Some("Daft".into()));
+        assert_eq!(s.values(ColumnId::Genre), ["Deep House".to_string()].into());
+        let is = |f, v: &str| Expr::Or(vec![Expr::Cmp(f, Op::Eq, Value::Text(v.into()))]);
+        let want = Expr::And(vec![
+            is(Field::Genre, "deep house"),
+            is(Field::Artist, "daft"),
+        ]);
+        assert_eq!(s.filter(), Ok(want));
+        // Picking another replaces it; "Any" drops it.
+        s.pick_value(ColumnId::Artist, Some("Someone".into()));
+        assert_eq!(s.values(ColumnId::Artist), ["Someone".to_string()].into());
+        s.pick_value(ColumnId::Artist, None);
+        assert!(s.values(ColumnId::Artist).is_empty());
+        // Unticked in the header: typing a filter there works again.
+        if let Filter::Values(set) = s.filter_mut(ColumnId::Genre) {
+            set.clear();
+        }
+        assert!(matches!(s.filter_mut(ColumnId::Genre), Filter::Text(_)));
     }
 
     #[test]

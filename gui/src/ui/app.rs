@@ -60,7 +60,7 @@ pub struct EarshotApp {
     ctx: egui::Context,
     /// The window kept to the screen, and the UI size applied.
     window: super::window::WindowFit,
-    /// How the window was divided last frame (`layout::shell`).
+    /// What the window showed last frame (`views::shell`).
     shell: super::layout::Shell,
     /// The part of the window that was divided: between the bars.
     shell_rect: egui::Rect,
@@ -95,6 +95,8 @@ pub struct EarshotApp {
     /// "Do you really want to quit?" is showing; and the user said yes.
     asking_quit: bool,
     quitting: bool,
+    /// "Remove from the library? Delete the files too?" is showing, for these.
+    asking_remove: Option<(Vec<i64>, bool)>,
     /// Each player's track and the list it was loaded from, by `DeckId::index()`.
     loaded_from: [Option<(i64, LoadedFrom)>; session::SLOTS],
     /// When each deck's load button was last pressed, for a double tap (instant
@@ -106,19 +108,36 @@ pub struct EarshotApp {
     midi_ports: Vec<String>,
     /// The open MIDI inputs, each with its device's USB id and the mapping it got.
     midi_devices: Vec<midi::Port>,
+    /// Every MIDI device plugged in, opened or not (`midi::watch` keeps it current):
+    /// the MIDI pill offers them, when there's more than one.
+    midi_found: Vec<midi::Found>,
     /// Every mapping there is (its key and name), for the MIDI pill's list.
     mappings: Vec<(String, String)>,
     /// Send track ids here to load their cover art.
     art_loader: crate::core::background::Mailbox<i64>,
-    /// Nudge after a scan: works out audio hashes the files' tags didn't have.
-    hasher: library::Hasher,
-    /// Gives new tracks their quick grid, if the setting says to.
-    quick: library::QuickAnalyser,
+    /// The library's own work on tracks, one queue for all of it (`core::work`):
+    /// first analysis, tags written into files, hashing, the downloads' room.
+    work: crate::core::work::Work,
     /// The tempo lock tool, and its tab's A/B player.
     tempo_lock: TempoLock,
     listener: tempo_lock::Listener,
     /// The stems tool (its own background worker).
     stems: crate::core::stems::Stems,
+    /// Bucket sources: their keys, their downloads' cache (`core::bucket`).
+    buckets: crate::core::bucket::Buckets,
+    /// The crates, playlists and folders whose bucket tracks are kept downloaded.
+    offline: std::collections::HashSet<CollectionId>,
+    /// Bucket tracks already asked to be downloaded for those, so one that fails
+    /// isn't asked for again with every change to the library.
+    offline_asked: std::collections::HashSet<String>,
+    /// Buckets being read through that the user didn't ask to be (at startup): a
+    /// failure is logged, not shown (there may just be no connection).
+    /// Which buckets are being read through, and what's waiting to go up to each:
+    /// the one copy, read by the upload queue and (in the `CoreView`) the panes.
+    /// What's waiting to be uploaded to buckets, and when it goes.
+    /// The computer is online (`core::online`). While it isn't, bucket tracks that
+    /// aren't downloaded are left out of the lists.
+    online: bool,
 
     // ---- core state the UI holds ---------------------------------------------------------
     /// The library, collections and play history: the domain state the panes read.
@@ -342,10 +361,20 @@ impl EarshotApp {
             let sink = sink.clone();
             crate::core::drives::watch(drives_stop.0.clone(), move |d| sink(Event::Drives(d)));
         }
+        // Controllers plugged in and pulled out.
+        if watching && services.midi {
+            let sink = sink.clone();
+            midi::watch(drives_stop.0.clone(), move |f| sink(Event::MidiDevices(f)));
+        }
+        // Whether the computer is online (a test says: it's taken to be until then).
+        let online = !watching || crate::core::online::online();
+        if watching {
+            let sink = sink.clone();
+            crate::core::online::watch(drives_stop.0.clone(), move |on| sink(Event::Online(on)));
+        }
         let analyser =
             Analyser::start(sink.clone(), player.clone(), store.clone(), services.worker);
-        let hasher = library::start_hasher(store.clone());
-        let quick = library::start_quick_analyser(store.clone());
+        let work = crate::core::work::Work::start(store.clone());
         let folders = &services.folders;
         let keymap_path = folders.config.join(keymap::FILE_NAME);
         let (keymap, keymap_origin) = keymap::load_user(&keymap_path, spell_key);
@@ -358,7 +387,7 @@ impl EarshotApp {
                 store.clone(),
                 Arc::new(move |e| sink(Event::TempoLock(e))),
                 &folders.cache,
-                Some(hasher.clone()),
+                Some(work.clone()),
             )
         };
         crate::core::stems::init(
@@ -379,6 +408,19 @@ impl EarshotApp {
                 Arc::new(move |e| sink(Event::Stems(e))),
             )
         };
+        let buckets = {
+            let sink = sink.clone();
+            crate::core::bucket::Buckets::new(
+                store.clone(),
+                &folders.cache,
+                (settings.s3_cache_gb.max(0.0) * 1e9) as u64,
+                services.secrets.clone(),
+                jobs.clone(),
+                work.clone(),
+                Arc::new(move |e| sink(Event::Bucket(e))),
+            )
+        };
+        buckets.reconcile_at_start();
         let art_loader = library::start_art_loader(store.reader.clone(), sink.clone());
         let lib = Arc::new(Library { store, analyser });
         let mut prefs: UiPrefs = cc
@@ -420,18 +462,23 @@ impl EarshotApp {
             load_taps: Default::default(),
             notices: Notices::default(),
             asking_quit: false,
+            asking_remove: None,
             quitting: false,
             null_audio: services.null_audio,
             midi: Midi::default(),
             midi_ports: vec![],
             midi_devices: vec![],
+            midi_found: vec![],
             mappings: vec![],
             art_loader,
-            hasher,
-            quick,
+            work,
             tempo_lock,
             listener: Default::default(),
             stems,
+            buckets,
+            offline: settings.s3_offline.iter().copied().collect(),
+            offline_asked: Default::default(),
+            online,
             index: LibraryIndex::default(),
             collections: Collections::default(),
             history: History::default(),
@@ -513,7 +560,25 @@ impl EarshotApp {
             );
         }
         app.restore_flow();
-        app.rescan();
+        // What's new or changed in the music folders and the buckets, unless that's
+        // been turned off (Settings > Analysis).
+        let scan = app.settings.scan_at_start;
+        if scan {
+            app.rescan();
+        } else if let Ok(tracks) = app.lib.store.reader.library() {
+            app.store_event(StoreEvent::Library(tracks));
+        }
+        // The buckets are listed again too: quietly, as there may be no connection.
+        app.sources = app.lib.store.reader.sources().unwrap_or_default();
+        app.buckets.set_sources(&app.sources);
+        // What was waiting to be uploaded when the app last closed goes once its
+        // bucket has been read through (or after the usual wait, if it can't be).
+        let waiting = app.lib.store.reader.unsent().unwrap_or_default();
+        app.unsent_changed(waiting, None);
+        app.buckets.set_online(app.online);
+        if scan {
+            app.scan_buckets(true);
+        }
         // Sources' path rules whose folders have gone are dropped: the next read
         // looks for those files again.
         for mut s in app.lib.store.reader.sources().unwrap_or_default() {
@@ -622,18 +687,38 @@ impl EarshotApp {
                 && l.control
                     == crate::core::bus::Control::Master(earshot_engine::MasterParam::HeadMix)
         });
+        eprintln!(
+            "[init] headphones: {}",
+            if on {
+                "the cued decks only (the controller blends in the master itself)"
+            } else {
+                "earshot blends the cued decks and the master"
+            }
+        );
         self.dispatch(Command::Mixer(
             crate::core::command::MixerCmd::PhonesCueOnly(on),
         ));
     }
 
-    /// (Re)open every MIDI input, e.g. after plugging the controller in.
+    /// (Re)open the controller's MIDI ports: the one chosen (the MIDI pill) if it's
+    /// plugged in, else the first with a mapping. At startup, and when the user asks
+    /// (Reconnect MIDI, a mapping picked).
     #[track_caller]
     fn connect_midi(&mut self) {
         eprintln!(
             "[init] MIDI: connecting (asked from {})",
             std::panic::Location::caller()
         );
+        self.midi_found = midi::found();
+        let device = self.controller_to_use().map(str::to_owned);
+        self.connect_controller(device);
+    }
+
+    /// Use the MIDI device `device` (a `controllers::device_key`) as the controller,
+    /// or none: its ports opened (any others closed), its mapping and lights set up,
+    /// and the audio moved to its sound card (or back to the computer's own).
+    fn connect_controller(&mut self, device: Option<String>) {
+        let was = self.midi_ports.clone();
         // Close the old ports first so they can be reopened.
         self.midi = Midi::default();
         let lane = self.player.lock().unwrap().midi.clone();
@@ -646,6 +731,8 @@ impl EarshotApp {
             let key = crate::core::controllers::device_key(port, usb);
             store.find(port, usb, chosen.get(&key).map(String::as_str))
         };
+        // (No device: a key no port has, so none is opened.)
+        let only = Some(device.unwrap_or_default());
         (self.midi, self.midi_devices) = midi::connect_all(
             &self.sink,
             &lane,
@@ -653,6 +740,7 @@ impl EarshotApp {
             &self.lights_monitor,
             &self.midi_route,
             &choose,
+            only.as_deref(),
         )
         .unwrap_or_else(|e| {
             eprintln!("MIDI: {e}");
@@ -670,12 +758,87 @@ impl EarshotApp {
         self.panels
             .controller
             .set_active(self.midi_devices.iter().find_map(|p| p.mapping.clone()));
-        // A controller with a sound card came or went: play to it, or stop.
-        if self
+        // The controller came, went or changed: open the audio again, so it plays to
+        // the output chosen for it (the controller's own sound card, when that's
+        // back), or off one that has gone. On Linux the controller's card is found
+        // from its MIDI port; elsewhere the output is the one picked in the Audio
+        // settings, which is only looked for when the audio opens. (Not at startup,
+        // before there's audio: it opens once the controller is ready.)
+        let card_changed = self
             .controller
-            .set(controller_audio::find(&self.midi_ports))
-        {
+            .set(controller_audio::find(&self.midi_ports));
+        let running = self.player.lock().unwrap().engine.is_some();
+        if card_changed || (running && was != self.midi_ports) {
             self.reopen_audio();
+        }
+    }
+
+    /// Which of the MIDI devices plugged in is the controller to use (`midi::pick`).
+    fn controller_to_use(&self) -> Option<&str> {
+        let store = crate::core::controllers::Store::new(self.panels.controller.mine.clone());
+        let chosen = &self.prefs.controller_mappings;
+        midi::pick(
+            self.prefs.controller_chosen.as_deref(),
+            &self.midi_found,
+            |f| {
+                let usb = f.key.strip_prefix("usb:");
+                store
+                    .find(&f.name, usb, chosen.get(&f.key).map(String::as_str))
+                    .is_some()
+            },
+        )
+    }
+
+    /// A deck is playing.
+    fn any_playing(&self) -> bool {
+        self.frame
+            .snap
+            .as_ref()
+            .is_some_and(|sh| sh.live().iter().any(|d| d.playing))
+    }
+
+    /// A MIDI device was plugged in or pulled out (`midi::watch`). Nothing is
+    /// switched by itself, with one exception:
+    ///
+    /// - The controller in use has gone: earshot goes to having no controller (its
+    ///   ports closed, the audio back on the computer's own output). Its ports and
+    ///   sound card went with it, so there's nothing to keep. Another device that's
+    ///   plugged in isn't taken up in its place.
+    /// - Anything else (a device plugged in, one that isn't in use pulled out): the
+    ///   MIDI pill's list is brought up to date, and that's all. The user picks a
+    ///   controller there (`AppCmd::UseController`).
+    fn midi_devices_changed(&mut self, found: Vec<midi::Found>) {
+        if found == self.midi_found {
+            return;
+        }
+        eprintln!(
+            "MIDI: devices now {:?}",
+            found.iter().map(|f| f.label()).collect::<Vec<_>>()
+        );
+        // The ones that weren't there before, to say so.
+        let new: Vec<String> = found
+            .iter()
+            .filter(|f| !self.midi_found.iter().any(|was| was.key == f.key))
+            .map(|f| f.label().to_owned())
+            .collect();
+        self.midi_found = found;
+        // (By its port's name: plugged in again it's another port.)
+        let gone = self
+            .midi_devices
+            .iter()
+            .any(|open| !self.midi_found.iter().any(|f| f.name == open.name));
+        if gone {
+            self.notify(
+                notice::Level::Warning,
+                "The controller was unplugged: earshot is on the computer's own output.",
+            );
+            return self.connect_controller(None);
+        }
+        if let Some(name) = new.first() {
+            self.notify(
+                notice::Level::Info,
+                format!("{name} is plugged in: pick it in the MIDI pill to use it."),
+            );
         }
     }
 
@@ -914,6 +1077,19 @@ impl EarshotApp {
         match cmd {
             Command::View(v) => self.view_cmd(v),
             Command::App(AppCmd::ReconnectMidi) => self.connect_midi(),
+            Command::App(AppCmd::UseController(device)) => {
+                if self.any_playing() {
+                    self.notify(
+                        notice::Level::Warning,
+                        "Stop the decks to change controller: the audio moves to its sound card.",
+                    );
+                } else {
+                    eprintln!("MIDI: {device} is the controller from now on");
+                    self.prefs.controller_chosen = Some(device.clone());
+                    self.midi_found = midi::found();
+                    self.connect_controller(Some(device));
+                }
+            }
             Command::App(AppCmd::UseMapping { device, mapping }) => {
                 eprintln!("MIDI: {device} uses mapping {mapping} from now on");
                 self.prefs.controller_mappings.insert(device, mapping);
@@ -1011,6 +1187,18 @@ impl EarshotApp {
                     .store
                     .send(settings::save(settings::QUICK_ANALYSE_NEW, &on));
             }
+            Command::App(AppCmd::ScanAtStart(on)) => {
+                self.settings.scan_at_start = on;
+                self.lib
+                    .store
+                    .send(settings::save(settings::SCAN_AT_START, &on));
+            }
+            Command::App(AppCmd::OnRemove(to)) => {
+                self.settings.on_remove = to;
+                self.lib
+                    .store
+                    .send(settings::save(settings::ON_REMOVE, &to));
+            }
             Command::App(AppCmd::ReloadKeymap) => self.reload_keymap(),
             Command::App(AppCmd::DismissNotice(id)) => self.notices.dismiss(id),
             Command::App(c @ (AppCmd::CountStale | AppCmd::QueueStale)) => {
@@ -1066,6 +1254,7 @@ impl EarshotApp {
             }
             Command::Library(c) => self.library_cmd(c),
             Command::External(c) => self.external_cmd(c),
+            Command::Bucket(c) => self.bucket_cmd(c),
             Command::Export(c) => self.export_cmd(c),
             Command::TempoLock(TempoLockCmd::Listen { version, at }) => self.listen(version, at),
             Command::TempoLock(c) => self.tempo_lock.run(c),
@@ -1266,8 +1455,21 @@ impl EarshotApp {
             ViewCmd::Source(s) => {
                 self.prefs.layout_mut().source = s;
                 self.panels.library.level = Level::Sources;
+                // A bucket's icon: its tracks are what the list shows.
+                if let Some(crate::core::view::Source::Bucket(id)) = s
+                    && let Some(url) = self
+                        .sources
+                        .iter()
+                        .find(|b| b.id == id)
+                        .and_then(|b| b.bucket_url())
+                {
+                    let lib = &mut self.panels.library;
+                    lib.browser.set_scope(Scope::Folder(url));
+                    lib.external.close();
+                }
             }
             ViewCmd::Aside(a) => self.prefs.layout_mut().aside = a,
+            ViewCmd::CuesPane(open) => self.prefs.layout_mut().cues = open,
             ViewCmd::Tool(t) => self.prefs.layout_mut().tool = t,
             ViewCmd::ToggleModal(m) => {
                 // Counted again each time the settings open.
@@ -1296,6 +1498,7 @@ impl EarshotApp {
                     Region::Source => sizes.source = size,
                     Region::Aside => sizes.aside = size,
                     Region::FlowLibrary => sizes.flow_library = size,
+                    Region::Cues => sizes.cues = size,
                 }
             }
         }
@@ -1369,6 +1572,7 @@ impl EarshotApp {
             Pane::Suggest => lib.browser.focused(),
             _ => lib.focused_track(flow),
         };
+        let activity = self.buckets.activity();
         let view = CoreView {
             lib: &self.index,
             history: &self.history,
@@ -1378,6 +1582,8 @@ impl EarshotApp {
             drives: &self.drives,
             uses: &self.uses,
             loaded: &[],
+            offline: &self.offline,
+            buckets: &activity,
         };
         lib.suggest.refresh(&view, &decks, selected);
     }
@@ -1408,6 +1614,7 @@ impl EarshotApp {
                 self.prefs.decks().len(),
             );
         }
+        let activity = self.buckets.activity();
         let mut cx = Cx {
             core: CoreView {
                 lib: &self.index,
@@ -1418,6 +1625,8 @@ impl EarshotApp {
                 drives: &self.drives,
                 uses: &self.uses,
                 loaded: &loaded,
+                offline: &self.offline,
+                buckets: &activity,
             },
             engine: &self.frame,
             theme: &THEME,
@@ -1446,6 +1655,7 @@ impl EarshotApp {
                         .as_ref()
                         .and_then(|c| Some((c.id.as_str(), self.controller.error.as_deref()?))),
                     midi_devices: &self.midi_devices,
+                    midi_found: &self.midi_found,
                     mappings: &self.mappings,
                     analysis: &self.analysis,
                     jobs: &jobs,
@@ -1456,6 +1666,11 @@ impl EarshotApp {
                     },
                     undo: self.edits.next_undo().map(|e| e.label()),
                     redo: self.edits.next_redo().map(|e| e.label()),
+                    selected: self.panels.library.browser.selected(),
+                    edit_blocked: crate::ui::panels::status::edit_blocked(
+                        &self.index,
+                        &self.panels.library.browser.selected(),
+                    ),
                 }
                 .ui(ui, &mut cx)
             });
@@ -1492,11 +1707,16 @@ impl EarshotApp {
             mode: self.prefs.mode,
             analysis: AnalysisEnv {
                 quick_new: self.settings.quick_analyse_new,
+                scan_at_start: self.settings.scan_at_start,
+                on_remove: self.settings.on_remove,
                 workers: self.background_workers,
                 cores: analysis::cores(),
                 stale: &self.stale,
                 stems_cache_gb: self.settings.stems_cache_gb,
                 stems_used: crate::core::stems::usage(),
+                s3_cache_gb: self.settings.s3_cache_gb,
+                s3_used: self.buckets.cache.usage(),
+                buckets: self.sources.iter().any(|s| s.kind.is_bucket()),
             },
             keymap_file: KeymapEnv {
                 path: &self.keymap_path,
@@ -1592,6 +1812,7 @@ impl eframe::App for EarshotApp {
             .is_some_and(|sh| sh.live().iter().any(|d| d.playing));
         self.lib.analyser.set_playing(playing);
         self.confirm_quit(ctx);
+        self.remove_dialog(ctx);
         self.keyboard(ctx);
         input::full_screen_key(ctx);
         self.window.fit(ctx, self.prefs.ui_scale);
@@ -1653,6 +1874,7 @@ fn store_sink(sink: &Sink) -> EventSink {
     Arc::new(move |e| sink(Event::Store(e)))
 }
 
+mod bucket_ops;
 mod edits;
 mod events;
 mod export_ops;
@@ -1663,6 +1885,7 @@ mod frame;
 mod input;
 mod library_ops;
 mod preview;
+pub(crate) mod remove;
 mod sampler;
 mod tempo_lock;
 #[cfg(test)]

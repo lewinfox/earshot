@@ -1,6 +1,7 @@
 //! Prepare: the same decks as Perform across the top, then the tool tabs (what we're
 //! doing to the target track: the deck picked in the top bar), each with the library
-//! on its left: `| library | tool |` (Flow adds its suggestions on the right).
+//! on its left: `| library | tool |` (Flow adds its suggestions on the right; Cues
+//! is the library with the cue list opening from the right).
 //!
 //! To add a tool: a variant of `core::view::Tool`, an entry in [`TOOLS`] and an arm
 //! in [`tool`].
@@ -10,15 +11,25 @@ use egui::Ui;
 use super::perform::decks_rows;
 use super::{Panels, body, pane_frame, tab_bar};
 use crate::core::command::ViewCmd;
+use crate::core::view::Region;
 use crate::core::view::Tool;
+use crate::ui::flex::{self, Flex, Tui, leaf, row};
+use crate::ui::layout::{BESIDE_MIN_W, CUES_MIN_W, TOOL_MIN_W};
 use crate::ui::panels::deck::CuePane;
 use crate::ui::panels::export::ExportPanel;
 use crate::ui::panels::flow::FlowTab;
 use crate::ui::panels::stems::StemsPanel;
 use crate::ui::panels::tempo_lock::TempoLockPanel;
 use crate::ui::panels::trim::TrimPanel;
-use crate::ui::panels::{Cx, Panel};
-use crate::ui::widgets::{Tab, tool_tabs};
+use crate::ui::panels::{Cx, Panel, RightPanes};
+use crate::ui::widgets::{StackItem, Tab, tool_tabs};
+
+/// The Cues tab's right icon stack.
+const CUES: [StackItem<()>; 1] = [StackItem::new(
+    (),
+    "🏁",
+    "Cues: the target track's memory cues and loops",
+)];
 
 const TOOLS: [Tab<Tool>; 6] = [
     Tab {
@@ -54,16 +65,16 @@ const TOOLS: [Tab<Tool>; 6] = [
     },
 ];
 
-pub fn show(ctx: &egui::Context, panels: &mut Panels, cx: &mut Cx) {
+pub fn show(t: &mut Tui, panels: &mut Panels, cx: &mut Cx) {
     let current = cx.prefs.prepare.tool;
-    decks_rows(ctx, panels, cx, "prepare");
-    tab_bar(ctx, "tools-prepare", cx.theme, |ui| {
-        if let Some(t) = tool_tabs(ui, &TOOLS, current) {
-            cx.send(ViewCmd::Tool(t));
+    decks_rows(t, panels, cx);
+    tab_bar(t, cx.theme, |ui| {
+        if let Some(tl) = tool_tabs(ui, &TOOLS, current) {
+            cx.send(ViewCmd::Tool(tl));
         }
     });
     body(
-        ctx,
+        t,
         egui::Frame::new().fill(cx.theme.bg),
         |ui| match current {
             Tool::Flow => FlowTab {
@@ -71,12 +82,42 @@ pub fn show(ctx: &egui::Context, panels: &mut Panels, cx: &mut Cx) {
                 library: &mut panels.library,
             }
             .ui(ui, cx),
-            _ => {
-                panels.library.show_beside(ui, cx);
-                egui::CentralPanel::default()
-                    .frame(pane_frame(cx.theme))
-                    .show_inside(ui, |ui| tool(ui, current, panels, cx));
+            // `| library | cue list | stack |`
+            Tool::Cues => {
+                let row_w = ui.available_width();
+                let open = cx.prefs.prepare.cues.then_some(());
+                flex::root(ui, "prepare-cues", row(), |t| {
+                    let style = leaf().grow().min_w(BESIDE_MIN_W);
+                    flex::pane(t, style, |ui| {
+                        let frame = egui::Frame::new().fill(cx.theme.bg);
+                        flex::boxed(ui, frame, |ui| panels.library.show(ui, cx, false));
+                    });
+                    let panes = RightPanes {
+                        items: &CUES,
+                        open,
+                        shown: true,
+                        share: cx.prefs.prepare.sizes.cues,
+                        min_w: CUES_MIN_W,
+                        region: Region::Cues,
+                        row: row_w,
+                    };
+                    let target = cx.prefs.target().index();
+                    let picked = panes.show(t, cx, |ui, (), cx| {
+                        CuePane(&mut panels.decks[target]).ui(ui, cx)
+                    });
+                    if let Some(open) = picked {
+                        cx.send(ViewCmd::CuesPane(open.is_some()));
+                    }
+                })
             }
+            // `| library | tool |`
+            _ => flex::root(ui, "prepare-body", row(), |t| {
+                panels.library.show_beside(t, cx);
+                let style = leaf().grow().min_w(TOOL_MIN_W);
+                flex::pane(t, style, |ui| {
+                    flex::boxed(ui, pane_frame(cx.theme), |ui| tool(ui, current, panels, cx))
+                });
+            }),
         },
     );
 }
@@ -84,9 +125,8 @@ pub fn show(ctx: &egui::Context, panels: &mut Panels, cx: &mut Cx) {
 /// A tool's body, right of the library.
 fn tool(ui: &mut Ui, tool: Tool, panels: &mut Panels, cx: &mut Cx) {
     match tool {
-        // Drawn by its own tab.
-        Tool::Flow => {}
-        Tool::Cues => CuePane(&mut panels.decks[cx.prefs.target().index()]).ui(ui, cx),
+        // Drawn by their own tabs.
+        Tool::Flow | Tool::Cues => {}
         Tool::TempoLock => TempoLockPanel {
             tab: &mut panels.tempo_lock,
             roots: &panels.library.browser.folders,

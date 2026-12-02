@@ -177,6 +177,7 @@ pub(super) fn start_with(test: &str, worker: fn(Role, usize) -> WorkerConfig) ->
         null_audio: true,
         worker,
         midi: false,
+        secrets: std::sync::Arc::new(crate::core::bucket::MemorySecrets::default()),
     };
     let mut h = build(test, services);
     h.state_mut()
@@ -472,6 +473,23 @@ fn prepare() {
     settle_until(&mut h, |a| {
         a.cues.get(&id).is_some_and(|c| !c.memories.is_empty())
     });
+    // The cue list opens from the right of the library: its tab closes it and opens
+    // it again, and its edge drags it wider.
+    h.state_mut().dispatch(ViewCmd::Tool(Tool::Cues).into());
+    steps(&mut h, 5);
+    h.get_by_label("MEMORY");
+    render(&mut h, "prepare-cues");
+    h.state_mut().dispatch(ViewCmd::CuesPane(false).into());
+    steps(&mut h, 5);
+    assert!(h.query_by_label("MEMORY").is_none());
+    render(&mut h, "prepare-cues-closed");
+    h.state_mut().dispatch(ViewCmd::CuesPane(true).into());
+    h.state_mut()
+        .dispatch(ViewCmd::Resize(crate::core::view::Region::Cues, 0.4).into());
+    steps(&mut h, 5);
+    h.get_by_label("MEMORY");
+    assert_eq!(h.state().prefs.prepare.sizes.cues, 0.4);
+    render(&mut h, "prepare-cues-wide");
     h.state_mut()
         .dispatch(ViewCmd::ToggleModal(crate::core::view::Modal::Keys).into());
     steps(&mut h, 5);
@@ -1568,6 +1586,65 @@ fn drag(h: &mut H, from: Pos2, to: Pos2, mid: impl FnOnce(&mut H)) {
     h.step();
 }
 
+/// A column's edge follows the pointer as it's dragged, the first time as any other
+/// (the first drag is what makes the column one sized by hand), and stays where
+/// it's let go.
+#[test]
+fn a_columns_edge_follows_the_pointer_from_the_first_drag() {
+    let mut h = start("column-drag");
+    // (Only the library's list: the suggestions have columns of their own.)
+    h.state_mut().dispatch(ViewCmd::Aside(None).into());
+    steps(&mut h, 3);
+    use crate::ui::panels::library::table::{ColumnId, TableView};
+    let sized = |h: &H| {
+        h.state().panels.library.tables.0[&TableView::Library]
+            .sized
+            .contains(&ColumnId::Title)
+    };
+    assert!(!sized(&h));
+    // The edge between Title and Artist.
+    let (title, artist) = (at(&h, "Title"), at(&h, "Artist"));
+    let before = artist.left();
+    let edge = Pos2::new(before - 4.0, title.center().y);
+    let mut during = 0.0;
+    drag(&mut h, edge, edge + egui::vec2(60.0, 0.0), |h| {
+        during = at(h, "Artist").left();
+    });
+    // (A frame behind the pointer, and less the few points before a drag starts.)
+    let moved = during - before;
+    assert!(
+        (40.0..=62.0).contains(&moved),
+        "moved {moved} while dragged"
+    );
+    steps(&mut h, 3);
+    let ended = at(&h, "Artist").left() - before;
+    assert!((40.0..=62.0).contains(&ended), "ended {ended} over");
+    assert!(
+        (ended - moved).abs() < 12.0,
+        "jumped from {moved} to {ended} when let go"
+    );
+    assert!(sized(&h));
+
+    // Dragged wider than the pane has room for, the list scrolls across: the wheel
+    // (sideways) brings the columns on the right into view.
+    render(&mut h, "column-fits");
+    let edge = Pos2::new(at(&h, "Artist").left() - 4.0, title.center().y);
+    drag(&mut h, edge, edge + egui::vec2(900.0, 0.0), |_| {});
+    steps(&mut h, 3);
+    let list = at(&h, "Title");
+    let before = list.left();
+    h.hover_at(list.center() + egui::vec2(0.0, 60.0));
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(-300.0, 0.0),
+        modifiers: Default::default(),
+    });
+    steps(&mut h, 20);
+    render(&mut h, "column-scrolled");
+    let moved = before - at(&h, "Title").left();
+    assert!(moved > 100.0, "scrolled {moved} across");
+}
+
 /// Select two tracks in the library, drag them onto a crate in the Crates source
 /// (with the ghost along the way), then drag a playlist's last row to its top.
 #[test]
@@ -1732,6 +1809,9 @@ fn browsing_with_the_knob() {
     let at = rows.iter().position(|(id, _)| *id == folder).unwrap() as i32;
     nav(&mut h, ViewCmd::Browse(at));
     assert_eq!(lib(&h), (Level::Tree, Some(folder)));
+    // (It's open: pressed, it closes, as a click on it does, and the knob stays.)
+    nav(&mut h, ViewCmd::PaneStep(1));
+    assert_eq!(lib(&h), (Level::Tree, Some(folder)));
     nav(&mut h, ViewCmd::PaneStep(1));
     assert_eq!(lib(&h), (Level::Tree, Some(inner)));
     assert_eq!(showing(&h), Scope::Collection(inner));
@@ -1774,13 +1854,23 @@ fn browsing_with_the_knob() {
     assert_eq!(h.state().prefs.layout().source, Some(Source::Manage));
     nav(&mut h, ViewCmd::PaneStep(-1));
     assert_eq!(lib(&h).0, Level::Sources);
-    // All tracks: into its lists (all of them, then by analysis), not its tracks.
+    // The earshot library: into its lists (all of them, the duplicates, the History,
+    // then by analysis while that's open), not its tracks.
     use crate::ui::panels::library::browser::AllRow;
     nav(&mut h, ViewCmd::Source(Some(Source::AllTracks)));
     nav(&mut h, ViewCmd::PaneStep(1));
     let all = |h: &H| h.state().panels.library.tree_cursor.clone();
     assert_eq!(lib(&h).0, Level::Tree);
     assert_eq!(all(&h), Some(TreeKey::All(AllRow::All)));
+    nav(&mut h, ViewCmd::Browse(1));
+    assert_eq!(all(&h), Some(TreeKey::All(AllRow::Duplicates)));
+    // By analysis is shut: the History is the last row.
+    nav(&mut h, ViewCmd::Browse(5));
+    assert_eq!(all(&h), Some(TreeKey::All(AllRow::History)));
+    assert!(h.query_by_label_contains("Not analysed").is_none());
+    h.get_by_label("By analysis").click();
+    steps(&mut h, 3);
+    h.get_by_label_contains("Not analysed");
     nav(&mut h, ViewCmd::Browse(1));
     assert!(matches!(all(&h), Some(TreeKey::All(AllRow::Status(_)))));
     nav(&mut h, ViewCmd::PaneStep(1));
@@ -1842,6 +1932,44 @@ fn add_to_flow_from_the_track_menu() {
     assert!(!c.linear, "two starting cards: not linked");
 }
 
+/// Add to Playlist ⏵ New playlist, from the track menu in All tracks: the library goes
+/// to the Playlists tab with the new playlist open, picked, and its name ready to type.
+#[test]
+fn a_new_playlist_from_the_track_menu_opens_in_playlists() {
+    use crate::ui::panels::library::browser::Scope;
+    let mut h = start("new-playlist-from-menu");
+    let ids = ids(&h);
+    h.state_mut().dispatch(ViewCmd::Aside(None).into());
+    h.state_mut()
+        .dispatch(ViewCmd::Source(Some(Source::AllTracks)).into());
+    steps(&mut h, 2);
+    h.get_by_label(&title(&h, ids[1])).click_secondary();
+    steps(&mut h, 2);
+    h.get_by_label("Add to Playlist ⏵").click();
+    steps(&mut h, 2);
+    h.get_by_label("New playlist").click();
+    let made = |a: &EarshotApp| {
+        a.collections
+            .children_in(Section::Playlists, None)
+            .into_iter()
+            .find(|c| c.kind == CollectionKind::Playlist)
+            .map(|c| c.id)
+    };
+    settle_until(&mut h, |a| made(a).is_some());
+    steps(&mut h, 3);
+    let id = made(h.state()).unwrap();
+    let a = h.state();
+    assert_eq!(a.prefs.layout().source, Some(Source::Playlists));
+    assert_eq!(a.panels.library.browser.scope(), &Scope::Collection(id));
+    assert_eq!(a.collections.get(id).unwrap().tracks, vec![ids[1]]);
+    // Its name, in the tree, is a field with the focus.
+    assert!(
+        h.ctx.memory(|m| m.focused()).is_some(),
+        "the new playlist's name is ready to type"
+    );
+    render(&mut h, "new-playlist-from-menu");
+}
+
 /// In Prepare, the suggestions' Master is the deck that plays, as in Perform. Then the
 /// suggestions take focus: browsing and "load selected" use them.
 #[test]
@@ -1885,6 +2013,8 @@ fn master_in_prepare_is_the_playing_deck() {
 }
 
 mod audio_watch;
+mod bucket;
+mod controller_hotplug;
 mod cpu_strain;
 mod external;
 mod history;
@@ -1968,6 +2098,7 @@ fn deck_options_survive_a_restart() {
         null_audio: true,
         worker: stand_in,
         midi: false,
+        secrets: std::sync::Arc::new(crate::core::bucket::MemorySecrets::default()),
     };
     let mut h = build("deck-options", services);
     settle_until(&mut h, |a| {
@@ -2709,6 +2840,64 @@ fn a_new_layout_lands_in_one_frame() {
     }
 }
 
+/// Every deck's controls are as big as one of four's, so two decks look as they do
+/// in four: the same controls at the same size, with and without the mixer. (A deck
+/// beside the mixer can be taller than that: its overview takes the rest.)
+#[test]
+fn two_decks_are_as_big_as_four() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = start("as-big-as-four");
+    h.state_mut()
+        .dispatch(ViewCmd::SetMode(Mode::Perform).into());
+    // The decks' CUE buttons: the biggest called CUE (the mixer's are smaller).
+    let cue = |h: &H| {
+        let sizes: Vec<egui::Vec2> = h
+            .query_all_by_label("CUE")
+            .map(|n| n.rect().size())
+            .collect();
+        let big = sizes.iter().map(|s| s.x).fold(0.0, f32::max);
+        sizes
+            .into_iter()
+            .filter(|s| s.x > big - 0.5)
+            .collect::<Vec<_>>()
+    };
+    // The controls row's height: its page tabs span it.
+    let rows = |h: &H| -> Vec<f32> {
+        h.query_all_by_label("Player controls")
+            .map(|n| n.rect().height())
+            .collect()
+    };
+    for size in [vec2(1280.0, 720.0), vec2(1920.0, 1080.0)] {
+        h.set_size(size);
+        for mixer in [true, false] {
+            h.state_mut().dispatch(ViewCmd::ShowMixer(mixer).into());
+            h.state_mut().dispatch(ViewCmd::DeckCount(4).into());
+            steps(&mut h, 6);
+            let four = cue(&h);
+            let four_rows = rows(&h);
+            h.state_mut().dispatch(ViewCmd::DeckCount(2).into());
+            steps(&mut h, 6);
+            let two = cue(&h);
+            let two_rows = rows(&h);
+            let what = format!("{size:?}, mixer {mixer}");
+            assert_eq!((four.len(), two.len()), (4, 2), "{what}");
+            assert!(
+                (two[0].x - four[0].x).abs() < 0.5,
+                "{what}: CUE is {:?} with two decks, {:?} with four",
+                two[0],
+                four[0]
+            );
+            assert_eq!((four_rows.len(), two_rows.len()), (4, 2), "{what}");
+            assert!(
+                (two_rows[0] - four_rows[0]).abs() < 0.5,
+                "{what}: the controls are {} tall with two decks, {} with four",
+                two_rows[0],
+                four_rows[0]
+            );
+        }
+    }
+}
+
 /// The windows over the app (settings, the keymap, the sampler) fit inside the
 /// smallest app window: what's too long for them scrolls.
 #[test]
@@ -3389,4 +3578,35 @@ fn double_tap_on_load() {
         "a third press starts again"
     );
     assert!(!double_tap(&mut last, soon + DOUBLE_TAP * 2), "too slow");
+}
+
+/// The music folders are browsed in the earshot library, under Storage › Local; the
+/// + pane only adds sources, and lists none of them.
+#[test]
+fn folders_are_in_the_librarys_storage() {
+    use crate::core::view::Source;
+    use crate::ui::panels::library::browser::Scope;
+    let mut h = start("storage");
+    let all = h.state().index.tracks().len();
+    let music = h.state().panels.library.browser.folders[0].clone();
+    let name = music.rsplit('/').next().unwrap().to_string();
+
+    h.state_mut()
+        .dispatch(ViewCmd::Source(Some(Source::Manage)).into());
+    steps(&mut h, 3);
+    h.get_by_label("Add a folder…");
+    let row = format!("{name}  ({all})");
+    assert!(h.query_by_label(&row).is_none(), "+ lists no folders");
+
+    h.state_mut()
+        .dispatch(ViewCmd::Source(Some(Source::AllTracks)).into());
+    steps(&mut h, 3);
+    assert!(h.query_by_label("Add a folder…").is_none());
+    h.get_by_label(&format!("Local  ({all})"));
+    h.get_by_label(&row).click();
+    steps(&mut h, 3);
+    let browser = &h.state().panels.library.browser;
+    assert_eq!(*browser.scope(), Scope::Folder(music));
+    assert_eq!(browser.shown().len(), all);
+    render(&mut h, "storage");
 }

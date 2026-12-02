@@ -11,9 +11,10 @@
 //!
 //! The schema is made by the migrations in `gui/migrations/` ([`MIGRATIONS`]), run in
 //! order when the database opens: a new one gets them all, an older one the ones it
-//! hasn't had (after a backup copy). For now there's one, `000_init.sql`, edited in
-//! place while nothing is released; a database made before an edit to it is refused
-//! (its fingerprint, [`INIT_FINGERPRINT`], doesn't match).
+//! hasn't had (after a backup copy). `000_init.sql` is the baseline; a database made
+//! before an edit to it is refused (its fingerprint, [`init_fingerprint`], doesn't
+//! match), so once it stops being edited in place, changes to the schema go in a
+//! migration after it (`001_….sql`).
 
 mod read;
 mod write;
@@ -28,9 +29,10 @@ use earshot_engine::media::Location;
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 
 pub use read::{
-    CueRow, JobRow, LibTrack, Memory, PlaySession, Preview, ResultState, Sources, TrackCues,
+    CueRow, JobRow, LibTrack, Memory, ObjectRow, PlaySession, Preview, ResultState, Sources,
+    TrackCues,
 };
-pub use write::{AnalysisSave, GridSave, ScannedFile, Writer, grid_bpm};
+pub use write::{AnalysisSave, GridSave, ScannedFile, ScannedObject, Writer, grid_bpm};
 
 use super::background;
 use super::collections::{Collection, CollectionKind, FlowGraph, NodeId, Section};
@@ -50,13 +52,16 @@ pub const FILE_NAME: &str = "library.db";
 /// The migrations, in order: a database's `user_version` is how many it has had.
 /// Add one at the end to change the schema (once `000_init.sql` stops being edited
 /// in place).
-pub const MIGRATIONS: &[&str] = &[include_str!("../../../migrations/000_init.sql")];
+pub const MIGRATIONS: &[&str] = &[
+    include_str!("../../../migrations/000_init.sql"),
+    include_str!("../../../migrations/001_downloads.sql"),
+];
 
 /// `application_id` of a database made by [`MIGRATIONS`] (ASCII "ears"). Development
 /// databases from before there were migrations don't have it, and are refused.
 const APPLICATION_ID: i64 = 0x6561_7273;
 
-/// The setting holding [`INIT_FINGERPRINT`] as it was when the database was made.
+/// The setting holding [`init_fingerprint`] as it was when the database was made.
 const INIT_SETTING: &str = "schema.init";
 
 /// A fingerprint of `000_init.sql`'s statements (comments and spacing left out), so
@@ -237,12 +242,14 @@ pub enum StoreCmd {
         track: i64,
         grid: Arc<earshot_engine::beatgrid::Beatgrid>,
     },
-    /// A quick grid for a track that has no grid (else nothing is saved), and where
-    /// its beats start.
+    /// A quick grid, and where its beats start. For a track that has no grid, else
+    /// nothing is saved: unless `replace` (the user asked for it again), which takes
+    /// the place of whatever grid there is.
     SaveQuickGrid {
         track: i64,
         grid: Arc<earshot_engine::beatgrid::Beatgrid>,
         first_beat: f64,
+        replace: bool,
     },
     /// A waveform worked out on load (the track list shows its thumbnail).
     SaveWaveform {
@@ -447,6 +454,16 @@ pub enum StoreCmd {
     },
 }
 
+/// A bucket object's cached copy was written (`StoreEvent::Unsent`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Written {
+    pub url: String,
+    /// What was written may be written again shortly (a BPM: a grid being fixed by
+    /// hand changes it over and over), so the upload waits for it to settle.
+    /// Anything else goes up straight away.
+    pub settling: bool,
+}
+
 /// What changed. The UI patches its copy of the library from these.
 #[derive(Debug)]
 pub enum StoreEvent {
@@ -470,6 +487,13 @@ pub enum StoreEvent {
     Collections(Vec<Collection>),
     /// The play sessions with plays, newest first.
     Sessions(Vec<PlaySession>),
+    /// The bucket objects whose cached copies have changes the bucket hasn't got yet
+    /// (`all`: their URLs), whenever that changes. `written`: the one whose copy was
+    /// just written, if that's why.
+    Unsent {
+        all: Vec<String>,
+        written: Option<Written>,
+    },
     /// What each metadata source says for these tracks (track → field → sources,
     /// strongest first): from [`Store::request_meta`].
     MetaSources(std::collections::HashMap<i64, std::collections::HashMap<String, Sources>>),
@@ -478,6 +502,17 @@ pub enum StoreEvent {
     FlowLoaded(Option<(i64, String, FlowGraph)>, Option<FlowCamera>),
     /// Collections that no longer exist.
     Deleted(Vec<i64>),
+    /// Two tracks turned out to be one (the same audio): `from` is gone, and
+    /// everything of it is `into`'s. Sent after the [`StoreEvent::Library`] and
+    /// [`StoreEvent::Collections`] that show it.
+    Merged {
+        from: i64,
+        into: i64,
+    },
+    /// Bucket objects (their URLs) whose track turned out to be on this computer
+    /// too: their downloaded copies aren't needed, as the local file is what's
+    /// played.
+    Redundant(Vec<String>),
     /// An edit was made (from [`StoreCmd::Edit`], or a hand-fixed grid): one step
     /// for the undo history.
     Edited(Edit),
@@ -729,16 +764,55 @@ fn migrate_with(conn: &mut Connection, path: &Path, migrations: &[&str]) -> Resu
     if found > 0 {
         backup(conn, path, found)?;
     }
+    // Foreign keys off while migrating (it can't be changed inside the transaction):
+    // a migration that makes a table again drops the old one, which would otherwise
+    // take the rows that refer to it along (ON DELETE CASCADE). What it leaves is
+    // checked before it's committed.
+    let enforced: bool = conn.pragma_query_value(None, "foreign_keys", |r| r.get(0))?;
+    conn.pragma_update(None, "foreign_keys", false)?;
+    let done = run_migrations(
+        conn,
+        &migrations[found as usize..],
+        found,
+        known,
+        &fingerprint,
+    );
+    conn.pragma_update(None, "foreign_keys", enforced)?;
+    done
+}
+
+/// Run `migrations` (the ones a database at version `found` hasn't had) in one
+/// transaction, leaving it at version `known`.
+fn run_migrations(
+    conn: &mut Connection,
+    migrations: &[&str],
+    found: i64,
+    known: i64,
+    fingerprint: &str,
+) -> Result<()> {
     let tx = conn.transaction().map_err(StoreError::Create)?;
-    for sql in &migrations[found as usize..] {
+    for sql in migrations {
         tx.execute_batch(sql).map_err(StoreError::Create)?;
+    }
+    let broken: Option<String> = tx
+        .query_row(
+            "SELECT \"table\" FROM pragma_foreign_key_check LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(StoreError::Create)?;
+    if broken.is_some() {
+        return Err(StoreError::Refused(
+            "a migration left rows that refer to rows that aren't there",
+        ));
     }
     if found == 0 {
         tx.pragma_update(None, "application_id", APPLICATION_ID)
             .map_err(StoreError::Create)?;
         tx.execute(
             "INSERT INTO settings(key, value) VALUES (?1, ?2)",
-            [INIT_SETTING, &fingerprint],
+            [INIT_SETTING, fingerprint],
         )
         .map_err(StoreError::Create)?;
     }
@@ -807,9 +881,46 @@ impl Reader {
         })
     }
 
+    /// Every track in the library, as `StoreEvent::Library` lists them.
+    pub fn library(&self) -> Result<Vec<LibTrack>> {
+        self.with(|c| read::tracks(c, None))
+    }
+
+    /// The bucket objects that are downloaded, the copy used least recently first.
+    pub fn downloads(&self) -> Result<Vec<read::Download>> {
+        self.with(read::downloads)
+    }
+
+    /// Every bucket object's URL.
+    pub fn object_urls(&self) -> Result<Vec<String>> {
+        self.with(read::object_urls)
+    }
+
+    /// Every file a track's audio is in: on this computer, and in a bucket. Also for
+    /// a track removed from the library.
+    pub fn track_files(&self, id: i64) -> Result<Vec<Location>> {
+        self.with(|c| {
+            let mut q = c.prepare_cached(
+                "SELECT path FROM files WHERE track_id = ?1 AND missing_since IS NULL ORDER BY id",
+            )?;
+            let rows = q.query_map([id], |r| r.get::<_, Vec<u8>>(0))?;
+            rows.map(|r| Ok(Location::from_bytes(r?))).collect()
+        })
+    }
+
     /// Where a track's audio is now.
     pub fn track_location(&self, id: i64) -> Result<Location> {
         self.with(|c| read::track_location(c, id))
+    }
+
+    /// One track's `track_meta` fields as each source has them: field → sources,
+    /// strongest first.
+    pub fn meta(&self, id: i64) -> Result<std::collections::HashMap<String, Sources>> {
+        self.with(|c| {
+            Ok(read::meta_sources(c, &[id])?
+                .remove(&id)
+                .unwrap_or_default())
+        })
     }
 
     /// A track's local file, for what needs one (the tempo lock tool, revealing it
@@ -846,6 +957,11 @@ impl Reader {
     /// grid line nearest it. `None` if it hasn't (or analysed it before grid 3).
     pub fn first_beat(&self, id: i64) -> Result<Option<f64>> {
         self.with(|c| read::first_beat(c, id))
+    }
+
+    /// The key analysis found for a track, if it has.
+    pub fn analysed_key(&self, id: i64) -> Result<Option<crate::core::keys::Camelot>> {
+        self.with(|c| read::analysed_key(c, id))
     }
 
     /// A track's saved hot cues, by pad.
@@ -916,9 +1032,61 @@ impl Reader {
         self.with(read::plays)
     }
 
-    /// Files whose audio hash hasn't been worked out: (file id, path).
-    pub fn files_without_hash(&self) -> Result<Vec<(i64, PathBuf)>> {
+    /// This track's files whose audio hash hasn't been worked out.
+    pub fn track_files_without_hash(&self, track: i64) -> Result<Vec<(i64, Location)>> {
+        self.with(|c| read::track_files_without_hash(c, track))
+    }
+
+    /// Files whose audio hash hasn't been worked out: (file id, where it is).
+    pub fn files_without_hash(&self) -> Result<Vec<(i64, Location)>> {
         self.with(read::files_without_hash)
+    }
+
+    /// The objects known under a bucket source's URL: URL → (size, ETag).
+    pub fn objects(
+        &self,
+        root: &str,
+    ) -> Result<std::collections::HashMap<String, (i64, Option<String>)>> {
+        self.with(|c| read::objects(c, root))
+    }
+
+    /// The bucket objects whose cached copies have changes the bucket hasn't got
+    /// yet: their URLs.
+    pub fn unsent(&self) -> Result<Vec<String>> {
+        self.with(read::unsent)
+    }
+
+    /// A bucket object as the library last saw it: its track, its ETag, its audio
+    /// hash, and the changes to its cached copy not uploaded yet.
+    pub fn object(&self, url: &str) -> Result<Option<ObjectRow>> {
+        self.with(|c| read::object(c, url))
+    }
+
+    /// The audio hash of the file at `path` (or the object at that URL), if known.
+    pub fn file_hash(&self, path: &[u8]) -> Result<Option<[u8; 32]>> {
+        self.with(|c| {
+            let hash: Option<Vec<u8>> = c
+                .query_row(
+                    "SELECT content_hash FROM files WHERE path = ?1",
+                    [path],
+                    |r| r.get(0),
+                )
+                .optional()?
+                .flatten();
+            Ok(hash.and_then(|h| h.try_into().ok()))
+        })
+    }
+
+    /// A file's (size, mtime in ns) as the library last saw it.
+    pub fn file_stamp(&self, path: &std::path::Path) -> Result<Option<(i64, i64)>> {
+        self.with(|c| {
+            Ok(c.query_row(
+                "SELECT size, mtime_ns FROM files WHERE path = ?1",
+                [path_bytes(path)],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?)
+        })
     }
 
     /// Every file the library knows: path bytes → (size, mtime in ns).

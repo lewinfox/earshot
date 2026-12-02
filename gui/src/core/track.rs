@@ -46,6 +46,12 @@ pub struct Track {
     pub plays: u32,
     /// When it last started a counted play (unix seconds).
     pub last_played: Option<i64>,
+    /// Its object in a bucket (`s3://bucket/key`), if it has one. Its `path` is that
+    /// too, unless it's also a file on this computer (then that's its path, and what's
+    /// played).
+    pub remote: Option<String>,
+    /// That object has been downloaded: it plays without a connection.
+    pub downloaded: bool,
     /// Title, artist, album, genre, comment, file name, tags: lowercase, one per
     /// line (see [`TextField`]).
     pub search_text: Box<str>,
@@ -64,6 +70,25 @@ pub enum TextField {
 }
 
 impl Track {
+    /// It's in `folder`: a folder on this computer its file is in, or a bucket (or a
+    /// folder in one) its object is in.
+    pub fn in_folder(&self, folder: &str) -> bool {
+        let inside = |path: &str| {
+            path.strip_prefix(folder)
+                .is_some_and(|rest| rest.starts_with('/'))
+        };
+        inside(&self.path) || self.remote.as_deref().is_some_and(inside)
+    }
+
+    /// Where it is under `folder` ([`Track::in_folder`]): its path there, after the
+    /// folder's own.
+    pub fn path_in(&self, folder: &str) -> Option<&str> {
+        [Some(self.path.as_str()), self.remote.as_deref()]
+            .into_iter()
+            .flatten()
+            .find_map(|p| p.strip_prefix(folder)?.strip_prefix('/'))
+    }
+
     pub fn new(l: LibTrack) -> Track {
         let file = l.path.rsplit('/').next().unwrap_or(&l.path);
         let search_text = [
@@ -100,6 +125,8 @@ impl Track {
             tags: l.tags,
             plays: l.plays,
             last_played: l.last_played,
+            remote: l.remote,
+            downloaded: l.downloaded,
             path: l.path,
         }
     }
@@ -163,8 +190,9 @@ pub enum AnalysisState {
     Failed(String),
 }
 
-/// A track's analysis in one word, as the status column shows it: blank, amber (a
-/// quick grid only), green, on its way, or needs attention. Sorts in that order.
+/// A track's analysis in one word: none, quick, detailed (or a grid fixed by hand
+/// or imported), on its way, or needs attention. The status column shows quick and
+/// detailed alike, green. Sorts in that order.
 #[derive(
     Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
 )]
@@ -220,8 +248,8 @@ impl Status {
     pub const fn label(self) -> &'static str {
         match self {
             Status::None => "Not analysed",
-            Status::Quick => "Quick grid only",
-            Status::Done => "Analysed",
+            Status::Quick => "Analysed (quick)",
+            Status::Done => "Analysed (detailed)",
             Status::Busy => "Analysing",
             Status::Attention => "Needs attention",
         }
@@ -263,6 +291,8 @@ pub(crate) fn lib_track(id: TrackId, title: &str, artist: &str) -> LibTrack {
         tags: vec![],
         plays: 0,
         last_played: None,
+        remote: None,
+        downloaded: false,
     }
 }
 
@@ -271,7 +301,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_quick_grid_is_the_basic_level_and_shows_amber() {
+    fn a_quick_grid_is_the_basic_level() {
         let track = |source: Option<GridSource>| {
             let mut l = lib_track(1, "A", "x");
             l.grid_source = source;

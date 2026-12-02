@@ -289,7 +289,7 @@ impl Analyser {
     /// lane starts a track, so the worker and its model aren't started for one: what's
     /// asked for waits in the queue (it's saved, so across a restart too) and runs
     /// once there's room again. A track already being analysed finishes. Tracks get
-    /// their grid from the quick finder meanwhile (`library::QuickAnalyser`).
+    /// their grid from the quick finder meanwhile (`Work::analyse`).
     pub fn set_held(&self, on: bool) {
         let mut q = self.shared.queue.lock().unwrap();
         if q.held != on {
@@ -317,25 +317,22 @@ impl Analyser {
             (None, true) => JobPriority::Asked,
             (None, false) => JobPriority::Background,
         };
-        let wants: Vec<(AnalyserId, Req)> = AnalyserId::ALL
-            .iter()
-            .map(|&a| {
-                let want = match (a, force) {
-                    (_, false) => Want::Missing,
-                    (AnalyserId::Grid, true) => Want::Force,
-                    (_, true) => Want::Stale,
-                };
-                (
-                    a,
-                    Req {
-                        priority,
-                        want,
-                        mode,
-                    },
-                )
-            })
-            .collect();
-        self.shared.request(id, &wants, audio);
+        self.shared
+            .request(id, &wants(priority, force, mode), audio);
+    }
+
+    /// [`Analyser::queue`] for a track just loaded onto a deck, to call later from
+    /// another thread: once the quick analysis has found the track no grid
+    /// (`player::load_track`).
+    pub fn deck_queuer(&self) -> impl FnOnce(i64, Arc<TrackAudio>) + Send + 'static {
+        let shared = self.shared.clone();
+        move |id, audio| {
+            shared.request(
+                id,
+                &wants(JobPriority::Deck, false, Mode::Static),
+                Some(audio),
+            )
+        }
     }
 
     /// The tracks with a stale result: an older analyser version, other audio,
@@ -626,6 +623,13 @@ impl Shared {
             features.push(("energy", energy::energy(&audio)));
             ran(AnalyserId::Energy);
         }
+        if has(AnalyserId::Key) {
+            // (A track with no notes to speak of has none: it ran all the same.)
+            if let Some(k) = earshot_engine::key::key(&audio) {
+                features.extend(crate::core::keys::features(&k));
+            }
+            ran(AnalyserId::Key);
+        }
         // The worker's part: so far just the grid.
         let grid_req = todo
             .iter()
@@ -796,6 +800,29 @@ fn grid_from_result(data: &GridData, duration: f64) -> Result<(Beatgrid, GridSou
     })
 }
 
+/// Every analyser, asked for at `priority`: what's missing, or (`force`) the grid
+/// again whatever there is and anything else that's stale.
+fn wants(priority: JobPriority, force: bool, mode: Mode) -> Vec<(AnalyserId, Req)> {
+    AnalyserId::ALL
+        .iter()
+        .map(|&a| {
+            let want = match (a, force) {
+                (_, false) => Want::Missing,
+                (AnalyserId::Grid, true) => Want::Force,
+                (_, true) => Want::Stale,
+            };
+            (
+                a,
+                Req {
+                    priority,
+                    want,
+                    mode,
+                },
+            )
+        })
+        .collect()
+}
+
 /// Whether analyser `a` still has to run for a track, given what it asked for, the
 /// saved results, and the active grid.
 fn needed(
@@ -815,7 +842,7 @@ fn needed(
         //
         // A machine short of resources holds full analysis back in the queue that
         // runs these jobs (`JobQueue::held`); quick analysis
-        // (`library::QuickAnalyser`, which never comes through here) carries on.
+        // (`Work::analyse`, which never comes through here) carries on.
         (AnalyserId::Grid, Want::Missing) => grid.is_none(),
         (_, Want::Missing) => result.is_none(),
         // Only ever replaces an analysed grid, or a quick one (which was only there

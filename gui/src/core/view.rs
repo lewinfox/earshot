@@ -92,7 +92,8 @@ impl PadMode {
 /// from (`core::sources`), each with an icon of its own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Source {
-    /// Every track, with quick filters by analysis status.
+    /// The earshot library: every track, with quick filters by analysis status, and
+    /// where they're kept (the music folders on this computer, the buckets).
     #[serde(alias = "Browser")]
     AllTracks,
     /// Playlists and smart playlists, in folders.
@@ -107,8 +108,12 @@ pub enum Source {
     Library(SourceId),
     /// A USB stick, while it's plugged in, by [`Drive::id`](crate::core::drives::Drive::id).
     Stick(u64),
-    /// Managing where music comes from: the music folders, adding libraries, and
-    /// (to come) streaming services.
+    /// A bucket (`core::bucket`): its tracks, and its folders to narrow them by.
+    Bucket(SourceId),
+    /// Adding places music comes from: music folders, buckets, other libraries.
+    /// It only adds: what's been added is browsed in the earshot library's Storage
+    /// tree, and each bucket, library and stick has an icon of its own. (The streaming services' names are what older saved layouts called
+    /// panes that never were.)
     #[serde(alias = "Sources", alias = "Explorer", alias = "External")]
     #[serde(alias = "SoundCloud", alias = "Beatport", alias = "Spotify")]
     Manage,
@@ -246,6 +251,8 @@ pub enum ViewCmd {
     Source(Option<Source>),
     /// Open a pane on the library's right (`None` closes it).
     Aside(Option<Aside>),
+    /// Open or close the cue list beside the library (Prepare's Cues tab).
+    CuesPane(bool),
     Tool(Tool),
     /// Open a window, or close it if it's open.
     ToggleModal(Modal),
@@ -279,4 +286,6 @@ pub enum Region {
     Aside,
     /// The library beside the Flow canvas (its width).
     FlowLibrary,
+    /// The cue list beside the library, in Prepare's Cues tab (its width).
+    Cues,
 }

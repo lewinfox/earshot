@@ -7,6 +7,7 @@ use crate::core::external::ExternalCmd;
 use crate::core::outside::is_outside;
 use crate::core::sources::NewSource;
 use crate::core::store::FlowCamera;
+use crate::core::view::Source;
 
 impl EarshotApp {
     pub(super) fn library_cmd(&mut self, c: LibraryCmd) {
@@ -19,6 +20,10 @@ impl EarshotApp {
                 dynamic,
                 asked,
             } => self.analyse(tracks, dynamic, asked),
+            LibraryCmd::AskRemove(tracks) => self.ask_remove(tracks),
+            LibraryCmd::RemoveAndDelete(tracks) => self.remove_and_delete(tracks),
+            LibraryCmd::FilesDeleted { files, failed } => self.files_deleted(files, failed),
+            LibraryCmd::QuickAnalyse(tracks) => self.work.analyse(tracks, true),
             LibraryCmd::PickRoots => {
                 // The picker blocks, so on its own thread; what's picked comes back as
                 // a command.
@@ -42,19 +47,31 @@ impl EarshotApp {
             }
             LibraryCmd::RemoveRoot(path) => {
                 let folder = self.sources.iter().find(|s| {
-                    !s.kind.is_library()
-                        && s.location.as_deref() == Some(std::path::Path::new(&path))
+                    s.kind.is_folder() && s.location.as_deref() == Some(std::path::Path::new(&path))
                 });
                 if let Some(s) = folder {
                     self.lib.store.send(StoreCmd::RemoveSource(s.id));
                 }
             }
-            LibraryCmd::RemoveSource(id) => self.lib.store.send(StoreCmd::RemoveSource(id)),
-            LibraryCmd::Rescan => self.rescan(),
+            LibraryCmd::RemoveSource(id) => {
+                self.lib.store.send(StoreCmd::RemoveSource(id));
+                self.bucket_removed(id);
+            }
+            LibraryCmd::Rescan => {
+                self.rescan();
+                self.scan_buckets(false);
+            }
             LibraryCmd::Reveal(track) => {
-                if let Some(t) = self.index.get(track)
-                    && let Err(e) = library::reveal(std::path::Path::new(&t.path))
-                {
+                let Some(t) = self.index.get(track) else {
+                    return;
+                };
+                // A bucket's track: its downloaded copy, if it has one.
+                let at = earshot_engine::media::Location::from_bytes(t.path.clone().into_bytes());
+                let shown = match at.here() {
+                    Some(file) => library::reveal(&file),
+                    None => Err("it's in a bucket, and hasn't been downloaded".into()),
+                };
+                if let Err(e) = shown {
                     let text = format!("Couldn't show the file: {e}");
                     self.notify(crate::core::notice::Level::Warning, text);
                 }
@@ -85,10 +102,15 @@ impl EarshotApp {
                 then: Box::new(c.into()),
             });
         }
+        if let CollectionCmd::KeepOffline { id, on } = c {
+            return self
+                .bucket_cmd(crate::core::bucket::BucketCmd::KeepOffline { collection: id, on });
+        }
         let store = self.lib.store.clone();
         let lib = &mut self.panels.library;
         let flow = &mut self.panels.flow;
         match c {
+            CollectionCmd::KeepOffline { .. } => unreachable!("run above"),
             CollectionCmd::Open(id) => match self.collections.get(id).map(|c| c.kind) {
                 Some(kind) => {
                     // A Flow goes on the canvas. Beside it (the Flow tab), the track
@@ -160,7 +182,16 @@ impl EarshotApp {
                     self.panels.flow.add_tracks(&tracks);
                     self.show_flow_tab();
                 } else {
+                    // Shown where it lives (the Playlists or Crates tab), picked in
+                    // its tree, its name ready to type over (`pending_rename`).
                     lib.browser.set_scope(Scope::Collection(id));
+                    let tab = match kind.section() {
+                        Some(Section::Crates) => Some(Source::Crates),
+                        _ => Some(Source::Playlists),
+                    };
+                    self.prefs.layout_mut().source = tab;
+                    lib.level = crate::ui::panels::library::Level::Tree;
+                    lib.tree_cursor = Some(crate::ui::panels::library::TreeKey::Collection(id));
                 }
                 self.pending_rename = Some(id);
             }
@@ -357,17 +388,13 @@ impl EarshotApp {
 
     pub(super) fn rescan(&mut self) {
         self.panels.library.browser.scanning = true;
-        let (store, sink, hasher) = (
-            self.lib.store.clone(),
-            self.sink.clone(),
-            self.hasher.clone(),
-        );
+        let (store, sink, work) = (self.lib.store.clone(), self.sink.clone(), self.work.clone());
         let job = self.jobs.start("Scanning the music folders");
         crate::core::background::spawn("earshot-library", move || {
             let result = library::scan_library(&store);
             drop(job);
             sink(Event::Scanned(result));
-            hasher.send(());
+            work.hash();
         });
     }
 
@@ -476,9 +503,10 @@ impl EarshotApp {
         for &id in &ids {
             self.lib.analyser.queue(id, None, asked, true, mode);
         }
-        // The full analysis has to wait: a quick grid for those with none, meanwhile.
+        // The detailed analysis has to wait: a quick grid for those with none,
+        // meanwhile.
         if self.hud.low_resource {
-            self.quick.send(ids);
+            self.work.analyse(ids, false);
         }
     }
 }

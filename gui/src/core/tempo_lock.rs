@@ -37,9 +37,10 @@ use serde_json::json;
 
 use super::analysis::write_stereo_wav;
 use super::background;
-use super::library::{self, Hasher};
+use super::library;
 use super::store::Store;
 use super::track::TrackId;
+use super::work::Work;
 use super::worker_client::{
     self, CANCELLED, JobEvent, JobPriority, Role, Update, WorkerClient, WorkerConfig,
 };
@@ -466,7 +467,7 @@ struct Shared {
     /// `<cache folder>/tempo-lock`: the tool's own.
     dir: PathBuf,
     /// Nudged after a file is saved to the library, so its audio hash is worked out.
-    hasher: Option<Hasher>,
+    hasher: Option<Work>,
     state: Mutex<State>,
 }
 
@@ -527,7 +528,7 @@ impl TempoLock {
         store: Store,
         sink: TempoLockSink,
         cache: &Path,
-        hasher: Option<Hasher>,
+        hasher: Option<Work>,
     ) -> TempoLock {
         let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
         let config = WorkerConfig::python(Role::Background, cores);
@@ -539,7 +540,7 @@ impl TempoLock {
         store: Store,
         sink: TempoLockSink,
         cache: &Path,
-        hasher: Option<Hasher>,
+        hasher: Option<Work>,
     ) -> TempoLock {
         let dir = cache.join("tempo-lock");
         // Leftovers from the last run: decodes, and MP3s that were never saved.
@@ -987,7 +988,7 @@ impl Shared {
         let path = copy_without_clobbering(output, root)?;
         library::scan_file(&self.store, &path).map_err(|e| e.to_string())?;
         if let Some(h) = &self.hasher {
-            h.send(());
+            h.hash();
         }
         Ok(path)
     }

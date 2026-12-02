@@ -31,6 +31,7 @@ use crate::core::index::LibraryIndex;
 use crate::core::session::SLOTS;
 use crate::core::track::TrackId;
 use crate::core::view::Region;
+use crate::ui::widgets::{Opens, StackItem, icon_stack};
 
 /// Something drawn into a region of a view.
 pub trait Panel {
@@ -74,6 +75,60 @@ pub fn drag_to_resize(
     }
 }
 
+/// Panes that open from the right end of a flex row: beside what fills the rest of
+/// it, the pane of the one of `items` that's `open` (its left edge drags it wider or
+/// narrower), then an icon stack down the edge with a tab for each. Add it last in
+/// the row. The one frame-with-tabs for every view that has panes on its right (the
+/// library's suggestions, the Flow editor's, Prepare's cue list).
+pub struct RightPanes<'a, T> {
+    pub items: &'a [StackItem<T>],
+    pub open: Option<T>,
+    /// Whether it shows at all.
+    pub shown: bool,
+    /// The open pane's share of `row` as last dragged, and its least width.
+    pub share: f32,
+    pub min_w: f32,
+    /// What dragging its edge resizes, as a share of `row`.
+    pub region: Region,
+    pub row: f32,
+}
+
+impl<T: Copy + PartialEq> RightPanes<'_, T> {
+    /// Add the open pane (`body`) and the stack to the row `t`. Returns what was
+    /// clicked in the stack: `Some(tab)` to open that one, `Some(None)` to close the
+    /// open one.
+    pub fn show(
+        self,
+        t: &mut crate::ui::flex::Tui,
+        cx: &mut Cx,
+        body: impl FnOnce(&mut egui::Ui, T, &mut Cx),
+    ) -> Option<Option<T>> {
+        use crate::ui::flex::{self, Flex, leaf};
+        use crate::ui::layout::{Edge, PANE_MAX_SHARE};
+        if !self.shown {
+            return None;
+        }
+        if let Some(open) = self.open {
+            let style = leaf()
+                .basis_pct(self.share.min(PANE_MAX_SHARE))
+                .min_w(self.min_w);
+            flex::pane(t, style, |ui| {
+                let frame = egui::Frame::side_top_panel(ui.style());
+                flex::boxed(ui, frame, |ui| body(ui, open, cx));
+                drag_to_resize(ui, Edge::Left, self.region, self.row, cx);
+            });
+        }
+        let stack_frame = egui::Frame::new()
+            .fill(cx.theme.bg)
+            .inner_margin(egui::Margin::symmetric(3, 6));
+        flex::pane(t, leaf().w(cx.theme.spacing.stack_w), |ui| {
+            flex::boxed(ui, stack_frame, |ui| {
+                icon_stack(ui, self.items, self.open, Opens::Left)
+            })
+        })
+    }
+}
+
 /// The domain state the panes read, all from core.
 #[derive(Clone, Copy)]
 pub struct CoreView<'a> {
@@ -91,6 +146,11 @@ pub struct CoreView<'a> {
     /// The tracks on a player now, and which (the library outlines their rows in the
     /// player's colour).
     pub loaded: &'a [(TrackId, DeckId)],
+    /// The crates, playlists and folders whose bucket tracks are kept downloaded
+    /// (`BucketCmd::KeepOffline`).
+    pub offline: &'a std::collections::HashSet<CollectionId>,
+    /// Which buckets are being read through, and what's waiting to go up to each.
+    pub buckets: &'a crate::core::bucket::Activity,
 }
 
 /// The engine as it is this frame, read once by the shell before anything is drawn.

@@ -23,6 +23,8 @@ fn tags(title: &str, artist: &str) -> TrackTags {
     TrackTags {
         title: Some(title.into()),
         artist: Some(artist.into()),
+        album: None,
+        genre: None,
         bpm: Some(124.0),
         key: Some("8A".into()),
         duration: Some(300.0),
@@ -164,12 +166,14 @@ fn migrations_bring_a_database_up_to_date_after_a_backup() {
     drop(w);
     let path = dir.join(FILE_NAME);
     let next = "CREATE TABLE added_later (x INTEGER) STRICT;";
+    let now = MIGRATIONS.len() as i64;
+    let with_next: Vec<&str> = MIGRATIONS.iter().copied().chain([next]).collect();
     let mut conn = Connection::open(&path).unwrap();
-    super::migrate_with(&mut conn, &path, &[MIGRATIONS[0], next]).unwrap();
+    super::migrate_with(&mut conn, &path, &with_next).unwrap();
     let version: i64 = conn
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 2);
+    assert_eq!(version, now + 1);
     conn.execute("INSERT INTO added_later VALUES (1)", [])
         .unwrap();
     let kept: String = conn
@@ -179,13 +183,13 @@ fn migrations_bring_a_database_up_to_date_after_a_backup() {
         .unwrap();
     assert_eq!(kept, "yes");
     // The backup is the database as it was, before the new migration.
-    let bak = Connection::open(dir.join(format!("{FILE_NAME}.v1.bak"))).unwrap();
+    let bak = Connection::open(dir.join(format!("{FILE_NAME}.v{now}.bak"))).unwrap();
     let v: i64 = bak
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(v, 1);
+    assert_eq!(v, now);
     // Up to date: nothing more to do, and no new backup.
-    super::migrate_with(&mut conn, &path, &[MIGRATIONS[0], next]).unwrap();
+    super::migrate_with(&mut conn, &path, &with_next).unwrap();
 }
 
 #[test]
@@ -249,6 +253,21 @@ fn a_track_with_no_title_shows_its_file_name() {
     f.tags.title = None;
     scan(&mut w, &dir, &[f]);
     assert_eq!(library(&mut w)[0].title, "Some Song");
+}
+
+#[test]
+fn a_tagged_album_and_genre_are_listed_and_searchable() {
+    let (dir, mut w) = setup("genre");
+    add_folder(&mut w, &dir.join("music"));
+    let mut f = file(&dir.join("music/a.mp3"), "A", None);
+    f.tags.album = Some("Night Record".into());
+    f.tags.genre = Some("Deep House".into());
+    scan(&mut w, &dir, &[f]);
+    let t = &library(&mut w)[0];
+    assert_eq!(t.album, "Night Record");
+    assert_eq!(t.genre, "Deep House");
+    assert_eq!(read::search(w.conn(), "deep").unwrap(), vec![t.id]);
+    assert_eq!(read::search(w.conn(), "night").unwrap(), vec![t.id]);
 }
 
 #[test]
@@ -801,7 +820,7 @@ fn analysis_of_a_new_track_sets_grid_bpm_and_thumbnail() {
 fn a_quick_grid_is_saved_only_for_a_track_without_a_grid() {
     let (_dir, mut w, id) = one_track("quick");
     w.take_events();
-    let saved = w.save_quick_grid(id, &grid(126.0), 1.5).unwrap();
+    let saved = w.save_quick_grid(id, &grid(126.0), 1.5, false).unwrap();
     assert!(saved.is_some());
     assert!(w.take_events().iter().any(|e| matches!(
         e,
@@ -812,14 +831,31 @@ fn a_quick_grid_is_saved_only_for_a_track_without_a_grid() {
     assert_eq!((g, src), (grid(126.0).model(), GridSource::Quick));
     assert_eq!(read::first_beat(w.conn(), id).unwrap(), Some(1.5));
     // Not over another quick grid, an analysed one or a hand-fixed one.
-    assert_eq!(w.save_quick_grid(id, &grid(100.0), 0.0).unwrap(), None);
+    assert_eq!(
+        w.save_quick_grid(id, &grid(100.0), 0.0, false).unwrap(),
+        None
+    );
     assert_eq!(library(&mut w)[0].bpm, Some(126.0));
     w.save_user_grid(id, &grid(127.0)).unwrap();
-    assert_eq!(w.save_quick_grid(id, &grid(100.0), 0.0).unwrap(), None);
+    assert_eq!(
+        w.save_quick_grid(id, &grid(100.0), 0.0, false).unwrap(),
+        None
+    );
     assert_eq!(
         (library(&mut w)[0].bpm, library(&mut w)[0].grid_source),
         (Some(127.0), Some(GridSource::User))
     );
+    // Asked for again, it takes the place of whatever grid there is.
+    assert!(
+        w.save_quick_grid(id, &grid(100.0), 0.5, true)
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(
+        (library(&mut w)[0].bpm, library(&mut w)[0].grid_source),
+        (Some(100.0), Some(GridSource::Quick))
+    );
+    assert_eq!(read::first_beat(w.conn(), id).unwrap(), Some(0.5));
 }
 
 /// Full analysis replaces a quick grid: asked for or not, and even a quick grid
@@ -827,14 +863,14 @@ fn a_quick_grid_is_saved_only_for_a_track_without_a_grid() {
 #[test]
 fn analysis_replaces_a_quick_grid() {
     let (_dir, mut w, id) = one_track("quick-replaced");
-    let quick = w.save_quick_grid(id, &grid(126.0), 0.0).unwrap();
+    let quick = w.save_quick_grid(id, &grid(126.0), 0.0, false).unwrap();
     let out = w.save_analysis(analysis(id, 125.0, quick, false)).unwrap();
     assert!(out.switched);
     assert_eq!(out.source, Some(GridSource::Analysis));
 
     let (_dir, mut w, id) = one_track("quick-raced");
     // The job started with no grid; the quick grid arrived before it saved.
-    w.save_quick_grid(id, &grid(126.0), 0.0).unwrap();
+    w.save_quick_grid(id, &grid(126.0), 0.0, false).unwrap();
     let out = w.save_analysis(analysis(id, 125.0, None, false)).unwrap();
     assert!(out.switched);
     assert_eq!(
@@ -847,7 +883,7 @@ fn analysis_replaces_a_quick_grid() {
 #[test]
 fn a_quick_grid_fixed_by_hand_becomes_the_users() {
     let (_dir, mut w, id) = one_track("quick-fixed");
-    let quick = w.save_quick_grid(id, &grid(126.0), 0.0).unwrap();
+    let quick = w.save_quick_grid(id, &grid(126.0), 0.0, false).unwrap();
     w.take_events();
     let fixed = w.save_user_grid(id, &grid(126.5)).unwrap();
     assert_eq!(
@@ -1280,14 +1316,15 @@ fn smart_playlists_run_their_query_in_sql_like_in_memory() {
     let (dir, mut w) = setup("smart");
     add_folder(&mut w, &dir.join("music"));
     let mut files = vec![];
-    for (name, artist, bpm, key) in [
-        ("Deep Space", "Daft", 124.0, "Am"),
-        ("Shallow", "Daft", 128.0, "8A"),
-        ("Other", "Someone", 140.0, "C"),
-        ("Warm Up", "Someone", 122.0, "9A"),
+    for (name, artist, genre, bpm, key) in [
+        ("Deep Space", "Daft", "Deep House; Techno", 124.0, "Am"),
+        ("Shallow", "Daft", "House", 128.0, "8A"),
+        ("Other", "Someone", "Techno;Deep House", 140.0, "C"),
+        ("Warm Up", "Someone", "", 122.0, "9A"),
     ] {
         let mut f = file(&dir.join(format!("music/{name}.mp3")), name, None);
         f.tags.artist = Some(artist.into());
+        f.tags.genre = Some(genre.into());
         f.tags.bpm = Some(bpm);
         f.tags.key = Some(key.into());
         files.push(f);
@@ -1298,8 +1335,9 @@ fn smart_playlists_run_their_query_in_sql_like_in_memory() {
     // A grid for one of them (so is:analysed and the grid's BPM count).
     w.save_user_grid(id("Other"), &grid(141.0)).unwrap();
     // And a quick grid for another: a BPM, but not "analysed".
-    w.save_quick_grid(id("Warm Up"), &grid(123.0), 0.0).unwrap();
-    w.save_quick_grid(id("Deep Space"), &grid(125.0), 0.0)
+    w.save_quick_grid(id("Warm Up"), &grid(123.0), 0.0, false)
+        .unwrap();
+    w.save_quick_grid(id("Deep Space"), &grid(125.0), 0.0, false)
         .unwrap();
     w.create_collection(9, None, Crate, "C", None).unwrap();
     w.add_tracks(9, &[id("Shallow"), id("Warm Up")]).unwrap();
@@ -1344,6 +1382,11 @@ fn smart_playlists_run_their_query_in_sql_like_in_memory() {
         "\"deep space\"",
         "artist:someone",
         "title=shallow",
+        "genre=house",
+        "genre=techno",
+        "genre=\"deep house\"",
+        "genre:house",
+        "-genre=techno",
         "bpm:120-126",
         "bpm>=128",
         "bpm:141",
@@ -1397,6 +1440,18 @@ fn smart_playlists_run_their_query_in_sql_like_in_memory() {
         } else {
             assert_eq!(sql, mem, "{q}");
         }
+    }
+    // An exact genre is one of a track's several, whole: "house" isn't "deep house".
+    for (q, want) in [
+        ("genre=house", vec!["Shallow"]),
+        ("genre=\"deep house\"", vec!["Deep Space", "Other"]),
+    ] {
+        w.set_query(1, q).unwrap();
+        let mut got: Vec<i64> = read::collection_tracks(w.conn(), 1).unwrap();
+        got.sort();
+        let mut want: Vec<i64> = want.into_iter().map(id).collect();
+        want.sort();
+        assert_eq!(got, want, "{q}");
     }
     assert!(matches!(
         w.set_query(1, "bpm:"),
@@ -2518,4 +2573,435 @@ fn an_imported_playlist_deleted_and_undone_is_still_updated_by_importing_again()
     let deleted = w.edit(EditCmd::Delete(1)).unwrap().unwrap();
     w.apply_edit(&deleted.inverse()).unwrap();
     assert_eq!(external(&mut w, 1).as_deref(), Some("x"));
+}
+
+/// A migration that makes `sources` again (SQLite can't alter a CHECK, so that's
+/// how a kind of source is added): what was in it, and the rows that refer to it,
+/// come through, and foreign keys are enforced again afterwards.
+#[test]
+fn a_migration_that_remakes_sources_keeps_them_and_their_tracks() {
+    let dir = std::env::temp_dir().join(format!("earshot-store-remake-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(FILE_NAME);
+    let mut conn = Connection::open(&path).unwrap();
+    conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+    super::migrate_with(&mut conn, &path, MIGRATIONS).unwrap();
+    conn.execute_batch(
+        "INSERT INTO sources(id, kind, name, location, added_at)
+           VALUES (7, 'folder', 'Music', x'2f6d', 1);
+         INSERT INTO tracks(id, added_at) VALUES (3, 1);
+         INSERT INTO files(track_id, path, size, mtime_ns) VALUES (3, x'2f6d2f61', 10, 1);
+         INSERT INTO track_sources(source_id, external_id, track_id, synced_at)
+           VALUES (7, '/m/a', 3, 1);",
+    )
+    .unwrap();
+    assert!(
+        conn.execute(
+            "INSERT INTO sources(kind, name, added_at) VALUES ('tape', 'B', 1)",
+            []
+        )
+        .is_err(),
+        "no tapes before the migration"
+    );
+
+    // (Migrations run with foreign keys off, so dropping the old table leaves
+    // `track_sources` as it is.)
+    let tapes = "CREATE TABLE sources_new (
+           id INTEGER PRIMARY KEY,
+           kind TEXT NOT NULL CHECK (kind IN ('folder', 's3', 'tape')),
+           name TEXT NOT NULL,
+           location BLOB,
+           config TEXT NOT NULL DEFAULT '{}',
+           enabled INTEGER NOT NULL DEFAULT 1,
+           added_at INTEGER NOT NULL,
+           UNIQUE (kind, location)
+         ) STRICT;
+         INSERT INTO sources_new(id, kind, name, location, config, enabled, added_at)
+           SELECT id, kind, name, location, config, enabled, added_at FROM sources;
+         DROP TABLE sources;
+         ALTER TABLE sources_new RENAME TO sources;";
+    let with_tapes: Vec<&str> = MIGRATIONS.iter().copied().chain([tapes]).collect();
+    super::migrate_with(&mut conn, &path, &with_tapes).unwrap();
+    let count = |sql: &str| -> i64 { conn.query_row(sql, [], |r| r.get(0)).unwrap() };
+    assert_eq!(
+        count("SELECT count(*) FROM sources WHERE id = 7 AND name = 'Music'"),
+        1
+    );
+    assert_eq!(
+        count("SELECT count(*) FROM track_sources WHERE source_id = 7"),
+        1
+    );
+    // A file starts with no ETag and nothing waiting to be uploaded.
+    assert_eq!(
+        count("SELECT count(*) FROM files WHERE etag IS NULL AND unsent = 0"),
+        1
+    );
+    // A tape is a source now, as a bucket is; other kinds are still refused.
+    conn.execute_batch(
+        "INSERT INTO sources(kind, name, location, added_at) VALUES ('s3', 'B', x'73', 1);
+         INSERT INTO sources(kind, name, location, added_at) VALUES ('tape', 'T', x'74', 1);",
+    )
+    .unwrap();
+    assert!(
+        conn.execute(
+            "INSERT INTO sources(kind, name, added_at) VALUES ('ftp', 'B', 1)",
+            []
+        )
+        .is_err()
+    );
+    // Foreign keys are on again, and still point at the table made again.
+    assert_eq!(count("PRAGMA foreign_keys"), 1);
+    conn.execute("DELETE FROM sources WHERE id = 7", [])
+        .unwrap();
+    assert_eq!(count("SELECT count(*) FROM track_sources"), 0);
+    assert!(
+        conn.execute(
+            "INSERT INTO track_sources(source_id, external_id, track_id, synced_at)
+             VALUES (99, 'x', 3, 1)",
+            []
+        )
+        .is_err()
+    );
+}
+
+/// A key found by analysis is the track's key where its metadata has none; what its
+/// tags, another library or the user says wins, and comes back when that's cleared.
+#[test]
+fn an_analysed_key_shows_unless_the_metadata_has_one() {
+    let (dir, mut w) = setup("analysed-key");
+    add_folder(&mut w, &dir.join("music"));
+    let mut untagged = file(&dir.join("music/a.mp3"), "A", None);
+    untagged.tags.key = None;
+    scan(
+        &mut w,
+        &dir,
+        &[untagged, file(&dir.join("music/b.mp3"), "B", None)],
+    );
+    let key = |w: &mut Writer, title: &str| {
+        let t = library(w).into_iter().find(|t| t.title == title).unwrap();
+        let cols: (Option<i64>, Option<i64>) = w
+            .conn()
+            .query_row(
+                "SELECT key_pc, key_minor FROM tracks WHERE id = ?1",
+                [t.id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        (t.id, t.key, cols)
+    };
+    let (a, none, cols) = key(&mut w, "A");
+    assert_eq!((none, cols), (None, (None, None)));
+
+    // A minor, found by analysis (on a deck load, say): Camelot 8A.
+    let found = [("key_pc", 9.0), ("key_minor", 1.0), ("key_confidence", 0.3)];
+    w.save_measured(a, &found).unwrap();
+    assert!(
+        w.take_events()
+            .iter()
+            .any(|e| matches!(e, StoreEvent::TracksChanged(t) if t[0].id == a)),
+        "the list hears of it"
+    );
+    assert_eq!(key(&mut w, "A").1.as_deref(), Some("8A"));
+    assert_eq!(key(&mut w, "A").2, (Some(9), Some(1)));
+    assert_eq!(
+        read::analysed_key(w.conn(), a)
+            .unwrap()
+            .map(|k| (k.n, k.minor)),
+        Some((8, true))
+    );
+    // It counts as the key analyser having run.
+    let ran: Vec<String> = read::analysis_results(w.conn(), a)
+        .unwrap()
+        .into_iter()
+        .map(|r| r.analyser)
+        .collect();
+    assert!(ran.contains(&"key".to_string()), "{ran:?}");
+
+    // The user says otherwise: theirs shows; cleared, the analysed one is back.
+    w.set_meta(a, "key", "user", Some("5B")).unwrap();
+    assert_eq!(key(&mut w, "A").1.as_deref(), Some("5B"));
+    assert_eq!(key(&mut w, "A").2, (Some(3), Some(0)), "Eb major");
+    w.set_meta(a, "key", "user", None).unwrap();
+    assert_eq!(key(&mut w, "A").1.as_deref(), Some("8A"));
+    assert_eq!(key(&mut w, "A").2, (Some(9), Some(1)));
+
+    // A tagged track keeps its tag's key whatever analysis finds.
+    let (b, tagged, _) = key(&mut w, "B");
+    assert_eq!(tagged.as_deref(), Some("8A"));
+    w.save_measured(
+        b,
+        &[("key_pc", 0.0), ("key_minor", 0.0), ("key_confidence", 0.2)],
+    )
+    .unwrap();
+    assert_eq!(key(&mut w, "B").1.as_deref(), Some("8A"));
+}
+
+/// A bucket object's file row, as a scan records it: `url`, with these tags.
+fn object(url: &str, title: &str) -> ScannedObject {
+    ScannedObject {
+        url: url.into(),
+        key: url.rsplit_once('/').unwrap().1.into(),
+        size: 1000,
+        modified_ns: 1,
+        etag: Some("\"e1\"".into()),
+        tags: tags(title, "Cloud"),
+        tag_hash: None,
+    }
+}
+
+fn file_id(w: &Writer, path: &[u8]) -> i64 {
+    w.conn()
+        .query_row("SELECT id FROM files WHERE path = ?1", [path], |r| r.get(0))
+        .unwrap()
+}
+
+/// The same audio in a bucket and on this computer is one track, played from the
+/// local file. Found when the bucket's copy is hashed (it was downloaded): the
+/// bucket's track is the one kept (it's the one in use), with the local one's cues,
+/// grid, rating, crates and what the user typed.
+#[test]
+fn a_bucket_track_with_the_audio_of_a_local_one_becomes_it() {
+    let (dir, mut w) = setup("twin");
+    add_folder(&mut w, &dir.join("music"));
+    let local_path = dir.join("music/a.mp3");
+    scan(&mut w, &dir, &[file(&local_path, "Local title", None)]);
+    let local = library(&mut w)[0].id;
+    // The local track is the one with history.
+    w.set_meta(local, "comment", "user", Some("mine")).unwrap();
+    w.save_user_grid(local, &grid(124.0)).unwrap();
+    w.save_hotcues(
+        local,
+        &[Some(1.5), None, None, None, None, None, None, None],
+    )
+    .unwrap();
+    w.conn()
+        .execute("UPDATE tracks SET rating = 4 WHERE id = ?1", [local])
+        .unwrap();
+    w.create_collection(50, None, Crate, "Box", None).unwrap();
+    w.add_tracks(50, &[local]).unwrap();
+    w.set_content_hash(file_id(&w, &path_bytes(&local_path)), &[7; 32])
+        .unwrap();
+
+    // The bucket has it too: two tracks, until the bucket's is hashed.
+    let source = w
+        .add_source(&NewSource {
+            kind: SourceKind::S3,
+            name: "Gig box".into(),
+            location: Some("s3://tunes".into()),
+            config: Default::default(),
+        })
+        .unwrap();
+    let url = "s3://tunes/a.mp3";
+    w.record_objects(source, &[object(url, "Cloud title")])
+        .unwrap();
+    assert_eq!(library(&mut w).len(), 2);
+    let cloud = library(&mut w)
+        .into_iter()
+        .find(|t| t.path == url)
+        .unwrap()
+        .id;
+    // (On a deck it got a hot cue of its own in another slot, and the same slot.)
+    w.save_hotcues(
+        cloud,
+        &[Some(9.0), Some(3.0), None, None, None, None, None, None],
+    )
+    .unwrap();
+    w.take_events();
+
+    let merged = w
+        .set_content_hash(file_id(&w, url.as_bytes()), &[7; 32])
+        .unwrap();
+    assert_eq!(merged, Some((local, cloud)), "the one being hashed is kept");
+    let events = w.take_events();
+    assert!(events.iter().any(
+        |e| matches!(e, StoreEvent::Merged { from, into } if (*from, *into) == (local, cloud))
+    ));
+    // Its downloaded copy isn't needed any more.
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, StoreEvent::Redundant(urls) if urls == &[url.to_string()]))
+    );
+
+    // One track: at the local file, in the bucket too, with the local one's own.
+    let lib = library(&mut w);
+    assert_eq!(lib.len(), 1);
+    let t = &lib[0];
+    assert_eq!(t.id, cloud);
+    assert_eq!(t.path, local_path.to_string_lossy());
+    assert_eq!(t.remote.as_deref(), Some(url));
+    assert_eq!(
+        (t.title.as_str(), t.artist.as_str()),
+        ("Local title", "Someone")
+    );
+    assert_eq!(
+        (t.comment.as_str(), t.rating, t.bpm),
+        ("mine", Some(4), Some(124.0))
+    );
+    assert_eq!(
+        read::track_location(w.conn(), cloud).unwrap(),
+        Location::File(local_path.clone())
+    );
+    // The local track's cue where both had one; the bucket track's in its own slot.
+    let cues = read::hotcues(w.conn(), cloud).unwrap();
+    assert_eq!((cues[0], cues[1]), (Some(1.5), Some(3.0)));
+    assert_eq!(read::collection_tracks(w.conn(), 50).unwrap(), [cloud]);
+
+    // The bucket's object changing doesn't change the track's tags: the local file's
+    // are the track's.
+    let mut changed = object(url, "Renamed in the bucket");
+    changed.etag = Some("\"e2\"".into());
+    w.record_objects(source, &[changed]).unwrap();
+    assert_eq!(library(&mut w)[0].title, "Local title");
+
+    // The local file gone (a drive unplugged): it's the bucket's track again.
+    w.apply_scan(&[dir.join("music")], &[], &[]).unwrap();
+    let lib = library(&mut w);
+    assert_eq!((lib.len(), lib[0].path.as_str()), (1, url));
+    assert_eq!(
+        read::track_location(w.conn(), cloud).unwrap(),
+        Location::Url(url.into())
+    );
+}
+
+/// The other way round: the bucket's copy was hashed first (it carries its hash in
+/// its tags, or was downloaded before the file was here), and the local file's hash
+/// comes later. The local file's track is kept, and keeps its own.
+#[test]
+fn a_local_file_with_the_audio_of_a_bucket_track_takes_it_in() {
+    let (dir, mut w) = setup("twin-local");
+    let source = w
+        .add_source(&NewSource {
+            kind: SourceKind::S3,
+            name: "Gig box".into(),
+            location: Some("s3://tunes".into()),
+            config: Default::default(),
+        })
+        .unwrap();
+    let url = "s3://tunes/a.mp3";
+    let mut stamped = object(url, "Cloud title");
+    stamped.tag_hash = Some([7; 32]);
+    w.record_objects(source, &[stamped]).unwrap();
+    let cloud = library(&mut w)[0].id;
+    w.save_user_grid(cloud, &grid(126.0)).unwrap();
+
+    add_folder(&mut w, &dir.join("music"));
+    let local_path = dir.join("music/a.mp3");
+    scan(&mut w, &dir, &[file(&local_path, "Local title", None)]);
+    assert_eq!(library(&mut w).len(), 2);
+    let local = library(&mut w)
+        .into_iter()
+        .find(|t| t.path != url)
+        .unwrap()
+        .id;
+    let merged = w
+        .set_content_hash(file_id(&w, &path_bytes(&local_path)), &[7; 32])
+        .unwrap();
+    assert_eq!(merged, Some((cloud, local)));
+    let lib = library(&mut w);
+    assert_eq!(lib.len(), 1);
+    // Its own title; the grid it didn't have, from the bucket's track.
+    assert_eq!((lib[0].id, lib[0].title.as_str()), (local, "Local title"));
+    assert_eq!(lib[0].bpm, Some(126.0));
+    assert_eq!(lib[0].remote.as_deref(), Some(url));
+    assert_eq!(lib[0].path, local_path.to_string_lossy());
+
+    // Two local files with the same audio stay two tracks (the Duplicates view's).
+    let other = dir.join("music/b.mp3");
+    scan(
+        &mut w,
+        &dir,
+        &[
+            file(&local_path, "Local title", None),
+            file(&other, "Copy", None),
+        ],
+    );
+    assert_eq!(
+        w.set_content_hash(file_id(&w, &path_bytes(&other)), &[7; 32])
+            .unwrap(),
+        None
+    );
+    assert_eq!(library(&mut w).len(), 2);
+}
+
+/// What's waiting to be uploaded: a copy that's written is, until it has been sent.
+/// One written again while it was being sent is still waiting (that upload may not
+/// have had the second write in it); the bucket's copy changing drops what waited.
+/// It's only said (`StoreEvent::Unsent`) when it changes, or a copy is written.
+#[test]
+fn an_upload_only_clears_what_it_sent() {
+    let (_dir, mut w) = setup("unsent");
+    let source = w
+        .add_source(&NewSource {
+            kind: SourceKind::S3,
+            name: "Gig box".into(),
+            location: Some("s3://tunes".into()),
+            config: Default::default(),
+        })
+        .unwrap();
+    let (a, b) = ("s3://tunes/a.mp3", "s3://tunes/b.mp3");
+    w.record_objects(source, &[object(a, "A"), object(b, "B")])
+        .unwrap();
+    let said = |w: &mut Writer| -> Vec<(Vec<String>, Option<Written>)> {
+        w.take_events()
+            .into_iter()
+            .filter_map(|e| match e {
+                StoreEvent::Unsent { all, written } => Some((all, written)),
+                _ => None,
+            })
+            .collect()
+    };
+    let waiting = |w: &Writer, url: &str| read::object(w.conn(), url).unwrap().unwrap().unsent;
+    // Nothing is waiting: said once, to begin with.
+    assert_eq!(said(&mut w), [(vec![], None)]);
+
+    // Written: waiting, and said with the copy that was written.
+    let wrote = Written {
+        url: a.to_string(),
+        settling: false,
+    };
+    w.mark_unsent(a, false).unwrap();
+    assert_eq!(said(&mut w), [(vec![a.to_string()], Some(wrote.clone()))]);
+    let reading = waiting(&w, a);
+    assert_ne!(reading, 0);
+
+    // Written again while that was going up: said again (its wait starts again),
+    // and the upload, done, leaves it waiting, with the object's new ETag and size.
+    w.mark_unsent(a, false).unwrap();
+    assert_eq!(said(&mut w), [(vec![a.to_string()], Some(wrote.clone()))]);
+    w.sent(a, Some("\"e2\"".into()), 1200, reading).unwrap();
+    assert_eq!(said(&mut w), [], "what's waiting hasn't changed");
+    assert_ne!(waiting(&w, a), 0);
+    assert_eq!(
+        read::objects(w.conn(), "s3://tunes").unwrap()[a],
+        (1200, Some("\"e2\"".into()))
+    );
+
+    // The next upload has it all: nothing is waiting.
+    let reading = waiting(&w, a);
+    w.sent(a, Some("\"e3\"".into()), 1200, reading).unwrap();
+    assert_eq!(said(&mut w), [(vec![], None)]);
+    assert_eq!(waiting(&w, a), 0);
+
+    // A scan that finds nothing waiting changed says nothing; one that finds an
+    // object changed in the bucket drops what was waiting for it.
+    w.mark_unsent(b, true).unwrap();
+    said(&mut w);
+    let mut changed = object(a, "A");
+    changed.etag = Some("\"e4\"".into());
+    w.record_objects(source, &[changed]).unwrap();
+    assert_eq!(said(&mut w), []);
+    let mut changed = object(b, "Theirs");
+    changed.etag = Some("\"e5\"".into());
+    w.record_objects(source, &[changed]).unwrap();
+    assert_eq!(said(&mut w), [(vec![], None)]);
+
+    // An upload given up on: nothing is waiting for it any more.
+    w.mark_unsent(b, true).unwrap();
+    w.mark_unsent(b, true).unwrap();
+    said(&mut w);
+    w.drop_unsent(b).unwrap();
+    assert_eq!(said(&mut w), [(vec![], None)]);
+    assert_eq!(waiting(&w, b), 0);
 }

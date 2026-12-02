@@ -178,9 +178,8 @@ impl EarshotApp {
             alerts.push(Alert {
                 text: "background work on hold".into(),
                 tip: "The computer is short of resources, so the audio gets what there \
-                      is. Full analysis is waiting: tracks get a quick grid for now \
-                      (amber in the library), and what's queued runs by itself once \
-                      there's room again. Stems can't be started."
+                      is. Detailed analysis is waiting, and what's queued runs by itself \
+                      once there's room again; the quick analysis carries on. Stems can't be started."
                     .into(),
                 serious: false,
             });

@@ -3,7 +3,7 @@
 //! changed; the thread sends them once the method returns.
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
 use earshot_engine::beatgrid::Beatgrid;
@@ -37,6 +37,23 @@ pub struct ScannedFile {
     pub mtime_ns: i64,
     pub tags: TrackTags,
     /// From the file's `TXXX:AUDIO_SHA256`, when it has one.
+    pub tag_hash: Option<Hash>,
+}
+
+/// An object a bucket scan found that is new, or whose ETag or size changed
+/// (`core::bucket`).
+#[derive(Debug, Clone)]
+pub struct ScannedObject {
+    /// `s3://bucket/key`: its `files.path`.
+    pub url: String,
+    /// Its key: its `track_sources.external_id`.
+    pub key: String,
+    pub size: i64,
+    /// When it was last written, ns since the epoch.
+    pub modified_ns: i64,
+    pub etag: Option<String>,
+    pub tags: TrackTags,
+    /// From the object's `TXXX:AUDIO_SHA256`, when it has one.
     pub tag_hash: Option<Hash>,
 }
 
@@ -90,6 +107,9 @@ pub struct Writer {
     /// Every library track's [`CLAP_MODEL`] vector, loaded here and kept in step with
     /// what this writer saves (`Store::embeddings` shares it).
     embeddings: Arc<RwLock<Embeddings>>,
+    /// What was last said to be waiting to be uploaded (`StoreEvent::Unsent`), so
+    /// it's only said again when it has changed.
+    unsent: Option<Vec<String>>,
 }
 
 impl Writer {
@@ -107,6 +127,7 @@ impl Writer {
             conn,
             events: vec![],
             session: None,
+            unsent: None,
             embeddings: Arc::new(RwLock::new(block)),
         }
     }
@@ -184,7 +205,10 @@ impl Writer {
                 track,
                 grid,
                 first_beat,
-            } => self.save_quick_grid(track, &grid, first_beat).map(|_| ()),
+                replace,
+            } => self
+                .save_quick_grid(track, &grid, first_beat, replace)
+                .map(|_| ()),
             StoreCmd::SaveWaveform { track, data } => self.save_waveform(track, &data),
             StoreCmd::SaveFileCache {
                 key: (path, size, mtime),
@@ -372,10 +396,19 @@ impl Writer {
         Ok(())
     }
 
-    /// Record a file's audio hash, worked out in the background. If another track has
-    /// the same audio and none of its files are present any more, this file is that
-    /// track moved: the two are merged, keeping the older track (its analysis, cues
-    /// and Flow places). Returns (merged away, kept) when that happens.
+    /// Record a file's audio hash, worked out in the background. Returns (merged
+    /// away, kept) when that makes two tracks one:
+    ///
+    /// - Another track has the same audio and none of its files are present any more:
+    ///   this file is that track moved. The older track is kept (its analysis, cues
+    ///   and Flow places).
+    /// - This is a bucket's object and another track has the same audio in a file on
+    ///   this computer, or the other way round: they're one track, in two places
+    ///   ([`twin_with_hash`]). This file's track is the one kept (it's the one in use
+    ///   just now: a bucket's track is hashed because it was loaded), with the local
+    ///   file's track's grid, cues, metadata and analysis where both have them. The
+    ///   local file is what's played from then on, so the bucket's downloaded copy
+    ///   isn't needed any more ([`StoreEvent::Redundant`]).
     pub fn set_content_hash(&mut self, file: i64, hash: &Hash) -> Result<Option<(i64, i64)>> {
         let tx = self.conn.transaction()?;
         let track: Option<i64> = tx
@@ -390,12 +423,33 @@ impl Writer {
             "UPDATE files SET content_hash = ?2 WHERE id = ?1",
             params![file, hash.to_vec()],
         )?;
+        let remote: bool = tx.query_row(
+            &format!("SELECT {REMOTE} FROM files WHERE id = ?1"),
+            [file],
+            |r| r.get(0),
+        )?;
         let merged = match orphan_with_hash(&tx, hash, Some(track))? {
             Some(keep) => {
-                merge(&tx, track, keep)?;
+                merge(&tx, track, keep, Tags::Theirs)?;
                 Some((track, keep))
             }
-            None => None,
+            None => match twin_with_hash(&tx, hash, !remote, track)? {
+                Some(twin) => {
+                    if remote {
+                        // The twin has the local file: what it has is the track's.
+                        give_way(&tx, twin, track)?;
+                        merge(&tx, twin, track, Tags::Theirs)?;
+                    } else {
+                        merge(&tx, twin, track, Tags::Ours)?;
+                    }
+                    Some((twin, track))
+                }
+                None => None,
+            },
+        };
+        let redundant = match merged {
+            Some((_, kept)) => redundant_objects(&tx, kept)?,
+            None => vec![],
         };
         // Results made before the hash was known were made from this audio.
         tx.execute(
@@ -408,8 +462,30 @@ impl Writer {
             self.refresh_embeddings(&[from, into])?;
             self.emit_library()?;
             self.emit_collections()?;
+            self.emit(StoreEvent::Merged { from, into });
+        }
+        if !redundant.is_empty() {
+            self.emit(StoreEvent::Redundant(redundant));
+        }
+        // A bucket's object, hashed now it's downloaded: the hash can be stamped
+        // into its tags (`core::tagger`, which hears of tracks that changed).
+        if remote {
+            self.tracks_changed(&[merged.map_or(track, |m| m.1)])?;
         }
         Ok(merged)
+    }
+
+    /// earshot wrote this file's tags (`core::tagger`): record its size and modified
+    /// time as they are now, so a scan doesn't take it for a changed file. Its audio,
+    /// and so its hash, is the same. What its tags said before stays as the 'tag'
+    /// source's values: that's what undoing an edit, or reverting a field to the
+    /// file's value, goes back to (and is then written to the file in its turn).
+    pub fn retagged(&mut self, path: &Path, size: i64, mtime_ns: i64) -> Result<()> {
+        self.conn.execute(
+            "UPDATE files SET size = ?2, mtime_ns = ?3 WHERE path = ?1",
+            params![path_bytes(path), size, mtime_ns],
+        )?;
+        Ok(())
     }
 
     // ---- metadata ------------------------------------------------------------------------
@@ -440,6 +516,9 @@ impl Writer {
         )?;
         let run = tx.last_insert_rowid();
         save_features(&tx, s.track, &s.features, Some(run))?;
+        if s.features.iter().any(|f| f.0 == "key_pc") {
+            refresh_key(&tx, s.track)?;
+        }
         for (analyser, version, error) in &s.results {
             put_result(
                 &tx,
@@ -500,17 +579,19 @@ impl Writer {
     }
 
     /// A quick grid (`GridSource::Quick`), made active with the track's BPM from it,
-    /// and where its beats start (the initial cue). Only for a track with no grid:
-    /// it never replaces one, so analysis or a hand fix that got there first stays.
-    /// Returns the grid's id if it was saved.
+    /// and where its beats start (the initial cue). Only for a track with no grid,
+    /// so analysis or a hand fix that got there first stays: unless `replace` (the
+    /// user asked to analyse it again), which takes the place of any grid. The grid
+    /// it replaces stays as a row. Returns the grid's id if it was saved.
     pub fn save_quick_grid(
         &mut self,
         track: i64,
         grid: &Beatgrid,
         first_beat: f64,
+        replace: bool,
     ) -> Result<Option<i64>> {
         let tx = self.conn.transaction()?;
-        if read::active_grid(&tx, track)?.is_some() {
+        if !replace && read::active_grid(&tx, track)?.is_some() {
             return Ok(None);
         }
         let id = insert_grid(&tx, track, grid, GridSource::Quick, None)?;
@@ -542,7 +623,15 @@ impl Writer {
         for spec in registry::measured_by(&names) {
             put_result(&tx, track, spec.id.as_str(), spec.version, None, None)?;
         }
+        // A key found: it's the track's, unless its metadata has one.
+        let key = names.contains(&"key_pc");
+        if key {
+            refresh_key(&tx, track)?;
+        }
         tx.commit()?;
+        if key {
+            self.tracks_changed(&[track])?;
+        }
         Ok(())
     }
 
@@ -1321,8 +1410,9 @@ fn put_meta(
     Ok(())
 }
 
-/// Copy the track's key (the resolved `key` field, if it reads as one) into
-/// `tracks.key_pc` and `key_minor`, so queries can test it without parsing text.
+/// Copy the track's key (the resolved `key` field, if it reads as one; else the one
+/// analysis found) into `tracks.key_pc` and `key_minor`, so queries can test it
+/// without parsing text.
 fn refresh_key(c: &Connection, track: i64) -> Result<()> {
     let text: Option<String> = c
         .prepare_cached(
@@ -1330,7 +1420,10 @@ fn refresh_key(c: &Connection, track: i64) -> Result<()> {
         )?
         .query_row([track], |r| r.get(0))
         .optional()?;
-    let key = text.as_deref().and_then(parse_key);
+    let key = match text.as_deref().and_then(parse_key) {
+        Some(k) => Some(k),
+        None => read::analysed_key(c, track)?,
+    };
     c.prepare_cached("UPDATE tracks SET key_pc = ?2, key_minor = ?3 WHERE id = ?1")?
         .execute(params![
             track,
@@ -1400,7 +1493,11 @@ pub(super) fn new_tracks(c: &Connection, before: i64) -> Result<Vec<i64>> {
 /// Record one new or changed file and its tags (see [`Writer::apply_scan`]); returns
 /// its track.
 fn record_file(tx: &Connection, f: &ScannedFile, t: i64) -> Result<i64> {
-    let bytes = path_bytes(&f.path);
+    record_at(tx, &path_bytes(&f.path), f, t)
+}
+
+/// [`record_file`] at `bytes`: the file's path, or a remote object's URL.
+pub(super) fn record_at(tx: &Connection, bytes: &[u8], f: &ScannedFile, t: i64) -> Result<i64> {
     let existing: Option<i64> = tx
         .query_row(
             "SELECT track_id FROM files WHERE path = ?1",
@@ -1444,6 +1541,20 @@ fn record_file(tx: &Connection, f: &ScannedFile, t: i64) -> Result<i64> {
             track
         }
     };
+    // A bucket's object of a track that's also on this computer: the local file's
+    // tags are the track's, as it's the one played.
+    let shadowed: bool = tx.query_row(
+        &format!(
+            "SELECT EXISTS (SELECT 1 FROM files WHERE path = ?1 AND {REMOTE})
+               AND EXISTS (SELECT 1 FROM files WHERE track_id = ?2
+                           AND missing_since IS NULL AND NOT ({REMOTE}))"
+        ),
+        params![bytes, track],
+        |r| r.get(0),
+    )?;
+    if shadowed {
+        return Ok(track);
+    }
     if let Some(d) = f.tags.duration {
         tx.execute(
             "UPDATE tracks SET duration_s = ?2 WHERE id = ?1",
@@ -1459,6 +1570,8 @@ fn write_tag_meta(c: &Connection, track: i64, tags: &TrackTags, t: i64) -> Resul
     for (field, value) in [
         ("title", tags.title.as_deref()),
         ("artist", tags.artist.as_deref()),
+        ("album", tags.album.as_deref()),
+        ("genre", tags.genre.as_deref()),
         ("bpm", bpm.as_deref()),
         ("key", tags.key.as_deref()),
     ] {
@@ -1517,11 +1630,121 @@ fn orphan_with_hash(c: &Connection, hash: &Hash, except: Option<i64>) -> Result<
     .optional()?)
 }
 
+/// Whose file's tags a merged track has ([`merge`]).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tags {
+    /// The track merged away's: its file is the one that's present (a moved file).
+    Theirs,
+    /// The kept track's own: its file is the one that's played (the local file of a
+    /// track that's also in a bucket). Fields it has none for come from the other.
+    Ours,
+}
+
+use super::read::REMOTE;
+
+/// A track other than `except` with this audio in a file that's present and is a
+/// bucket's object (`remote`) or on this computer (not), and in none of the other
+/// kind: the same track in the other kind of place. (One that's in both already has
+/// its twin: a second local copy of it is a duplicate, as two local copies are.)
+fn twin_with_hash(c: &Connection, hash: &Hash, remote: bool, except: i64) -> Result<Option<i64>> {
+    Ok(c.query_row(
+        &format!(
+            "SELECT f.track_id FROM files f JOIN tracks t ON t.id = f.track_id
+             WHERE f.content_hash = ?1 AND t.deleted_at IS NULL AND f.track_id != ?2
+               AND f.missing_since IS NULL AND (f.{REMOTE}) = ?3
+               AND NOT EXISTS (SELECT 1 FROM files g
+                               WHERE g.track_id = f.track_id AND g.missing_since IS NULL
+                                 AND (g.{REMOTE}) != ?3)
+             ORDER BY f.track_id LIMIT 1"
+        ),
+        params![hash.to_vec(), except, remote],
+        |r| r.get(0),
+    )
+    .optional()?)
+}
+
+/// The bucket objects (their URLs) a track has that it also has on this computer:
+/// their downloaded copies aren't needed while the local file is there.
+fn redundant_objects(c: &Connection, track: i64) -> Result<Vec<String>> {
+    let local: bool = c.query_row(
+        &format!(
+            "SELECT EXISTS (SELECT 1 FROM files WHERE track_id = ?1
+                            AND missing_since IS NULL AND NOT ({REMOTE}))"
+        ),
+        [track],
+        |r| r.get(0),
+    )?;
+    if !local {
+        return Ok(vec![]);
+    }
+    let mut st = c.prepare(&format!(
+        "SELECT path FROM files WHERE track_id = ?1 AND missing_since IS NULL AND {REMOTE}"
+    ))?;
+    let urls = st
+        .query_map([track], |r| r.get::<_, Vec<u8>>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(urls
+        .into_iter()
+        .map(|u| String::from_utf8_lossy(&u).into_owned())
+        .collect())
+}
+
+/// Before [`merge`]ing `from` into `into`, where `from`'s is what the track should
+/// have (it has the local file): `into` gives up what `from` has too, so the merge
+/// brings `from`'s over. Its hot cues in the same slots, its metadata from the same
+/// sources, its measurements and waveform, its grid if `from` has one, and its
+/// rating, colour and mark if `from` has them.
+fn give_way(c: &Connection, from: i64, into: i64) -> Result<()> {
+    let p = params![from, into];
+    c.execute(
+        "DELETE FROM cues WHERE track_id = ?2 AND EXISTS
+           (SELECT 1 FROM cues f WHERE f.track_id = ?1 AND f.kind = cues.kind AND f.slot = cues.slot)",
+        p,
+    )?;
+    c.execute(
+        "DELETE FROM track_meta WHERE track_id = ?2 AND EXISTS
+           (SELECT 1 FROM track_meta f WHERE f.track_id = ?1 AND f.field = track_meta.field
+              AND f.source = track_meta.source)",
+        p,
+    )?;
+    for (table, key) in [
+        ("track_features", "name"),
+        ("analysis_results", "analyser"),
+        ("blobs", "kind"),
+        ("embeddings", "model"),
+    ] {
+        c.execute(
+            &format!(
+                "DELETE FROM {table} WHERE track_id = ?2 AND EXISTS
+                   (SELECT 1 FROM {table} f WHERE f.track_id = ?1 AND f.{key} = {table}.{key})"
+            ),
+            p,
+        )?;
+    }
+    // (Its own grids stay, as older rows; `merge` makes `from`'s the one in use.)
+    c.execute(
+        "UPDATE tracks SET active_grid_id = NULL, bpm = NULL
+         WHERE id = ?2 AND (SELECT active_grid_id FROM tracks WHERE id = ?1) IS NOT NULL",
+        p,
+    )?;
+    c.execute(
+        "UPDATE tracks SET
+           rating = coalesce((SELECT rating FROM tracks WHERE id = ?1), rating),
+           color = coalesce((SELECT color FROM tracks WHERE id = ?1), color),
+           needs_attention = coalesce((SELECT needs_attention FROM tracks WHERE id = ?1),
+                                      needs_attention),
+           added_at = min(added_at, (SELECT added_at FROM tracks WHERE id = ?1))
+         WHERE id = ?2",
+        p,
+    )?;
+    Ok(())
+}
+
 /// Fold track `from` into `into`: its files, and wherever it's used, move over, then
 /// it's deleted. `into` keeps its own analysis, user metadata and cues; it takes
-/// `from`'s tags (they're the present file's) and, if it had no grid, `from`'s
+/// `from`'s tags or keeps its own (`tags`) and, if it had no grid, `from`'s
 /// analysis.
-fn merge(c: &Connection, from: i64, into: i64) -> Result<()> {
+fn merge(c: &Connection, from: i64, into: i64, tags: Tags) -> Result<()> {
     let p = params![from, into];
     c.execute("UPDATE files SET track_id = ?2 WHERE track_id = ?1", p)?;
     c.execute("UPDATE flow_nodes SET track_id = ?2 WHERE track_id = ?1", p)?;
@@ -1546,10 +1769,12 @@ fn merge(c: &Connection, from: i64, into: i64) -> Result<()> {
         "UPDATE OR IGNORE track_sources SET track_id = ?2 WHERE track_id = ?1",
         p,
     )?;
-    c.execute(
-        "DELETE FROM track_meta WHERE track_id = ?2 AND source = 'tag'",
-        p,
-    )?;
+    if tags == Tags::Theirs {
+        c.execute(
+            "DELETE FROM track_meta WHERE track_id = ?2 AND source = 'tag'",
+            p,
+        )?;
+    }
     c.execute(
         "UPDATE OR IGNORE track_meta SET track_id = ?2 WHERE track_id = ?1",
         p,

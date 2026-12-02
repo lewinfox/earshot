@@ -1,6 +1,7 @@
-//! Quick analysis of new tracks (`library::QuickAnalyser`): a track the library
-//! hasn't seen before gets a quick grid, saved as `GridSource::Quick`; the full
-//! analysis is left to the user and replaces it, as a hand fix does.
+//! Quick analysis (`Work::analyse`), the one every track gets: a track the
+//! library hasn't seen before gets a quick grid, saved as `GridSource::Quick`, as
+//! does one loaded with no grid, or analysed from a menu. The detailed analysis is
+//! left to the user and replaces it, as a hand fix does.
 
 use super::*;
 use crate::core::track::{GridSource, Status};
@@ -36,6 +37,24 @@ fn new_tracks_get_a_quick_grid_and_full_analysis_replaces_it() {
         assert!(!t.analysed(), "not the full analysis");
         assert_eq!(h.state().index.status(t), Status::Quick);
     }
+    // Its BPM is written into the file's tags, like any other. (The fixture files
+    // are shared and read-only: this test's own copy of one, analysed again.)
+    let t = h.state().index.tracks()[0].clone();
+    let path = PathBuf::from(&t.path);
+    let bytes = std::fs::read(&path).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    std::fs::write(&path, &bytes).unwrap();
+    h.state_mut().dispatch(LibraryCmd::Rescan.into());
+    settle(&mut h);
+    h.state_mut()
+        .dispatch(LibraryCmd::QuickAnalyse(vec![t.id]).into());
+    let tag_bpm = || {
+        earshot_engine::decode::read_tags(&path.as_path().into())
+            .unwrap()
+            .bpm
+    };
+    settle_until(&mut h, |_| tag_bpm().is_some());
+    assert!((tag_bpm().unwrap() - t.bpm.unwrap()).abs() < 0.01);
 
     // On a deck it plays on the saved quick grid, and isn't analysed by that.
     let [first, second, ..] = ids(&h)[..] else {
@@ -91,6 +110,7 @@ fn the_setting_turns_quick_analysis_of_new_tracks_off() {
         null_audio: true,
         worker: stand_in,
         midi: false,
+        secrets: std::sync::Arc::new(crate::core::bucket::MemorySecrets::default()),
     };
     let mut h = build("quick-off", services);
     assert!(h.state().settings.quick_analyse_new, "on by default");
@@ -121,4 +141,68 @@ fn the_setting_turns_quick_analysis_of_new_tracks_off() {
             assert!(!t.has_grid(), "{}", t.title);
         }
     }
+}
+
+/// The quick analysis is the one a track gets by default: loading a track with no
+/// grid saves its quick grid (and queues nothing for the worker), a track menu's
+/// Analyse runs it for tracks that have none, and again over a detailed grid.
+#[test]
+fn loading_and_the_menus_analyse_run_the_quick_analysis() {
+    let dir = scratch("quick-default");
+    link_tracks(&dir.join("music"));
+    let services = Services {
+        folders: crate::core::folders::Folders::all_in(&dir),
+        null_audio: true,
+        worker: stand_in,
+        midi: false,
+        secrets: std::sync::Arc::new(crate::core::bucket::MemorySecrets::default()),
+    };
+    let mut h = build("quick-default", services);
+    // Nothing analysed as it's found, so the tracks start with no grid.
+    h.state_mut()
+        .dispatch(AppCmd::QuickAnalyseNew(false).into());
+    h.state_mut()
+        .dispatch(LibraryCmd::AddRoots(vec![dir.join("music")]).into());
+    settle_until(&mut h, |a| {
+        a.index.tracks().len() == TRACKS.len() && a.index.tracks().iter().all(|t| !t.has_grid())
+    });
+    let [first, second, ..] = ids(&h)[..] else {
+        panic!("the fixture has four tracks");
+    };
+
+    // Loaded: the quick grid, saved as the track's. Only that track's.
+    h.state_mut()
+        .dispatch(ViewCmd::SetMode(Mode::Prepare).into());
+    h.state_mut().dispatch(LibraryCmd::Load(first).into());
+    settle_until(&mut h, |a| {
+        prepared(a) == Some(first)
+            && deck_source(a) == GridSource::Quick.label()
+            && a.index.get(first).unwrap().quick()
+    });
+    assert!(h.state().index.analysis(first).is_none(), "nothing queued");
+    assert!(!h.state().index.get(second).unwrap().has_grid());
+
+    // The menu's Analyse: the quick analysis, the key with the grid.
+    h.state_mut()
+        .dispatch(LibraryCmd::QuickAnalyse(vec![second]).into());
+    settle_until(&mut h, |a| a.index.get(second).unwrap().quick());
+    let t = h.state().index.get(second).unwrap().clone();
+    assert!((t.bpm.unwrap() - fixture_bpm(&t.title)).abs() < 0.05);
+    assert_eq!(h.state().index.status(&t), Status::Quick);
+
+    // The detailed analysis replaces it; Analyse again goes back to the quick one.
+    h.state_mut().dispatch(
+        LibraryCmd::Analyse {
+            tracks: vec![second],
+            dynamic: false,
+            asked: true,
+        }
+        .into(),
+    );
+    settle_until(&mut h, |a| {
+        a.index.get(second).unwrap().grid_source == Some(GridSource::Analysis)
+    });
+    h.state_mut()
+        .dispatch(LibraryCmd::QuickAnalyse(vec![second]).into());
+    settle_until(&mut h, |a| a.index.get(second).unwrap().quick());
 }

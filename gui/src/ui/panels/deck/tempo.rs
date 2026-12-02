@@ -20,6 +20,7 @@ fn tempo_fader(range: TempoRange) -> (&'static Range, &'static [(f64, &'static s
             max: 1.0,
             default: 0.0,
             centre: Some(0.0),
+            taper: crate::core::bus::Taper::Linear,
             format,
         }
     }
@@ -55,7 +56,7 @@ impl DeckUi {
             self.mode_buttons(ui, out, 18.0);
             self.key_shift_buttons(ui, out, TEMPO_W, 18.0);
             // The fader gets exactly what's left, so it never stretches the deck.
-            let h = height - ui.min_rect().height() - ui.spacing().item_spacing.y;
+            let h = (height - ui.min_rect().height() - ui.spacing().item_spacing.y).max(0.0);
             ui.horizontal_top(|ui| {
                 ui.add_space(16.0); // the fader's range markings
                 let (fader, marks) = tempo_fader(s.range);

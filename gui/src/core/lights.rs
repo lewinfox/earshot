@@ -364,6 +364,11 @@ impl Start {
 /// Each output, with its controller's start messages.
 pub type Outputs = Vec<(MidiOutputConnection, Start)>;
 
+/// Light messages that failed to send since the last that went: logged as sending
+/// starts failing and when it works again, not each time (they go many times a
+/// second).
+static FAILING: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 fn send(
     outputs: &mut Outputs,
     recorder: &Option<super::debug::Recorder>,
@@ -371,7 +376,19 @@ fn send(
     v: u8,
 ) {
     for (o, _) in outputs.iter_mut() {
-        let _ = o.send(&[status, data1, v]);
+        match o.send(&[status, data1, v]) {
+            Ok(()) => {
+                let failed = FAILING.swap(0, Ordering::Relaxed);
+                if failed > 0 {
+                    eprintln!("[midi] lights: sending again, after {failed} that failed");
+                }
+            }
+            Err(e) => {
+                if FAILING.fetch_add(1, Ordering::Relaxed) == 0 {
+                    eprintln!("[midi] lights: can't send {status:02X} {data1:02X} {v:02X}: {e}");
+                }
+            }
+        }
     }
     if let Some(r) = recorder {
         r.note_midi(true, &[status, data1, v]);
@@ -517,6 +534,8 @@ fn run(
     let start = Instant::now();
     let mut recorder = None;
     let mut by_hand: Vec<Vec<u8>> = vec![];
+    // Each deck's headphone cue in the engine, logged as it changes.
+    let mut pfl: Vec<bool> = vec![];
     while !stop.load(Ordering::Relaxed) {
         let (snap, pads, ask) = {
             let mut s = monitor.lock().unwrap();
@@ -537,6 +556,7 @@ fn run(
         let s = snap.unwrap_or_default();
         let mut now = frame(learned, &s, &pads, layers, lit_half);
         now.extend(meters(&learned.meters(), &s, layers));
+        log_pfl(&s, &mut pfl);
         for (&k, &v) in &now {
             if sent.get(&k) != Some(&v) {
                 send(&mut outputs, &recorder, k, v);
@@ -557,6 +577,24 @@ fn run(
         send(&mut outputs, &recorder, k, 0);
     }
     eprintln!("[midi] {} light(s) put out on closing", off.len());
+}
+
+/// Log each deck's headphone cue turning on or off in the engine (`was`: as last
+/// seen; nothing logged the first time, or with no audio).
+fn log_pfl(s: &EngineSnapshot, was: &mut Vec<bool>) {
+    let now: Vec<bool> = s.live().iter().map(|d| d.pfl).collect();
+    if now.is_empty() {
+        return;
+    }
+    if was.len() == now.len() {
+        for (i, (&a, &b)) in was.iter().zip(&now).enumerate() {
+            if a != b {
+                let on = if b { "on" } else { "off" };
+                eprintln!("[cue] deck {} headphone cue {on} (in the engine)", i + 1);
+            }
+        }
+    }
+    *was = now;
 }
 
 /// The lights to put out on leaving: only those on (as Mixxx's DDJ-400 mapping puts

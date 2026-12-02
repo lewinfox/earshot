@@ -18,8 +18,11 @@ impl EarshotApp {
                 Event::Scanned(Ok(())) => self.panels.library.browser.scanning = false,
                 Event::Store(e) => self.store_event(e),
                 Event::External(e) => self.external_event(e),
+                Event::Bucket(e) => self.bucket_event(e),
+                Event::Online(online) => self.set_online(online),
                 Event::Export(e) => self.export_event(e),
                 Event::Drives(d) => self.drives_changed(d),
+                Event::MidiDevices(found) => self.midi_devices_changed(found),
                 Event::Duplicates(Ok(groups)) => self.panels.library.browser.set_duplicates(groups),
                 Event::Duplicates(Err(e)) => eprintln!("finding duplicates: {e}"),
                 Event::Stale { queued, result } => {
@@ -130,15 +133,23 @@ impl EarshotApp {
                 // The music folders, for the Explorer tree and where new files go.
                 self.panels.library.browser.folders = list
                     .iter()
-                    .filter(|s| s.enabled && !s.kind.is_library())
+                    .filter(|s| s.enabled && s.kind.is_folder())
                     .filter_map(|s| s.location.as_ref())
                     .map(|p| p.to_string_lossy().into_owned())
                     .collect();
                 self.panels.library.external.set_sources(list.clone());
+                self.panels.library.buckets.set_sources(&list);
+                self.panels.library.browser.buckets = list
+                    .iter()
+                    .filter(|s| s.enabled)
+                    .filter_map(|s| Some((s.bucket_url()?, s.name.clone())))
+                    .collect();
+                self.buckets.set_sources(&list);
                 self.sources = list;
             }
             StoreEvent::Library(tracks) => {
                 self.index.replace(tracks);
+                self.sync_offline();
                 self.refresh_previews(None);
                 // Tracks came or went: the duplicates may have changed.
                 if *self.panels.library.browser.scope() == Scope::Duplicates {
@@ -147,10 +158,14 @@ impl EarshotApp {
             }
             StoreEvent::NewTracks(ids) => {
                 if self.settings.quick_analyse_new {
-                    self.quick.send(ids);
+                    self.work.analyse(ids, false);
                 }
             }
-            StoreEvent::TracksChanged(tracks) => self.index.patch(tracks),
+            StoreEvent::TracksChanged(tracks) => {
+                // What's shown goes into the files' tags (BPM and key).
+                self.work.tags(tracks.iter().map(|t| t.id).collect());
+                self.index.patch(tracks)
+            }
             StoreEvent::Previews(p) => {
                 for (id, bytes) in p {
                     self.panels.library.media.set_preview(id, bytes);
@@ -158,6 +173,7 @@ impl EarshotApp {
             }
             StoreEvent::Collections(list) => {
                 self.collections.set(list);
+                self.sync_offline();
                 let collections = &self.collections;
                 if let Some(id) = self
                     .pending_rename
@@ -176,6 +192,11 @@ impl EarshotApp {
                 }
             }
             StoreEvent::FlowLoaded(flow, camera) => self.load_flow(flow, camera),
+            // Tracks in a bucket turned out to be on this computer too: they're
+            // played from there, so the bucket's downloaded copies go at once.
+            StoreEvent::Redundant(urls) => self.buckets.remove_downloads(urls),
+            StoreEvent::Merged { from, into } => self.tracks_merged(from, into),
+            StoreEvent::Unsent { all, written } => self.unsent_changed(all, written),
             StoreEvent::Deleted(ids) => {
                 if self.flow().flow.is_some_and(|id| ids.contains(&id)) {
                     self.flow().load(None, None);

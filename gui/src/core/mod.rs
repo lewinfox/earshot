@@ -6,13 +6,16 @@
 
 pub mod analysis;
 pub mod audio_watch;
+pub mod awake;
 pub mod background;
+pub mod bucket;
 pub mod bus;
 pub mod collections;
 pub mod command;
 pub mod controller_audio;
 pub mod controllers;
 pub mod debug;
+pub mod delete;
 pub mod drives;
 pub mod edit;
 #[allow(dead_code)] // searched by the Vibe suggestion feature to come; tests use it
@@ -33,6 +36,7 @@ pub mod log;
 pub mod memlock;
 pub mod midi;
 pub mod notice;
+pub mod online;
 pub mod outputs;
 pub mod outside;
 pub mod pads;
@@ -49,11 +53,15 @@ pub mod sources;
 pub mod stems;
 pub mod store;
 pub mod suggest;
+pub mod tagger;
 pub mod tap;
 pub mod tempo_lock;
 pub mod track;
 pub mod trim;
+#[cfg(target_os = "macos")]
+pub mod usb;
 pub mod view;
+pub mod work;
 pub mod worker_client;
 pub mod worker_env;
 
@@ -97,6 +105,10 @@ pub enum Event {
     Drives(Vec<drives::Drive>),
     /// Writing to other DJ software's libraries and sticks.
     Export(export::ExportEvent),
+    /// Bucket sources: one saved, read through, a track downloaded.
+    Bucket(bucket::BucketEvent),
+    /// The computer went offline, or is online again (`online::watch`).
+    Online(bool),
     /// News from the tempo lock tool.
     #[allow(dead_code)] // read by the tempo lock tab (step 7, B4)
     TempoLock(tempo_lock::TempoLockEvent),
@@ -104,6 +116,8 @@ pub enum Event {
     Stems(stems::StemsEvent),
     /// The Trim tool saved a cut, or couldn't.
     Trim(trim::TrimEvent),
+    /// The MIDI devices plugged in changed (`midi::watch`).
+    MidiDevices(Vec<midi::Found>),
     /// A MIDI message came in (it has already gone to the engine, if it does anything).
     Midi(midi::MidiMsg),
 }

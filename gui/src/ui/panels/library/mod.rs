@@ -1,6 +1,6 @@
 //! The library: one component, the same in both modes (and beside the Flow canvas).
-//! An icon stack on the left picks the source (what we're operating on: all tracks,
-//! playlists, crates, Flows, folders on disk, other libraries), shown in the pane
+//! An icon stack on the left picks the source (what we're operating on: earshot's
+//! library, playlists, crates, Flows, other libraries), shown in the pane
 //! beside it; the track table fills the middle; an icon stack on the right opens
 //! side panes such as the suggestions.
 //!
@@ -27,6 +27,7 @@
 //! item in [`ASIDES`] and an arm in [`LibraryPane::aside`].
 
 pub mod browser;
+pub mod buckets;
 pub mod collections;
 pub mod drag;
 pub mod external;
@@ -43,21 +44,23 @@ use self::suggest::SuggestUi;
 use self::table::{TableView, Tables};
 use self::tracks::Media;
 use super::flow::FlowUi;
-use super::{Cx, Panel, drag_to_resize};
+use super::{Cx, Panel, RightPanes, drag_to_resize};
 use crate::core::collections::{CollectionCmd, CollectionId, CollectionKind, Collections, Section};
 use crate::core::command::{Command, ViewCmd};
 use crate::core::external::NodePath;
 use crate::core::outside::is_outside;
-use crate::core::sources::STREAMING;
 use crate::core::sources::SourceId;
 use crate::core::track::TrackId;
-use crate::core::view::{Aside, Mode, Pane, Region, Source};
-use crate::ui::layout::{self, Edge};
-use crate::ui::widgets::{Opens, StackItem, icon_stack, icon_stack_with_menu};
+use crate::core::view::{Aside, Pane, Region, Source};
+use crate::ui::flex::{self, Flex, Tui, leaf, row};
+use crate::ui::layout::{
+    ASIDE_MIN_W, BESIDE_MIN_W, Edge, PANE_MAX_SHARE, SOURCE_MIN_W, TABLE_MIN_W,
+};
+use crate::ui::widgets::{Opens, StackItem, icon_stack_with_menu};
 
 /// The left icon stack's views of earshot's own library (the other sources follow).
 const VIEWS: [StackItem<Source>; 4] = [
-    StackItem::new(Source::AllTracks, "🎵", "All tracks"),
+    StackItem::new(Source::AllTracks, "🎵", "earshot library"),
     StackItem::new(Source::Playlists, "☰", "Playlists and smart playlists"),
     StackItem::new(Source::Crates, "📦", "Crates"),
     StackItem::new(Source::Flows, "🔀", "Flows: sets planned on a canvas"),
@@ -112,6 +115,8 @@ pub enum TreeKey {
     All(AllRow),
     /// Another library's All tracks, playlist or folder.
     Node(NodeKey),
+    /// A row of a bucket's pane.
+    Bucket(SourceId, buckets::BucketRow),
 }
 
 /// What Next does on a tree row.
@@ -163,6 +168,8 @@ pub struct LibraryPane {
     pub collections: CollectionsUi,
     /// Other DJ programs' libraries.
     pub external: ExternalUi,
+    /// Bucket sources (`core::bucket`).
+    pub buckets: buckets::BucketsUi,
     pub suggest: SuggestUi,
     /// Waveform thumbnails and cover art for every list.
     pub media: Media,
@@ -188,6 +195,7 @@ impl LibraryPane {
             browser: LibraryUi::default(),
             collections: CollectionsUi::default(),
             external: ExternalUi::default(),
+            buckets: buckets::BucketsUi::default(),
             suggest: SuggestUi::default(),
             media: Media::default(),
             tables,
@@ -270,6 +278,16 @@ impl LibraryPane {
                     into: if folder { Into::Folder } else { Into::List },
                 })
                 .collect(),
+            Source::Bucket(id) => self
+                .buckets
+                .nav_rows(id)
+                .into_iter()
+                .map(|(row, parent, branch)| TreeRow {
+                    key: TreeKey::Bucket(id, row),
+                    parent: parent.map(|p| TreeKey::Bucket(id, p)),
+                    into: if branch { Into::Folder } else { Into::List },
+                })
+                .collect(),
             _ => vec![],
         }
     }
@@ -295,6 +313,13 @@ impl LibraryPane {
                 self.browser.nav_cursor = Some(row.clone());
             }
             TreeKey::Node(node) => self.external.open_node(node, cx.out),
+            TreeKey::Bucket(id, row) => {
+                let table = self.tables.get_mut(TableView::Bucket);
+                if let Some(scope) = self.buckets.show_row(*id, row, table) {
+                    self.browser.set_scope(scope);
+                    self.external.close();
+                }
+            }
         }
     }
 
@@ -303,6 +328,7 @@ impl LibraryPane {
         match key {
             TreeKey::Collection(id) => self.collections.set_open(*id, open),
             TreeKey::Node((id, Some(path))) => self.external.set_node_open(*id, path.clone(), open),
+            TreeKey::Bucket(id, row) => self.buckets.set_open(*id, row.clone(), open),
             // The History's sessions show while it's listed.
             TreeKey::All(_) | TreeKey::Node(_) => {}
         }
@@ -346,7 +372,7 @@ impl LibraryPane {
                         self.tree_to(first.key.clone(), cx);
                     } else if !matches!(
                         source,
-                        None | Some(Source::Program(_) | Source::Library(_))
+                        None | Some(Source::Program(_) | Source::Library(_) | Source::Bucket(_))
                     ) {
                         // Manage, a stick: nothing to step through. (A library not read
                         // yet: nothing until it has its tree.)
@@ -367,6 +393,13 @@ impl LibraryPane {
                     let Some(i) = at else { continue };
                     let row = rows[i].clone();
                     match row.into {
+                        // Open (its rows are showing): pressed, it closes, as a
+                        // click on it does. The knob stays on it.
+                        Into::Folder
+                            if rows.iter().any(|r| r.parent.as_ref() == Some(&row.key)) =>
+                        {
+                            self.set_folder_open(&row.key, false);
+                        }
                         Into::Folder => {
                             self.set_folder_open(&row.key, true);
                             self.show_row(&row.key, cx);
@@ -400,9 +433,9 @@ impl LibraryPane {
                 }
                 (Level::List, Nav::Prev) => match self.focused_pane {
                     Pane::Suggest => self.focus(Pane::Library),
-                    Pane::Library | Pane::Flow => self.back_out(at.is_some()),
+                    Pane::Library | Pane::Flow => self.back_out(at.is_some(), &rows),
                 },
-                (Level::Inside, Nav::Prev) => self.back_out(at.is_some()),
+                (Level::Inside, Nav::Prev) => self.back_out(at.is_some(), &rows),
                 (Level::Inside, _) => {}
             }
         }
@@ -416,13 +449,28 @@ impl LibraryPane {
             Some(k @ TreeKey::Node(node)) if on(k) => Some(node.clone()),
             _ => None,
         };
+        self.buckets.nav_cursor = match &self.tree_cursor {
+            Some(k @ TreeKey::Bucket(id, row)) if on(k) => Some((*id, row.clone())),
+            _ => None,
+        };
         self.browser.nav_scroll = self.scroll;
         self.external.nav_scroll = self.scroll;
+        self.buckets.nav_scroll = self.scroll;
     }
 
-    /// Out of a list or a Flow: to the tree row it came from, or the sources.
-    fn back_out(&mut self, tree: bool) {
-        self.level = if tree { Level::Tree } else { Level::Sources };
+    /// Out of a list or a Flow, one step up: to the source's tree, on the row it came
+    /// from (`on_row`) or else its first; to the sources only if the source has no
+    /// tree. The same for every source: sources, then its tree, then the list.
+    fn back_out(&mut self, on_row: bool, rows: &[TreeRow]) {
+        match (on_row, rows.first()) {
+            (true, _) => self.level = Level::Tree,
+            // (Not shown as the knob lands: the list stays what it was.)
+            (false, Some(first)) => {
+                self.level = Level::Tree;
+                self.tree_cursor = Some(first.key.clone());
+            }
+            (false, None) => self.level = Level::Sources,
+        }
     }
 
     /// The focused list's focused track: what "load selected" loads and the
@@ -496,7 +544,7 @@ impl LibraryPane {
                 if is_outside(track) {
                     return Some(format!("{what}, so it can't be shown."));
                 }
-                note = Some(format!("{what}: showing it in All tracks."));
+                note = Some(format!("{what}: showing it in the earshot library."));
                 (Some(Source::AllTracks), Scope::All)
             }
             Some(LoadedFrom::List { source, scope }) => (source, scope),
@@ -543,6 +591,7 @@ impl LibraryPane {
                 search: &search,
                 sticks: cx.core.drives,
                 sends: &sends,
+                offline: self.buckets.any().then_some(cx.core.offline),
             };
             let mut cmds: Vec<CollectionCmd> = vec![];
             self.collections.show(ui, section, &tree, &mut cmds);
@@ -560,13 +609,31 @@ impl LibraryPane {
         match source {
             Source::AllTracks => {
                 let table = self.tables.get_mut(TableView::Library);
+                let before = self.browser.scope().clone();
                 // More views than the pane is tall: they scroll.
                 let clicked = egui::ScrollArea::vertical()
                     .auto_shrink(false)
                     .show(ui, |ui| {
-                        self.browser.all_tracks(ui, &cx.core, table, cx.out)
+                        let mut clicked = self.browser.all_tracks(ui, &cx.core, table, cx.out);
+                        // Where the tracks are kept: this computer's music folders,
+                        // then each bucket, with its folders inside it.
+                        ui.add_space(4.0);
+                        heading(ui, cx, "Storage");
+                        self.browser.storage_local(ui, &cx.core, cx.out);
+                        if let Some(scope) = self.buckets.storage(ui, &cx.core, &before) {
+                            self.browser.set_scope(scope);
+                        }
+                        ui.add_space(4.0);
+                        clicked |= self.browser.by_analysis(ui, &cx.core, table, cx.out);
+                        clicked
                     })
                     .inner;
+                // A folder was picked: it's what the middle lists now.
+                if *self.browser.scope() != before
+                    && matches!(self.browser.scope(), Scope::Folder(_))
+                {
+                    self.external.close();
+                }
                 if clicked && let Some(row) = self.browser.nav_cursor.clone() {
                     // Clicked: the knob is there.
                     self.level = Level::Tree;
@@ -574,6 +641,29 @@ impl LibraryPane {
                 }
             }
             Source::Manage => self.manage(ui, cx),
+            Source::Bucket(id) => {
+                if self.buckets.pane_gone(id) {
+                    cx.send(ViewCmd::Source(None));
+                    return;
+                }
+                let scope = self.browser.scope().clone();
+                let table = self.tables.get_mut(TableView::Bucket);
+                let before = self.buckets.nav_cursor.clone();
+                if let Some(picked) = self.buckets.pane(ui, id, &cx.core, &scope, table, cx.out) {
+                    self.browser.set_scope(picked);
+                    self.external.close();
+                }
+                // A row clicked: the knob is there.
+                if let Some((id, row)) = self
+                    .buckets
+                    .nav_cursor
+                    .clone()
+                    .filter(|c| Some(c) != before.as_ref())
+                {
+                    self.level = Level::Tree;
+                    self.tree_cursor = Some(TreeKey::Bucket(id, row));
+                }
+            }
             Source::Program(_) | Source::Library(_) | Source::Stick(_) => {
                 if self.external.pane_gone(source) {
                     cx.send(ViewCmd::Source(None));
@@ -598,28 +688,22 @@ impl LibraryPane {
         }
     }
 
-    /// Managing sources: the music folders (picking one lists its files in the
-    /// middle), adding libraries, and streaming services to come.
+    /// Adding sources: a music folder, a bucket, another library. Nothing is listed
+    /// here: the music folders and the buckets are in the earshot library, under
+    /// Storage, and each bucket and library has an icon of its own.
     fn manage(&mut self, ui: &mut Ui, cx: &mut Cx) {
-        let before = self.browser.scope().clone();
         egui::ScrollArea::vertical()
             .auto_shrink(false)
             .show(ui, |ui| {
                 heading(ui, cx, "Music folders");
-                self.browser.folder_tree(ui, &cx.core, cx.out);
+                self.browser.add_folder(ui, cx.out);
+                ui.add_space(10.0);
+                heading(ui, cx, "Buckets");
+                self.buckets.manage(ui);
                 ui.add_space(10.0);
                 heading(ui, cx, "Other libraries");
                 self.external.manage(ui, cx.out);
-                ui.add_space(10.0);
-                heading(ui, cx, "Streaming");
-                for name in STREAMING {
-                    ui.label(RichText::new(format!("{name}  ·  coming")).color(cx.theme.muted));
-                }
             });
-        // A folder was picked: it's what the middle lists now.
-        if *self.browser.scope() != before && matches!(self.browser.scope(), Scope::Folder(_)) {
-            self.external.close();
-        }
     }
 
     /// A pane on the right, opened from its icon stack.
@@ -669,116 +753,101 @@ impl LibraryPane {
     }
 
     /// Draw it on the left of a Prepare tool (Flow, Tempo lock), without its own side
-    /// panes. One width for every tool, so the library stays put when switching.
-    pub fn show_beside(&mut self, ui: &mut Ui, cx: &mut Cx) {
-        let row = ui.available_width();
-        let width = layout::beside_row(row, cx.prefs.prepare.sizes.flow_library);
-        egui::SidePanel::left("tool-library")
-            .resizable(false)
-            .exact_width(width)
-            .frame(egui::Frame::new().fill(cx.theme.bg))
-            .show_inside(ui, |ui| {
-                self.show(ui, cx, false);
-                drag_to_resize(ui, Edge::Right, Region::FlowLibrary, row, cx);
-            });
+    /// panes: a part of the tool's row, at its share of the row as last dragged. One
+    /// share for every tool, so the library stays put when switching.
+    pub fn show_beside(&mut self, t: &mut Tui, cx: &mut Cx) {
+        // The row its share is of (as laid out last frame).
+        let row = t.taffy_container().full_container().width();
+        let share = cx.prefs.prepare.sizes.flow_library.min(PANE_MAX_SHARE);
+        let style = leaf().basis_pct(share).min_w(BESIDE_MIN_W);
+        flex::pane(t, style, |ui| {
+            let frame = egui::Frame::new().fill(cx.theme.bg);
+            flex::boxed(ui, frame, |ui| self.show(ui, cx, false));
+            drag_to_resize(ui, Edge::Right, Region::FlowLibrary, row, cx);
+        });
     }
 
     /// Draw it, with or without the right icon stack and its panes (`asides`; the
-    /// Flow editor has its own). Its panes' widths are the layout's
-    /// (`layout::library_row`), shared out of the width it's given.
+    /// Flow editor has its own): `| stack | source | track list | aside | stack |`.
+    /// The source and the aside start at their shares of the row as last dragged; the
+    /// track list takes the rest.
     pub fn show(&mut self, ui: &mut Ui, cx: &mut Cx, asides: bool) {
         let layout = cx.prefs.layout().clone();
         self.source = layout.source;
         // The import and add-to-stick windows, wherever their drop was.
         self.external.set_music(&self.browser.folders);
         self.external.windows(ui.ctx(), &cx.core, cx.out);
-        // Panel ids per mode, so each mode keeps its own.
-        let id = |name: &str| match cx.prefs.mode {
-            Mode::Perform => format!("{name}-perform"),
-            Mode::Prepare => format!("{name}-prepare"),
-            Mode::Controller => format!("{name}-controller"),
-            Mode::Debug => format!("{name}-debug"),
-        };
+        self.buckets.window(ui.ctx(), cx.out);
         let mut items: Vec<StackItem<Source>> = VIEWS.into_iter().collect();
         items.extend(self.external.stack_items(&cx.core));
+        // The buckets, before Manage (the last, which adds sources).
+        let manage = items.len() - 1;
+        items.splice(manage..manage, self.buckets.stack_items(cx.core.buckets));
         self.navigate(&items, cx);
         let width = ui.available_width();
-        let row = layout::library_row(
-            width,
-            layout.source.map(|_| layout.sizes.source),
-            layout.aside.map(|_| layout.sizes.aside),
-            asides,
-        );
+        let stack_w = cx.theme.spacing.stack_w;
         let stack_frame = egui::Frame::new()
             .fill(cx.theme.bg)
             .inner_margin(egui::Margin::symmetric(3, 6));
-        egui::SidePanel::left(id("source-stack"))
-            .resizable(false)
-            .exact_width(row.stack)
-            .frame(stack_frame)
-            .show_inside(ui, |ui| {
-                let (external, core, out) = (&mut self.external, &cx.core, &mut *cx.out);
-                let cursor = self.level == Level::Sources;
-                let picked = icon_stack_with_menu(
-                    ui,
-                    &items,
-                    layout.source,
-                    Opens::Right,
-                    cursor,
-                    |ui, s| {
-                        if let Source::Stick(id) = s {
-                            external.stick_menu(ui, id, core, out);
-                        }
-                    },
-                );
-                if let Some(s) = picked {
-                    cx.send(ViewCmd::Source(s));
-                }
-            });
-        if let Some(source) = layout.source.filter(|_| row.source > 0.0) {
-            egui::SidePanel::left(id("source"))
-                .resizable(false)
-                .exact_width(row.source)
-                .show_inside(ui, |ui| {
-                    self.source(ui, source, cx);
-                    drag_to_resize(ui, Edge::Right, Region::Source, width, cx);
-                });
-        }
-        egui::SidePanel::right(id("aside-stack"))
-            .resizable(false)
-            .exact_width(cx.theme.spacing.stack_w)
-            .frame(stack_frame)
-            .show_animated_inside(ui, asides, |ui| {
-                if let Some(a) = icon_stack(ui, &ASIDES, layout.aside, Opens::Left) {
-                    cx.send(ViewCmd::Aside(a));
-                }
-            });
-        if let Some(aside) = layout.aside.filter(|_| row.aside > 0.0 || !asides) {
-            egui::SidePanel::right(id("aside"))
-                .resizable(false)
-                .exact_width(row.aside.max(1.0))
-                .show_animated_inside(ui, asides, |ui| {
-                    self.aside(ui, aside, cx);
-                    drag_to_resize(ui, Edge::Left, Region::Aside, width, cx);
-                });
-        }
+        let side_frame = egui::Frame::side_top_panel(ui.style());
         // Room on the right: right against a pane's drag handle, the list's scroll
         // bar and the handle would take the hover in turns.
-        let frame = egui::Frame::central_panel(ui.style()).inner_margin(egui::Margin {
+        let middle_frame = egui::Frame::central_panel(ui.style()).inner_margin(egui::Margin {
             left: 8,
             right: 8 + HANDLE_GAP,
             top: 8,
             bottom: 8,
         });
-        // Cut off at its own edges: a top row wider than a narrow list never paints
-        // over the pane beside it.
-        let place = ui.available_rect_before_wrap();
-        egui::CentralPanel::default()
-            .frame(frame)
-            .show_inside(ui, |ui| {
-                ui.set_clip_rect(place.intersect(ui.clip_rect()));
-                self.middle(ui, cx)
+        let share = |s: f32| s.min(PANE_MAX_SHARE);
+        let id = ("library", cx.prefs.mode, asides);
+        flex::root(ui, egui::Id::new(id), row(), |t| {
+            flex::pane(t, leaf().w(stack_w), |ui| {
+                flex::boxed(ui, stack_frame, |ui| {
+                    let (external, core, out) = (&mut self.external, &cx.core, &mut *cx.out);
+                    let buckets = &mut self.buckets;
+                    let cursor = self.level == Level::Sources;
+                    let picked = icon_stack_with_menu(
+                        ui,
+                        &items,
+                        layout.source,
+                        Opens::Right,
+                        cursor,
+                        |ui, s| match s {
+                            Source::Stick(id) => external.stick_menu(ui, id, core, out),
+                            Source::Bucket(id) => buckets.menu(ui, id, out),
+                            _ => {}
+                        },
+                    );
+                    if let Some(s) = picked {
+                        cx.send(ViewCmd::Source(s));
+                    }
+                });
             });
+            if let Some(source) = layout.source {
+                let style = leaf()
+                    .basis_pct(share(layout.sizes.source))
+                    .min_w(SOURCE_MIN_W);
+                flex::pane(t, style, |ui| {
+                    flex::boxed(ui, side_frame, |ui| self.source(ui, source, cx));
+                    drag_to_resize(ui, Edge::Right, Region::Source, width, cx);
+                });
+            }
+            flex::pane(t, leaf().grow().min_w(TABLE_MIN_W), |ui| {
+                flex::boxed(ui, middle_frame, |ui| self.middle(ui, cx));
+            });
+            let panes = RightPanes {
+                items: &ASIDES,
+                open: layout.aside,
+                shown: asides,
+                share: layout.sizes.aside,
+                min_w: ASIDE_MIN_W,
+                region: Region::Aside,
+                row: width,
+            };
+            if let Some(a) = panes.show(t, cx, |ui, aside, cx| self.aside(ui, aside, cx)) {
+                cx.send(ViewCmd::Aside(a));
+            }
+        });
     }
 }
 

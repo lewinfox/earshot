@@ -9,6 +9,7 @@ use egui::{RichText, Ui};
 
 use super::{Cx, Panel};
 use crate::core::command::{AppCmd, Command, ViewCmd};
+use crate::core::edit::EditCmd;
 use crate::core::index::LibraryCmd;
 use crate::core::jobs::Running;
 use crate::core::notice::{Level, Notice};
@@ -63,6 +64,8 @@ pub struct TopBar<'a> {
     pub controller_busy: Option<(&'a str, &'a str)>,
     /// The open MIDI inputs, with the mapping each got.
     pub midi_devices: &'a [crate::core::midi::Port],
+    /// Every MIDI device plugged in, opened or not.
+    pub midi_found: &'a [crate::core::midi::Found],
     /// Every mapping there is (its key and name), to pick one from.
     pub mappings: &'a [(String, String)],
     pub analysis: &'a AnalysisSummary,
@@ -72,6 +75,41 @@ pub struct TopBar<'a> {
     /// What undo and redo would do ("edit title"), if anything.
     pub undo: Option<String>,
     pub redo: Option<String>,
+    /// The tracks selected in the library, for "Edit metadata…".
+    pub selected: Vec<crate::core::track::TrackId>,
+    /// Why their metadata can't be edited just now ([`edit_blocked`]), if it can't.
+    pub edit_blocked: Option<String>,
+}
+
+/// What opens the metadata editor on `n` tracks is called: in the Edit menu and the
+/// track menu.
+pub fn edit_metadata_label(n: usize) -> String {
+    if n > 1 {
+        format!("Edit metadata of {n} tracks…")
+    } else {
+        "Edit metadata…".to_string()
+    }
+}
+
+/// Why these tracks' metadata can't be edited just now, if it can't: a bucket's track
+/// is edited in its downloaded copy (which is then uploaded), so one that isn't
+/// downloaded has nothing to edit.
+pub fn edit_blocked(
+    lib: &crate::core::index::LibraryIndex,
+    tracks: &[crate::core::track::TrackId],
+) -> Option<String> {
+    let away = tracks
+        .iter()
+        .filter(|id| lib.downloaded(**id) == Some(false))
+        .count();
+    match (away, tracks.len()) {
+        (0, _) => None,
+        (_, 1) => Some("You must download this track to edit its metadata".into()),
+        (a, n) if a == n => Some("You must download these tracks to edit their metadata".into()),
+        (a, n) => Some(format!(
+            "{a} of these {n} tracks aren't downloaded: download them to edit their metadata"
+        )),
+    }
 }
 
 /// Between the top bar's groups.
@@ -242,6 +280,16 @@ impl TopBar<'_> {
                             ui.close();
                         }
                     }
+                    ui.separator();
+                    let n = self.selected.len();
+                    let unavailable = match n {
+                        0 => Some("Select tracks in the library first"),
+                        _ => self.edit_blocked.as_deref(),
+                    };
+                    if crate::ui::widgets::menu_item(ui, edit_metadata_label(n), unavailable) {
+                        cx.send(EditCmd::Editor(self.selected.clone()));
+                        ui.close();
+                    }
                 });
             }
             let mut mode = cx.prefs.mode;
@@ -339,14 +387,26 @@ impl TopBar<'_> {
     fn midi_pill(&self, ui: &mut Ui, cx: &mut Cx) {
         use crate::core::controllers::device_key;
         let devices = self.midi_devices;
+        let found = self.midi_found;
+        // The devices plugged in that aren't the controller in use.
+        let others = found
+            .iter()
+            .filter(|f| !devices.iter().any(|d| d.name == f.name))
+            .count();
         let midi = if devices.is_empty() {
-            "MIDI: none".to_string()
+            match others {
+                0 => "MIDI: none".to_string(),
+                n => format!("MIDI: none (+{n})"),
+            }
         } else {
             let names: Vec<&str> = devices
                 .iter()
                 .map(|d| d.name.split(':').next().unwrap_or(&d.name))
                 .collect();
-            format!("MIDI: {}", names.join(", "))
+            match others {
+                0 => format!("MIDI: {}", names.join(", ")),
+                n => format!("MIDI: {} (+{n})", names.join(", ")),
+            }
         };
         let intent = if devices.is_empty() {
             Intent::Neutral
@@ -355,13 +415,32 @@ impl TopBar<'_> {
         };
         let pill = ui
             .add(Pill::new(&midi, intent))
-            .on_hover_text("Click to pick each controller's mapping, or reconnect MIDI");
+            .on_hover_text("Click to pick the controller and its mapping, or reconnect MIDI");
         egui::Popup::menu(&pill)
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
             .show(|ui| {
                 ui.set_min_width(260.0);
-                if devices.is_empty() {
+                if found.is_empty() && devices.is_empty() {
                     ui.label("No MIDI device is connected.");
+                }
+                // A device plugged in that isn't the controller: which is. (One at a
+                // time: it's the one read, lit, and played through. earshot never
+                // changes it by itself.)
+                if others > 0 {
+                    ui.label(egui::RichText::new("Controller").strong());
+                    for f in found {
+                        let using = devices.iter().any(|d| d.name == f.name);
+                        if ui.radio(using, f.label()).clicked() && !using {
+                            cx.send(AppCmd::UseController(f.key.clone()));
+                            ui.close();
+                        }
+                    }
+                    ui.label(
+                        egui::RichText::new("Stop the decks to change it.")
+                            .size(11.0)
+                            .color(cx.theme.muted),
+                    );
+                    ui.separator();
                 }
                 for d in devices {
                     ui.label(egui::RichText::new(&d.name).strong());
