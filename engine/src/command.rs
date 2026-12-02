@@ -183,7 +183,8 @@ pub enum DeckCmd {
         stem: u8,
         level: f64,
     },
-    /// Mute a stem, or unmute it (its level stays).
+    /// Mute a stem (its level to 0), or unmute it (its level back to 1). A stem
+    /// already muted or not, as asked, is left as it is.
     StemMute {
         stem: u8,
         set: Set,

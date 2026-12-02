@@ -100,13 +100,6 @@ impl Panel for StemsPanel<'_> {
                 for s in 0..COUNT {
                     cx.send((
                         target(cx),
-                        EngineCmd::StemMute {
-                            stem: s as u8,
-                            set: Set::Off,
-                        },
-                    ));
-                    cx.send((
-                        target(cx),
                         EngineCmd::StemLevel {
                             stem: s as u8,
                             level: 1.0,
@@ -128,7 +121,8 @@ impl Panel for StemsPanel<'_> {
                                 vec2(60.0, 18.0),
                                 egui::Label::new(egui::RichText::new(NAMES[s]).strong()),
                             );
-                            let muted = snap.stem_mute[s];
+                            // Muted is level 0, so the slider brings it back.
+                            let muted = snap.stem_level[s] <= 0.0;
                             if ui.selectable_label(muted, "Mute").clicked() {
                                 cx.send((
                                     target(cx),
@@ -177,11 +171,7 @@ impl Panel for StemsPanel<'_> {
                 let painter = ui.painter_at(rect);
                 wave::window(&painter, rect, Some(&waves[s]), view, pos, &marks);
                 // Silent stems are dimmed.
-                let gain = if snap.stem_mute[s] {
-                    0.0
-                } else {
-                    snap.stem_level[s]
-                };
+                let gain = snap.stem_level[s];
                 if gain < 1.0 {
                     let a = (200.0 * (1.0 - gain)) as u8;
                     painter.rect_filled(rect, CornerRadius::same(4), Color32::from_black_alpha(a));

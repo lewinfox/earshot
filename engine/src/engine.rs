@@ -274,10 +274,9 @@ struct Deck {
     cue_by_hand: bool,
     /// The loaded track's stems, once worked out ([`Command::SetStems`]).
     stems: Option<Arc<StemAudio>>,
-    /// Each stem's level and mute, as set; and the gain it plays at now, which eases
-    /// toward that over [`STEM_RAMP_SECS`].
+    /// Each stem's level, as set (muted is 0); and the gain it plays at now, which
+    /// eases toward that over [`STEM_RAMP_SECS`].
     stem_level: [f64; stems::COUNT],
-    stem_mute: [bool; stems::COUNT],
     stem_gain: [f32; stems::COUNT],
     /// Seconds of audio the deck stays quiet for after a search step (see
     /// [`SEARCH_QUIET_SECS`]), and its level now, eased over [`STEM_RAMP_SECS`].
@@ -378,7 +377,6 @@ impl Deck {
             cue_by_hand: false,
             stems: None,
             stem_level: [1.0; stems::COUNT],
-            stem_mute: [false; stems::COUNT],
             stem_gain: [1.0; stems::COUNT],
             search_quiet: 0.0,
             search_gain: 1.0,
@@ -391,11 +389,7 @@ impl Deck {
         let from = self.stem_gain;
         let max = (n as f64 / (STEM_RAMP_SECS * sr)) as f32;
         for s in 0..stems::COUNT {
-            let target = if self.stem_mute[s] {
-                0.0
-            } else {
-                self.stem_level[s] as f32
-            };
+            let target = self.stem_level[s] as f32;
             let d = (target - from[s]).clamp(-max, max);
             self.stem_gain[s] = if self.stems.is_some() {
                 from[s] + d
@@ -526,7 +520,6 @@ impl Deck {
         self.sync_correction = 0.0;
         self.tempo = 1.0;
         self.stem_level = [1.0; stems::COUNT];
-        self.stem_mute = [false; stems::COUNT];
         self.stem_gain = [1.0; stems::COUNT];
         (self.track.replace(track), old_grid)
     }
@@ -660,8 +653,14 @@ impl Deck {
                 }
             }
             DeckCmd::StemMute { stem, set } => {
-                if let Some(m) = self.stem_mute.get_mut(stem as usize) {
-                    *m = set.apply(*m);
+                // Muted is level 0, unmuted level 1, so the level can be dragged
+                // back up from a mute (and a stem already as asked keeps its level).
+                if let Some(l) = self.stem_level.get_mut(stem as usize) {
+                    let muted = *l <= 0.0;
+                    let mute = set.apply(muted);
+                    if mute != muted {
+                        *l = if mute { 0.0 } else { 1.0 };
+                    }
                 }
             }
             DeckCmd::SetLoop { start, end } => {
@@ -931,7 +930,6 @@ impl Deck {
             vu: ch.vu as f64,
             stems: self.stems.is_some(),
             stem_level: self.stem_level,
-            stem_mute: self.stem_mute,
         }
     }
 }
@@ -3919,6 +3917,65 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn muting_a_stem_sets_its_level_to_zero_and_unmuting_to_one() {
+        let mut rig = Rig::new();
+        rig.load(0, 120.0, 120.0);
+        let level = |rig: &mut Rig| {
+            rig.run(0.01);
+            rig.snap().decks[0].stem_level[2]
+        };
+        rig.deck(
+            0,
+            DeckCmd::StemLevel {
+                stem: 2,
+                level: 0.4,
+            },
+        );
+        assert_eq!(level(&mut rig), 0.4);
+        // Already unmuted: the level stays.
+        rig.deck(
+            0,
+            DeckCmd::StemMute {
+                stem: 2,
+                set: Set::Off,
+            },
+        );
+        assert_eq!(level(&mut rig), 0.4);
+        rig.deck(
+            0,
+            DeckCmd::StemMute {
+                stem: 2,
+                set: Set::Toggle,
+            },
+        );
+        assert_eq!(level(&mut rig), 0.0);
+        // Dragging the level back up is an unmute.
+        rig.deck(
+            0,
+            DeckCmd::StemLevel {
+                stem: 2,
+                level: 0.3,
+            },
+        );
+        assert_eq!(level(&mut rig), 0.3);
+        rig.deck(
+            0,
+            DeckCmd::StemMute {
+                stem: 2,
+                set: Set::On,
+            },
+        );
+        rig.deck(
+            0,
+            DeckCmd::StemMute {
+                stem: 2,
+                set: Set::Toggle,
+            },
+        );
+        assert_eq!(level(&mut rig), 1.0);
     }
 
     #[test]
