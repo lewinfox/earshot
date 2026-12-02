@@ -151,6 +151,8 @@ pub struct CoreView<'a> {
     pub offline: &'a std::collections::HashSet<CollectionId>,
     /// Which buckets are being read through, and what's waiting to go up to each.
     pub buckets: &'a crate::core::bucket::Activity,
+    /// Where tracks come from: music folders, buckets, other programs' libraries.
+    pub sources: &'a [crate::core::sources::Source],
 }
 
 /// The engine as it is this frame, read once by the shell before anything is drawn.

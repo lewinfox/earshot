@@ -700,6 +700,10 @@ impl LibraryUi {
         if !self.buckets.is_empty() && self.scope == Scope::All {
             table.offer_download();
         }
+        // The duplicates show which source each copy is in.
+        if self.scope == Scope::Duplicates {
+            table.offer_source();
+        }
         self.refresh(v, table);
         ui.horizontal(|ui| {
             ui.label(RichText::new(self.title(v)).strong());

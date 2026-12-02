@@ -1584,6 +1584,7 @@ impl EarshotApp {
             loaded: &[],
             offline: &self.offline,
             buckets: &activity,
+            sources: &self.sources,
         };
         lib.suggest.refresh(&view, &decks, selected);
     }
@@ -1627,6 +1628,7 @@ impl EarshotApp {
                 loaded: &loaded,
                 offline: &self.offline,
                 buckets: &activity,
+                sources: &self.sources,
             },
             engine: &self.frame,
             theme: &THEME,

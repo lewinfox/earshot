@@ -21,6 +21,7 @@ use crate::core::edit::{self, EditCmd};
 use crate::core::index::LibraryCmd;
 use crate::core::query::{self, Dir, Expr, Field, Op, Sort, Value};
 use crate::core::selection::{Mods, Selection};
+use crate::core::sources::Source;
 use crate::core::suggest::Scored;
 use crate::core::track::{Status, Track, TrackId};
 use crate::ui::panels::CoreView;
@@ -51,6 +52,8 @@ pub enum ColumnId {
     Tags,
     Comment,
     File,
+    /// The source (music folder, bucket…) each of its copies is in.
+    Source,
     /// Times played, in any session.
     Plays,
     /// How long ago it last played.
@@ -130,7 +133,7 @@ const fn col(
 }
 
 /// Every column, in the columns menu's order.
-pub const COLUMNS: [ColumnDef; 22] = [
+pub const COLUMNS: [ColumnDef; 23] = [
     col(
         ColumnId::Index,
         "#",
@@ -290,6 +293,28 @@ pub const COLUMNS: [ColumnDef; 22] = [
         },
     ),
     col(
+        ColumnId::Source,
+        "Source",
+        "Source (music folder, bucket…)",
+        None,
+        140.0,
+        false,
+        |ui, c| {
+            let text = source_text(c.t, c.v.sources);
+            let r = ui.add(
+                egui::Label::new(RichText::new(&text).color(THEME.muted))
+                    .truncate()
+                    .selectable(false)
+                    .sense(Sense::hover()),
+            );
+            let full = match &c.t.remote {
+                Some(url) if *url != c.t.path => format!("{}\n{url}", c.t.path),
+                _ => c.t.path.clone(),
+            };
+            r.on_hover_text(full);
+        },
+    ),
+    col(
         ColumnId::Plays,
         "Plays",
         "Plays",
@@ -411,7 +436,7 @@ pub fn def(id: ColumnId) -> &'static ColumnDef {
 }
 
 /// The columns any library list can show.
-pub const LIBRARY_COLUMNS: [ColumnId; 19] = [
+pub const LIBRARY_COLUMNS: [ColumnId; 20] = [
     ColumnId::Index,
     ColumnId::Status,
     ColumnId::Download,
@@ -429,12 +454,13 @@ pub const LIBRARY_COLUMNS: [ColumnId; 19] = [
     ColumnId::Tags,
     ColumnId::Comment,
     ColumnId::File,
+    ColumnId::Source,
     ColumnId::Plays,
     ColumnId::LastPlayed,
 ];
 
 /// The suggestions' columns: the library's and the score's.
-pub const SUGGEST_COLUMNS: [ColumnId; 21] = [
+pub const SUGGEST_COLUMNS: [ColumnId; 22] = [
     ColumnId::Status,
     ColumnId::Download,
     ColumnId::Wave,
@@ -451,6 +477,7 @@ pub const SUGGEST_COLUMNS: [ColumnId; 21] = [
     ColumnId::Tags,
     ColumnId::Comment,
     ColumnId::File,
+    ColumnId::Source,
     ColumnId::Plays,
     ColumnId::LastPlayed,
     ColumnId::Change,
@@ -501,7 +528,7 @@ impl TableView {
             TableView::Playlist | TableView::Flow | TableView::History => {
                 &[Index, Status, Wave, Title, Artist, Bpm, Key, Time]
             }
-            TableView::Duplicates => &[Status, Title, Artist, Bpm, Time, File],
+            TableView::Duplicates => &[Status, Title, Artist, Bpm, Time, Source, File],
             TableView::Bucket => &[Status, Download, Wave, Title, Artist, Genre, Bpm, Key, Time],
             _ => &[Status, Wave, Title, Artist, Bpm, Key, Time],
         };
@@ -512,6 +539,8 @@ impl TableView {
             sized: BTreeSet::new(),
             fitted: 0,
             download_offered: false,
+            // A new table starts with the columns it should have.
+            source_offered: true,
         }
     }
 }
@@ -621,6 +650,8 @@ pub struct TableState {
     /// The download column was put in once, when the library first had bucket
     /// tracks ([`TableState::offer_download`]): taken out since, it stays out.
     pub download_offered: bool,
+    /// The source column was put in once ([`TableState::offer_source`]).
+    pub source_offered: bool,
 }
 
 impl Default for TableState {
@@ -630,6 +661,22 @@ impl Default for TableState {
 }
 
 impl TableState {
+    /// The duplicates: show which source each copy is in, by putting the source
+    /// column in (before the file name, or last) if it isn't there. Once, for a
+    /// table kept from before there was one: the user may take it out again.
+    pub fn offer_source(&mut self) {
+        if std::mem::replace(&mut self.source_offered, true) || self.shows(ColumnId::Source) {
+            return;
+        }
+        let at = self
+            .columns
+            .iter()
+            .position(|c| c.0 == ColumnId::File)
+            .unwrap_or(self.columns.len());
+        self.columns
+            .insert(at, (ColumnId::Source, def(ColumnId::Source).width));
+    }
+
     /// The library has bucket tracks: show which are downloaded, by putting the
     /// download column in (after the status, or first) if it isn't there. Once: the
     /// user may take it out again.
@@ -1392,6 +1439,43 @@ pub fn auto_widths(
     out
 }
 
+/// Which sources a track's copies are in, by name ("Music", "My bucket"): the
+/// source holding its file on this computer, then the bucket holding its object.
+/// A copy in no source's folder (imported from another program's library, say)
+/// shows its folder instead.
+fn source_text(t: &Track, sources: &[Source]) -> String {
+    let named = |path: &str| {
+        sources
+            .iter()
+            .filter_map(|s| {
+                let loc = s.location.as_ref()?.to_string_lossy();
+                let loc = loc.trim_end_matches(['/', '\\']);
+                let rest = path.strip_prefix(loc)?;
+                rest.starts_with(['/', '\\'])
+                    .then(|| (loc.len(), s.name.clone()))
+            })
+            .max_by_key(|(n, _)| *n)
+            .map(|(_, name)| name)
+    };
+    let folder = |path: &str| {
+        path.rsplit_once(['/', '\\'])
+            .map_or(path, |(dir, _)| dir)
+            .to_string()
+    };
+    let mut parts = vec![];
+    if !crate::core::bucket::in_bucket(&t.path) {
+        parts.push(named(&t.path).unwrap_or_else(|| folder(&t.path)));
+    }
+    if let Some(url) = &t.remote {
+        parts.push(named(url).unwrap_or_else(|| {
+            // s3://bucket/key: the bucket.
+            let mut it = url.splitn(4, '/');
+            it.by_ref().take(3).collect::<Vec<_>>().join("/")
+        }));
+    }
+    parts.join(" + ")
+}
+
 /// A grey cell, cut short to fit.
 fn muted_cell(ui: &mut Ui, s: &str) {
     ui.add(
@@ -1715,6 +1799,64 @@ mod tests {
                 assert!(v.available().contains(&c), "{v:?} {c:?}");
             }
         }
+    }
+
+    #[test]
+    fn the_source_column_names_the_sources_a_tracks_copies_are_in() {
+        use crate::core::sources::{SourceConfig, SourceKind};
+        let source = |id, kind, name: &str, loc: &str| Source {
+            id,
+            kind,
+            name: name.into(),
+            location: Some(loc.into()),
+            config: SourceConfig::default(),
+            enabled: true,
+        };
+        let sources = [
+            source(1, SourceKind::Folder, "Music", "/home/me/Music"),
+            source(2, SourceKind::Folder, "House", "/home/me/Music/House/"),
+            source(3, SourceKind::S3, "Cloud", "s3://tunes/dj"),
+        ];
+        let track = |path: &str, remote: Option<&str>| {
+            let mut t = Track::new(crate::core::track::lib_track(1, "t", "a"));
+            t.path = path.into();
+            t.remote = remote.map(Into::into);
+            t
+        };
+        let text = |t: &Track| source_text(t, &sources);
+        assert_eq!(text(&track("/home/me/Music/a.mp3", None)), "Music");
+        // The innermost source.
+        assert_eq!(text(&track("/home/me/Music/House/b.mp3", None)), "House");
+        // Not a prefix of a name.
+        assert_eq!(
+            text(&track("/home/me/Musical/c.mp3", None)),
+            "/home/me/Musical"
+        );
+        let url = "s3://tunes/dj/d.mp3";
+        assert_eq!(text(&track(url, Some(url))), "Cloud");
+        assert_eq!(
+            text(&track("/home/me/Music/d.mp3", Some(url))),
+            "Music + Cloud"
+        );
+        let other = "s3://other/e.mp3";
+        assert_eq!(text(&track(other, Some(other))), "s3://other");
+    }
+
+    #[test]
+    fn a_kept_duplicates_table_gets_the_source_column_once() {
+        let mut s = TableView::Duplicates.default_state();
+        assert!(s.shows(ColumnId::Source));
+        // As kept from before there was one.
+        s.columns.retain(|c| c.0 != ColumnId::Source);
+        s.source_offered = false;
+        s.offer_source();
+        let ids: Vec<_> = s.columns.iter().map(|c| c.0).collect();
+        let at = ids.iter().position(|&c| c == ColumnId::Source).unwrap();
+        assert_eq!(ids[at + 1], ColumnId::File);
+        // Taken out again, it stays out.
+        s.toggle_column(ColumnId::Source);
+        s.offer_source();
+        assert!(!s.shows(ColumnId::Source));
     }
 
     #[test]
