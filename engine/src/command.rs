@@ -115,6 +115,12 @@ pub enum DeckCmd {
     LoopOut,
     /// Turn the stored loop on or off.
     Reloop(Set),
+    /// Slip mode on or off. On, while the deck is playing, a held hot cue, a hand on
+    /// the record, a loop and a pause move the sound but not the track, which plays
+    /// on underneath at the deck's tempo ([`crate::DeckSnap::slip_position`]); when
+    /// it's over, playback goes on from there. Turned off, the deck stays where it
+    /// sounds.
+    Slip(Set),
     LoopScale(f64),
     Hotcue {
         slot: u8,

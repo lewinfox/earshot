@@ -48,6 +48,7 @@ A name goes from the general to the particular: where, what, which part, what to
 | `deck_N_cue_delete` | pressed (1) or let go (0) | delete the memory cue just called |
 | `deck_N_grid_nudge` | milliseconds (negative: earlier) | nudge the grid |
 | `deck_N_vinyl_mode` | — | vinyl mode (jog wheels scratch) |
+| `deck_N_slip` | — | slip mode |
 | `deck_N_scratch_hold` | pressed (1) or let go (0) | hand on the record (scratch) |
 | `deck_N_scratch` | seconds of track (negative: back) | scratch |
 | `deck_N_pitch_bend` | seconds of track (negative: back) | bend the speed |

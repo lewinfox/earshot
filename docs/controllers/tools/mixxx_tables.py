@@ -228,7 +228,7 @@ reloop_exit | name | Reloop | alias of reloop_toggle
 repeat | missing | | small
 reverse | missing | | slip
 reverseroll | missing | | slip
-slip_enabled | missing | | slip
+slip_enabled | have | Slip |
 shift_cues_earlier | missing | | small
 shift_cues_earlier_small | missing | | small
 shift_cues_later | missing | | small

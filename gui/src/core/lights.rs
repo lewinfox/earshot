@@ -107,6 +107,10 @@ pub fn light(control: Control, arg: Option<f64>, snap: &EngineSnapshot, pads: &A
                 DeckControl::Quantize => on(deck.quantize),
                 DeckControl::Keylock => on(deck.keylock),
                 DeckControl::Vinyl => on(deck.vinyl),
+                // Lit while on, flashing while the track plays on underneath (as
+                // Pioneer's SLIP buttons do).
+                DeckControl::Slip if deck.slip_position.is_some() => Light::Flash,
+                DeckControl::Slip => on(deck.slip),
                 DeckControl::KeyShiftReset => on(deck.key_shift != 0.0),
                 DeckControl::ModePad { mode, pad, shift } => {
                     pads[d.index()].light(mode, pad as usize, shift, deck)
@@ -184,6 +188,7 @@ fn own_light(control: Control, snap: &EngineSnapshot, pads: &AllPads) -> bool {
                 | D::Quantize
                 | D::Keylock
                 | D::Vinyl
+                | D::Slip
                 | D::KeyShiftReset
                 | D::ModePad { .. }
         ),

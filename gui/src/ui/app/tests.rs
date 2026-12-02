@@ -2179,6 +2179,52 @@ fn only_the_vinyl_label_toggles_vinyl_mode() {
     settle_until(&mut h, |a| vinyl(a) != on);
 }
 
+/// SLIP, at the bottom of the jog ring, turns slip mode on and off.
+#[test]
+fn the_slip_label_toggles_slip_mode() {
+    let mut h = start("slip");
+    steps(&mut h, 5);
+    let deck = DeckId::new(0).unwrap();
+    let slip = |a: &EarshotApp| a.frame.snap.as_ref().unwrap().deck(deck).slip;
+    assert!(!slip(h.state()));
+    // Under VINYL, inside the same ring.
+    let vinyl = h.get_all_by_label("VINYL").next().unwrap().rect();
+    let label = h.get_all_by_label("SLIP").next().unwrap().rect();
+    assert!(label.top() > vinyl.bottom() && (label.center().x - vinyl.center().x).abs() < 1.0);
+    h.get_all_by_label("SLIP").next().unwrap().click();
+    settle_until(&mut h, slip);
+    // Playing, in a loop: the track plays on underneath, a second playhead.
+    let id = ids(&h)[0];
+    h.state_mut().load(Some(deck), id);
+    settle_until(&mut h, |a| a.panels.decks[0].wave.is_some());
+    let cmd = |c| Command::from((deck, c));
+    h.state_mut()
+        .dispatch(Command::Deck(deck, DeckCmd::SeekFraction(0.3)));
+    h.state_mut()
+        .dispatch(cmd(EngineCmd::Play(earshot_engine::Set::On)));
+    steps(&mut h, 5);
+    h.state_mut().dispatch(cmd(EngineCmd::BeatLoop(1.0)));
+    settle_until(&mut h, |a| {
+        a.frame
+            .snap
+            .as_ref()
+            .unwrap()
+            .deck(deck)
+            .slip_position
+            .is_some()
+    });
+    // A second on, the track is well past the one-beat loop underneath.
+    play(&mut h, 1.0);
+    let d = h.state().frame.snap.as_ref().unwrap().deck(deck);
+    assert!(
+        d.slip_position.is_some_and(|p| p > d.position + 0.5),
+        "{d:?}"
+    );
+    render(&mut h, "slip");
+    h.get_all_by_label("SLIP").next().unwrap().click();
+    settle_until(&mut h, |a| !slip(a));
+}
+
 /// The grid editor's BPM box: a BPM typed in is set on Enter.
 #[test]
 fn typing_a_bpm_in_the_grid_editor_sets_it() {

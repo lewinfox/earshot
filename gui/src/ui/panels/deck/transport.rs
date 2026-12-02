@@ -178,6 +178,38 @@ impl DeckUi {
         };
         ui.painter()
             .galley(vinyl_rect.shrink(d.px(2.0)).min, text, ink);
+        // SLIP at the bottom of the ring, like VINYL at the top: lit while on, red
+        // while the track plays on underneath.
+        let text = p.layout_no_wrap(
+            "SLIP".into(),
+            FontId::proportional(d.px(FONT_VINYL)),
+            egui::Color32::PLACEHOLDER,
+        );
+        let slip_rect = Align2::CENTER_BOTTOM
+            .anchor_size(pos2(c.x, c.y + r - d.px(VINYL_GAP)), text.size())
+            .expand(d.px(2.0));
+        let sl = ui
+            .interact(slip_rect, resp.id.with("slip"), Sense::click())
+            .on_hover_text(
+                "Slip mode: a held hot cue, a scratch, a loop or a pause moves the sound \
+                 while the track plays on underneath, and playback carries on from there \
+                 after",
+            )
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        sl.widget_info(|| {
+            egui::WidgetInfo::selected(egui::WidgetType::Button, true, s.slip, "SLIP")
+        });
+        if held(ui, &sl) == Some(true) {
+            self.control(out, DeckControl::Slip, 1.0);
+        }
+        let ink = match (s.slip, s.slip_position.is_some(), sl.hovered()) {
+            (_, true, _) => THEME.bad,
+            (true, _, _) => self.colour(),
+            (false, _, true) => THEME.muted,
+            (false, _, false) => THEME.line,
+        };
+        ui.painter()
+            .galley(slip_rect.shrink(d.px(2.0)).min, text, ink);
         self.jog_nudges(ui, out, resp.id, rect, c, r, k);
     }
 

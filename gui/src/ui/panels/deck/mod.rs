@@ -521,6 +521,7 @@ impl DeckUi {
             loop_range: self.state.loop_in.zip(self.state.loop_out),
             loop_active: self.state.loop_active,
             overlays: &self.overlays,
+            slip: self.state.slip_position,
             ..Marks::default()
         }
     }
