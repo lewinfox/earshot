@@ -11,7 +11,7 @@ use super::{Cx, Panel};
 use crate::core::command::{AppCmd, Command, ViewCmd};
 use crate::core::edit::EditCmd;
 use crate::core::index::LibraryCmd;
-use crate::core::jobs::Running;
+use crate::core::jobs::{Jobs, Running};
 use crate::core::notice::{Level, Notice};
 use crate::core::view::{Modal, Mode, SettingsTab};
 use crate::ui::widgets::{HwButton, Icon, Intent, Pill, Seg, muted, segmented};
@@ -557,20 +557,22 @@ impl TopBar<'_> {
         ui.label(RichText::new("MEM").size(11.0));
     }
 
-    /// "3 jobs", with a spinner, while any run or wait (summary rows like "5 tracks
-    /// waiting" aren't counted); clicked, a dropdown with a row for each (and Stop
-    /// analysis, while there's analysis).
+    /// "503 jobs", with a spinner, while any run or wait: every job, running or
+    /// waiting (a summary row like "500 tracks waiting" counts as its 500); clicked,
+    /// a dropdown with a row for each (and Stop analysis, while there's analysis).
     fn jobs_pill(&self, ui: &mut Ui, cx: &mut Cx) {
         if self.jobs.is_empty() {
             return;
         }
-        let n = self.jobs.iter().filter(|j| j.counted).count();
-        let text = match n {
+        let c = Jobs::count(self.jobs);
+        let text = match c.total() {
             0 => "waiting".to_string(),
             n => format!("{n} job{}", if n == 1 { "" } else { "s" }),
         };
         let analysing = !self.analysis.busy.is_empty();
-        let r = ui.add(Pill::new(&text, Intent::Info).busy());
+        let r = ui
+            .add(Pill::new(&text, Intent::Info).busy())
+            .on_hover_text(format!("{} running, {} waiting", c.running, c.waiting));
         egui::Popup::menu(&r)
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
             .show(|ui| {
@@ -827,7 +829,9 @@ impl Panel for StatusLine<'_> {
                     ui.separator();
                 }
                 job_line(ui, first, cx);
-                let more = self.jobs.len() - 1;
+                // Every other job, those a summary row stands for too.
+                let first_n = if first.counted { 1 } else { first.stands_for };
+                let more = Jobs::count(self.jobs).total().saturating_sub(first_n);
                 if more > 0 {
                     muted(ui, format!("+{more} more"));
                 }

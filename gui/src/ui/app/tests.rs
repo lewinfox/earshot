@@ -2393,8 +2393,10 @@ fn the_status_line_shows_whats_running() {
     let jobs = h.state().jobs.list();
     assert!(jobs[0].title.starts_with("Analysing "), "{jobs:?}");
     h.get_by_label_contains(&jobs[0].title);
-    let n = jobs.iter().filter(|j| j.counted).count();
     assert!(jobs.iter().all(|j| j.counted || j.title == "Analysis"));
+    // Every track, the one running and those waiting.
+    let n = crate::core::jobs::Jobs::count(&jobs).total();
+    assert_eq!(n, ids.len() as u64, "{jobs:?}");
     h.get_by_label(&format!("{n} job{}", if n == 1 { "" } else { "s" }))
         .click();
     h.step();
