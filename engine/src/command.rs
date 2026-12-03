@@ -90,7 +90,7 @@ pub enum XfSide {
 impl XfSide {
     /// Decks 1 and 3 on the left, 2 and 4 on the right, as on a four-deck mixer.
     pub fn default_for(deck: DeckId) -> XfSide {
-        if deck.index() % 2 == 0 {
+        if deck.index().is_multiple_of(2) {
             XfSide::Left
         } else {
             XfSide::Right

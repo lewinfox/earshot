@@ -833,7 +833,8 @@ pub fn collections(c: &Connection) -> Result<Vec<Collection>> {
             tracks.entry(r.get(0)?).or_default().push(r.get(1)?);
         }
     }
-    let mut graphs: HashMap<i64, (Vec<FlowNode>, Vec<(NodeId, NodeId)>)> = HashMap::new();
+    type Graph = (Vec<FlowNode>, Vec<(NodeId, NodeId)>);
+    let mut graphs: HashMap<i64, Graph> = HashMap::new();
     let mut st = c.prepare("SELECT collection_id, id, track_id FROM flow_nodes")?;
     let mut q = st.query([])?;
     while let Some(r) = q.next()? {

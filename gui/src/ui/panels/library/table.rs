@@ -936,8 +936,6 @@ impl TrackTable<'_> {
         let mut row_rects: Vec<(usize, egui::Rect)> = vec![];
         let mut outlines: Vec<(egui::Rect, Color32)> = vec![];
         let two_lines = row_height > 30.0;
-        // Rows (and the waveforms in them) grow with the text.
-        let row_height = row_height;
         let state_now = state.clone();
         let mut menu_state: Option<TableState> = None;
         // Wider than its pane (columns dragged out, or more of them than fit at
@@ -1433,7 +1431,7 @@ pub fn auto_widths(
         let widest = texts.iter().take(20).map(|t| width(t)).fold(0.0, f32::max);
         // Room for the sort arrow beside the header, and the cell's margins.
         let header = width(def(c).title) + 24.0;
-        out.insert(c, (widest + 12.0).max(header).max(40.0).min(AUTO_MAX));
+        out.insert(c, (widest + 12.0).max(header).clamp(40.0, AUTO_MAX));
     }
     ctx.data_mut(|d| d.insert_temp(id, (lib.rev(), out.clone())));
     out

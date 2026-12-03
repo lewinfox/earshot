@@ -41,7 +41,8 @@ use crate::ui::widgets::{Button, Choice, Note, busy_line, close_only, dialog, go
 pub enum Sending {
     Earshot(CollectionId),
     Library {
-        source: Source,
+        /// Boxed: a source is large, and the other variant is just an id.
+        source: Box<Source>,
         path: NodePath,
         name: String,
     },
@@ -590,7 +591,7 @@ impl ExternalUi {
                     return;
                 }
                 Sending::Library {
-                    source: s.clone(),
+                    source: Box::new(s.clone()),
                     path: path.clone(),
                     name: name.clone(),
                 }
@@ -630,6 +631,7 @@ impl ExternalUi {
 
     /// The add-to-stick window: what will be written, in which format, and go; or,
     /// for a stick that isn't ready, formatting it first.
+    #[allow(clippy::wrong_self_convention)] // "the add-to-stick window", not a conversion
     pub(super) fn to_stick_window(
         &mut self,
         ctx: &egui::Context,
@@ -870,7 +872,7 @@ fn export_of(t: &ToStick, v: &CoreView) -> Export {
     let from = match &t.what {
         Sending::Earshot(id) => From::Earshot(picked(v.collections, &[*id])),
         Sending::Library { source, path, .. } => From::Library {
-            source: source.clone(),
+            source: (**source).clone(),
             nodes: (!path.is_empty()).then(|| vec![path.clone()]),
         },
     };

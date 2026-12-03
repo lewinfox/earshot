@@ -214,6 +214,7 @@ impl LibraryPane {
     }
 
     /// Into a list, onto its first track.
+    #[allow(clippy::wrong_self_convention)] // "go into a list", not a conversion
     fn into_list(&mut self, pane: Pane) {
         self.focus(pane);
         match pane {

@@ -401,14 +401,11 @@ impl Deck {
     fn stem_ramp(&mut self, n: usize, sr: f64) -> ([f32; stems::COUNT], [f32; stems::COUNT]) {
         let from = self.stem_gain;
         let max = (n as f64 / (STEM_RAMP_SECS * sr)) as f32;
-        for s in 0..stems::COUNT {
-            let target = self.stem_level[s] as f32;
-            let d = (target - from[s]).clamp(-max, max);
-            self.stem_gain[s] = if self.stems.is_some() {
-                from[s] + d
-            } else {
-                target
-            };
+        let has_stems = self.stems.is_some();
+        for ((gain, &level), &was) in self.stem_gain.iter_mut().zip(&self.stem_level).zip(&from) {
+            let target = level as f32;
+            let d = (target - was).clamp(-max, max);
+            *gain = if has_stems { was + d } else { target };
         }
         (from, self.stem_gain)
     }

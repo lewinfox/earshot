@@ -668,7 +668,7 @@ pub fn read_dir(dir: &Path) -> io::Result<Vec<Entry>> {
             })
         })
         .collect();
-    out.sort_by(|a, b| (!a.dir, a.name.to_lowercase()).cmp(&(!b.dir, b.name.to_lowercase())));
+    out.sort_by_key(|a| (!a.dir, a.name.to_lowercase()));
     Ok(out)
 }
 

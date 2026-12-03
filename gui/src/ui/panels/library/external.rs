@@ -577,7 +577,7 @@ impl ExternalUi {
                 .collect();
             if let Some((drive, kind)) = send_menu(ui, &others) {
                 let what = Sending::Library {
-                    source: source.clone(),
+                    source: Box::new(source.clone()),
                     path: path.clone(),
                     name: n.name.clone(),
                 };

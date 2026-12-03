@@ -111,8 +111,8 @@ impl EarshotApp {
         let flow = &mut self.panels.flow;
         match c {
             CollectionCmd::KeepOffline { .. } => unreachable!("run above"),
-            CollectionCmd::Open(id) => match self.collections.get(id).map(|c| c.kind) {
-                Some(kind) => {
+            CollectionCmd::Open(id) => {
+                if let Some(kind) = self.collections.get(id).map(|c| c.kind) {
                     // A Flow goes on the canvas. Beside it (the Flow tab), the track
                     // list stays as it was; elsewhere it lists the Flow's tracks.
                     if kind == CollectionKind::Flow {
@@ -122,8 +122,7 @@ impl EarshotApp {
                         lib.browser.set_scope(Scope::Collection(id));
                     }
                 }
-                None => {}
-            },
+            }
             CollectionCmd::Show(id) => {
                 if self.collections.get(id).is_some() {
                     lib.browser.set_scope(Scope::Collection(id));

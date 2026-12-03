@@ -1119,10 +1119,10 @@ impl EarshotApp {
                 // the two don't both act.
                 if let Some(hold) = crate::core::midi::display_only_value(control) {
                     let now = self.frame.snap.as_ref().and_then(|s| control.get(s));
-                    if now.is_some_and(|v| (v - hold).abs() > 1e-9) {
-                        if let Some(c) = crate::core::midi::set_command(control, hold) {
-                            self.dispatch(c);
-                        }
+                    if now.is_some_and(|v| (v - hold).abs() > 1e-9)
+                        && let Some(c) = crate::core::midi::set_command(control, hold)
+                    {
+                        self.dispatch(c);
                     }
                 }
             }
@@ -1836,8 +1836,8 @@ impl eframe::App for EarshotApp {
         self.save_flow();
         for id in take_wanted_art(ctx) {
             let media = &mut self.panels.library.media;
-            if !media.art.contains_key(&id) {
-                media.art.insert(id, None);
+            if let std::collections::hash_map::Entry::Vacant(e) = media.art.entry(id) {
+                e.insert(None);
                 self.art_loader.send(id);
             }
         }

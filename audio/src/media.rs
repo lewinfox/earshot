@@ -24,6 +24,11 @@ use std::sync::{Arc, OnceLock, RwLock};
 pub trait Media: Read + Seek + Send + Sync {
     /// Its length in bytes, if known.
     fn len(&self) -> Option<u64>;
+
+    /// It's known to hold no bytes.
+    fn is_empty(&self) -> bool {
+        self.len() == Some(0)
+    }
 }
 
 impl Media for File {

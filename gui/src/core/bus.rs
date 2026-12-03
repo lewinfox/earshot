@@ -64,7 +64,7 @@ pub const AUDIO_TAPER_CUT_DB: f64 = -12.0;
 
 impl Range {
     /// Value to travel, 0..1.
-    pub fn to_pos(&self, v: f64) -> f64 {
+    pub fn to_pos(self, v: f64) -> f64 {
         let v = v.clamp(self.min, self.max);
         match (self.centre, self.taper) {
             (Some(_), Taper::Audio) if v <= self.min => 0.0,
@@ -80,7 +80,8 @@ impl Range {
         }
     }
 
-    /// Travel (0..1) to value.
+    /// Travel (0..1) to value. (`from_` the travel, by this range.)
+    #[allow(clippy::wrong_self_convention)]
     pub fn from_pos(&self, p: f64) -> f64 {
         let p = p.clamp(0.0, 1.0);
         match (self.centre, self.taper) {

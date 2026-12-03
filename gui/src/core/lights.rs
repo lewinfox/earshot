@@ -238,7 +238,7 @@ pub fn frame(
         .iter()
         .map(|(&k, l)| (k, value(shows(l), lit_half)))
         .collect();
-    for (&k, _) in &notes {
+    for &k in notes.keys() {
         let Some(twin) = learned.mirror_of(k) else {
             continue;
         };
@@ -556,7 +556,7 @@ fn run(
             send_by_hand(&mut outputs, &recorder, &m);
         }
         keep_alive(&mut outputs);
-        let lit_half = (start.elapsed().as_millis() / FLASH.as_millis()) % 2 == 0;
+        let lit_half = (start.elapsed().as_millis() / FLASH.as_millis()).is_multiple_of(2);
         // No audio (it's reopening): as at start-up, the decks empty.
         let s = snap.unwrap_or_default();
         let mut now = frame(learned, &s, &pads, layers, lit_half);
@@ -627,8 +627,10 @@ mod tests {
 
     /// A deck with a track, paused on its cue point.
     fn loaded() -> EngineSnapshot {
-        let mut s = EngineSnapshot::default();
-        s.decks_live = 2;
+        let mut s = EngineSnapshot {
+            decks_live: 2,
+            ..Default::default()
+        };
         s.decks[0].track_id = Some(1);
         s.decks[0].bpm = Some(120.0);
         s.decks[0].tempo = 1.0;

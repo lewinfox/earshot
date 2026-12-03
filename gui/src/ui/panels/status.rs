@@ -356,8 +356,8 @@ impl TopBar<'_> {
             Some(note) => (format!("⚠ {note}"), false),
             None => (audio, ok),
         };
-        if let Some((card, why)) = self.controller_busy {
-            if ui
+        if let Some((card, why)) = self.controller_busy
+            && ui
                 .add(Pill::new(
                     &format!("Take {card} from PipeWire"),
                     Intent::Warning,
@@ -367,9 +367,8 @@ impl TopBar<'_> {
                      PipeWire's use of it (back on when earshot quits) and play to it"
                 ))
                 .clicked()
-            {
-                cx.send(AppCmd::TakeControllerAudio);
-            }
+        {
+            cx.send(AppCmd::TakeControllerAudio);
         }
         let intent = if ok { Intent::Success } else { Intent::Warning };
         if ui
