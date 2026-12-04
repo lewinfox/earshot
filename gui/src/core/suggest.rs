@@ -8,10 +8,15 @@
 
 use std::collections::HashSet;
 
-use super::keys::{Camelot, transpose, wheel_distance};
+use super::keys::{Camelot, transpose};
 
 /// A tempo change bigger than this (6 %) scores zero.
 pub const TEMPO_TOLERANCE: f64 = 0.06;
+
+/// The default BPM range (5 %; the user can change it): only tracks within this of
+/// the reference's BPM are suggested, at half or double time too. A track whose BPM
+/// isn't known isn't, unless the reference's isn't either.
+pub const BPM_RANGE: f64 = 0.05;
 
 /// Multiplies the total when the tempo is too far to mix without a big pitch change.
 const UNMIXABLE: f64 = 0.3;
@@ -60,6 +65,9 @@ pub struct Reference<'a> {
     pub played: &'a HashSet<i64>,
     /// Tracks never to suggest (say, the ones already in the Flow being built).
     pub exclude: &'a HashSet<i64>,
+    /// How far from `bpm` a track may be to be suggested, as a fraction (0.05 is
+    /// ±5 %), or half or double that.
+    pub bpm_range: f64,
 }
 
 /// One part of a score.
@@ -80,10 +88,98 @@ pub struct Scored {
     pub parts: Vec<Part>,
     /// Candidate tempo after half/double-time matching, as a change from the reference.
     pub tempo_change: Option<f64>,
+    /// The Camelot move from the reference's key to its key, if both are known.
+    pub mix: Option<Move>,
+}
+
+/// A move round the Camelot wheel from one key to the next: the harmonic mixes
+/// (`https://mixedinkey.com/workflows/how-to-use-the-camelot-wheel/`). The first four
+/// are safe; Boost, Jaws and Pay attention are bolder, for now and then.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Move {
+    /// 8A → 8A.
+    Same,
+    /// 8A → 9A.
+    Up,
+    /// 8A → 7A.
+    Down,
+    /// 8A → 8B: minor to major (or back), same number.
+    Across,
+    /// 8A → 10A: an energy boost.
+    Boost,
+    /// 8A → 3A, -5: the "Jaws" mix, a surprise that gets attention.
+    Jaws,
+    /// 8A → 5A, -3: the "Pay attention" mix, a change of mood.
+    PayAttention,
+    /// None of those: the keys clash.
+    Clash,
+}
+
+impl Move {
+    pub fn between(from: Camelot, to: Camelot) -> Move {
+        let steps = (to.n as i32 - from.n as i32).rem_euclid(12);
+        match (from.minor == to.minor, steps) {
+            (true, 0) => Move::Same,
+            (true, 1) => Move::Up,
+            (true, 11) => Move::Down,
+            (false, 0) => Move::Across,
+            (true, 2) => Move::Boost,
+            (true, 7) => Move::Jaws,
+            (true, 9) => Move::PayAttention,
+            _ => Move::Clash,
+        }
+    }
+
+    /// How well it mixes, 0..1.
+    pub fn score(self) -> f64 {
+        match self {
+            Move::Same => 1.0,
+            Move::Up | Move::Down => 0.9,
+            Move::Across => 0.85,
+            Move::Boost => 0.5,
+            Move::Jaws => 0.35,
+            Move::PayAttention => 0.3,
+            Move::Clash => 0.0,
+        }
+    }
+
+    /// One of the four safe moves.
+    pub fn safe(self) -> bool {
+        matches!(self, Move::Same | Move::Up | Move::Down | Move::Across)
+    }
+
+    /// Short, for a table cell.
+    pub fn label(self) -> &'static str {
+        match self {
+            Move::Same => "Same",
+            Move::Up => "+1",
+            Move::Down => "−1",
+            Move::Across => "A↔B",
+            Move::Boost => "+2 Boost",
+            Move::Jaws => "−5 Jaws",
+            Move::PayAttention => "−3",
+            Move::Clash => "Clash",
+        }
+    }
+
+    /// What it is, for a tooltip.
+    pub fn describe(self) -> &'static str {
+        match self {
+            Move::Same => "The same key: the smoothest mix",
+            Move::Up => "One up the Camelot wheel: a smooth mix",
+            Move::Down => "One down the Camelot wheel: a smooth mix",
+            Move::Across => "Between minor and major, same number: a smooth change of mood",
+            Move::Boost => "Energy boost (+2): a lift, best now and then",
+            Move::Jaws => "Jaws mix (−5): a surprise that grabs attention, use sparingly",
+            Move::PayAttention => "Pay attention mix (−3): a deliberate change, use sparingly",
+            Move::Clash => "Not a harmonic mix: the keys clash",
+        }
+    }
 }
 
 impl Scored {
     /// One part's score, by feature name.
+    #[cfg(test)]
     pub fn part(&self, name: &str) -> Option<f64> {
         self.parts.iter().find(|p| p.name == name)?.score
     }
@@ -196,15 +292,20 @@ impl Scorer {
             total,
             parts,
             tempo_change: change(r, c),
+            mix: r.key.zip(c.key).map(|(a, b)| Move::between(a, b)),
         }
     }
 
-    /// The best `n` candidates, best first, leaving out the reference itself and
-    /// anything it excludes.
+    /// The best `n` candidates, best first, leaving out the reference itself,
+    /// anything it excludes and anything outside its BPM range.
     pub fn suggest(&self, r: &Reference, cands: &[Candidate], n: usize) -> Vec<Scored> {
+        let in_range = |c: &Candidate| match r.bpm.filter(|b| *b > 0.0) {
+            None => true,
+            Some(_) => change(r, c).is_some_and(|ch| ch.abs() <= r.bpm_range + 1e-9),
+        };
         let mut out: Vec<Scored> = cands
             .iter()
-            .filter(|c| c.id != r.id && !r.exclude.contains(&c.id))
+            .filter(|c| c.id != r.id && !r.exclude.contains(&c.id) && in_range(c))
             .map(|c| self.score(r, c))
             .collect();
         out.sort_by(|a, b| b.total.total_cmp(&a.total));
@@ -218,24 +319,9 @@ pub fn suggest(r: &Reference, cands: &[Candidate], n: usize) -> Vec<Scored> {
     Scorer::default().suggest(r, cands, n)
 }
 
+/// How well a mix from key `a` to key `b` goes: by its [`Move`].
 pub fn key_score(a: Camelot, b: Camelot) -> f64 {
-    let d = wheel_distance(a, b);
-    if a.minor == b.minor {
-        match d {
-            0 => 1.0,
-            1 => 0.9,
-            2 => 0.45, // energy boost (+2)
-            5 => 0.35, // up or down a semitone (7 steps round the wheel)
-            _ => 0.0,
-        }
-    } else {
-        // Relative major/minor shares the number.
-        match d {
-            0 => 0.85,
-            1 => 0.4, // diagonal move
-            _ => 0.0,
-        }
-    }
+    Move::between(a, b).score()
 }
 
 /// Fractional tempo change to reach `cand` from `reference`, allowing half/double time.
@@ -280,6 +366,7 @@ mod tests {
             direction: Direction::Build,
             played,
             exclude,
+            bpm_range: 0.10,
         }
     }
 
@@ -306,9 +393,29 @@ mod tests {
         assert_eq!(key_score(k("8A"), k("8A")), 1.0);
         assert_eq!(key_score(k("8A"), k("9A")), 0.9);
         assert_eq!(key_score(k("8A"), k("8B")), 0.85);
-        assert_eq!(key_score(k("8A"), k("10A")), 0.45);
-        assert_eq!(key_score(k("8A"), k("3A")), 0.35); // a semitone up
+        assert_eq!(key_score(k("8A"), k("10A")), 0.5);
+        assert_eq!(key_score(k("8A"), k("3A")), 0.35); // Jaws
         assert_eq!(key_score(k("8A"), k("2A")), 0.0);
+    }
+
+    /// The moves round the wheel, which way they go mattering for the bold ones.
+    #[test]
+    fn moves() {
+        let m = |a, b| Move::between(parse_key(a).unwrap(), parse_key(b).unwrap());
+        assert_eq!(m("3A", "3A"), Move::Same);
+        assert_eq!(m("3A", "4A"), Move::Up);
+        assert_eq!(m("3A", "2A"), Move::Down);
+        assert_eq!(m("12B", "1B"), Move::Up, "round past 12");
+        assert_eq!(m("1A", "12A"), Move::Down);
+        assert_eq!(m("3A", "3B"), Move::Across);
+        assert_eq!(m("3B", "3A"), Move::Across);
+        assert_eq!(m("3A", "5A"), Move::Boost);
+        assert_eq!(m("3A", "1A"), Move::Clash, "-2 isn't a boost");
+        assert_eq!(m("8A", "3A"), Move::Jaws);
+        assert_eq!(m("2A", "9A"), Move::Jaws, "-5 round past 1");
+        assert_eq!(m("8A", "1A"), Move::Clash, "+5 isn't Jaws");
+        assert_eq!(m("8A", "5A"), Move::PayAttention);
+        assert_eq!(m("8A", "9B"), Move::Clash, "no diagonals");
     }
 
     #[test]
@@ -334,12 +441,41 @@ mod tests {
             cand(0, 125.0, "8A", 0.5),  // the reference itself
             cand(1, 125.0, "8A", 0.65), // same key, a bit more energy
             cand(2, 125.0, "8A", 0.35), // same key, less energy
-            cand(3, 140.0, "8A", 0.65), // too far in tempo
+            cand(3, 134.0, "8A", 0.65), // in range, but too far to mix easily
             cand(4, 125.0, "8A", 0.65), // already played
             cand(5, 126.0, "2B", 0.65), // clashing key
         ];
         let ids: Vec<i64> = suggest(&r, &cands, 10).iter().map(|s| s.id).collect();
         assert_eq!(ids, vec![1, 2, 5, 4, 3]);
+    }
+
+    /// Only tracks within 10 % of the reference's BPM, at half or double time too;
+    /// one whose BPM isn't known only when the reference's isn't either.
+    #[test]
+    fn only_tracks_near_the_bpm_are_suggested() {
+        let none = HashSet::new();
+        let mut r = reference(&none, &none); // 125 BPM
+        let unknown = Candidate {
+            bpm: None,
+            ..cand(7, 0.0, "8A", 0.5)
+        };
+        let cands = [
+            cand(1, 137.5, "8A", 0.5), // +10 %
+            cand(2, 112.5, "8A", 0.5), // -10 %
+            cand(3, 138.0, "8A", 0.5), // just over
+            cand(4, 66.0, "8A", 0.5),  // half time, +5.6 %
+            cand(5, 250.0, "8A", 0.5), // double time
+            cand(6, 100.0, "8A", 0.5), // -20 %
+            unknown,
+        ];
+        let ids = |r: &Reference| {
+            let mut ids: Vec<i64> = suggest(r, &cands, 10).iter().map(|s| s.id).collect();
+            ids.sort();
+            ids
+        };
+        assert_eq!(ids(&r), vec![1, 2, 4, 5]);
+        r.bpm = None;
+        assert_eq!(ids(&r), vec![1, 2, 3, 4, 5, 6, 7]);
     }
 
     #[test]

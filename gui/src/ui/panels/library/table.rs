@@ -10,7 +10,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use egui::{Align, Color32, CornerRadius, RichText, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
+use egui::{Align, Color32, RichText, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use egui_extras::{Column, TableBuilder};
 use serde::{Deserialize, Serialize};
 
@@ -19,6 +19,7 @@ use super::tracks::{Media, MenuAt, status_mark, title_cell, track_menu};
 use crate::core::command::Command;
 use crate::core::edit::{self, EditCmd};
 use crate::core::index::LibraryCmd;
+use crate::core::keys::{Camelot, key_name};
 use crate::core::query::{self, Dir, Expr, Field, Op, Sort, Value};
 use crate::core::selection::{Mods, Selection};
 use crate::core::sources::Source;
@@ -62,8 +63,10 @@ pub enum ColumnId {
     Change,
     /// Suggestions: the score, 0-100.
     Score,
-    /// Suggestions: a bar per part of the score.
-    Parts,
+    /// Suggestions: the Camelot move from the reference's key (`core::suggest::Move`).
+    /// Was a bar per part of the score, saved as "Parts".
+    #[serde(alias = "Parts")]
+    Mix,
 }
 
 /// What a cell draws from.
@@ -346,22 +349,20 @@ pub const COLUMNS: [ColumnDef; 23] = [
     ),
     col(ColumnId::Score, "", "Score", None, 28.0, true, |ui, c| {
         if let Some(s) = c.score {
-            ui.label(RichText::new(format!("{:.0}", s.total * 100.0)).strong());
+            // What it's made of, on hover: each part's score.
+            let parts: Vec<String> = s
+                .parts
+                .iter()
+                .map(|p| match p.score {
+                    Some(v) => format!("{} {:.0}%", p.name, v * 100.0),
+                    None => format!("{} unknown", p.name),
+                })
+                .collect();
+            ui.label(RichText::new(format!("{:.0}", s.total * 100.0)).strong())
+                .on_hover_text(parts.join("\n"));
         }
     }),
-    col(
-        ColumnId::Parts,
-        "",
-        "Score parts",
-        None,
-        54.0,
-        true,
-        |ui, c| {
-            if let Some(s) = c.score {
-                bars(ui, s);
-            }
-        },
-    ),
+    col(ColumnId::Mix, "Mix", "Mix", None, 64.0, true, mix_cell),
 ];
 
 /// A bucket track's mark: a cloud while it's only in its bucket, a tick once it's
@@ -482,7 +483,7 @@ pub const SUGGEST_COLUMNS: [ColumnId; 22] = [
     ColumnId::LastPlayed,
     ColumnId::Change,
     ColumnId::Score,
-    ColumnId::Parts,
+    ColumnId::Mix,
 ];
 
 // ---- per-view state --------------------------------------------------------------------
@@ -524,7 +525,7 @@ impl TableView {
     pub fn default_state(self) -> TableState {
         use ColumnId::*;
         let ids: &[ColumnId] = match self {
-            TableView::Suggest => &[Title, Change, Key, Score, Parts],
+            TableView::Suggest => &[Title, Bpm, Change, Key, Mix, Score],
             TableView::Playlist | TableView::Flow | TableView::History => {
                 &[Index, Status, Wave, Title, Artist, Bpm, Key, Time]
             }
@@ -557,6 +558,8 @@ pub enum Filter {
     /// Any of these values, whole (as a bucket pane's Artist and Genre lists pick
     /// them); a genre matches one of a track's several.
     Values(BTreeSet<String>),
+    /// Any of these keys (as the Camelot wheel picks them).
+    Keys(BTreeSet<Camelot>),
 }
 
 impl Filter {
@@ -566,6 +569,7 @@ impl Filter {
             Filter::Status(s) => s.is_empty(),
             Filter::Colour(s) => s.is_empty(),
             Filter::Values(s) => s.is_empty(),
+            Filter::Keys(s) => s.is_empty(),
         }
     }
 
@@ -608,6 +612,11 @@ impl Filter {
                     .map(|s| Expr::Cmp(field, Op::Eq, Value::Text(s.to_lowercase())))
                     .collect(),
             ),
+            Filter::Keys(set) => Expr::Or(
+                set.iter()
+                    .map(|k| Expr::Cmp(Field::Key, Op::Eq, Value::Key(*k)))
+                    .collect(),
+            ),
         })
     }
 
@@ -626,6 +635,11 @@ impl Filter {
                 .collect::<Vec<_>>()
                 .join(" or "),
             Filter::Values(set) => set.iter().cloned().collect::<Vec<_>>().join(" or "),
+            Filter::Keys(set) => set
+                .iter()
+                .map(|k| key_name(*k))
+                .collect::<Vec<_>>()
+                .join(" or "),
         }
     }
 }
@@ -748,11 +762,46 @@ impl TableState {
         }
     }
 
+    /// The keys the Key column's [`Filter::Keys`] picks (empty: it hasn't one).
+    pub fn keys(&self) -> BTreeSet<Camelot> {
+        match self.filter_of(ColumnId::Key) {
+            Some(Filter::Keys(set)) => set.clone(),
+            _ => BTreeSet::new(),
+        }
+    }
+
+    /// Show only the rows in one of `keys` (none: stop filtering by key).
+    pub fn set_keys(&mut self, keys: BTreeSet<Camelot>) {
+        self.filters.retain(|(id, _)| *id != ColumnId::Key);
+        if !keys.is_empty() {
+            self.filters.push((ColumnId::Key, Filter::Keys(keys)));
+        }
+    }
+
+    /// What's typed in a column's filter, if anything.
+    pub fn text_filter(&self, c: ColumnId) -> Option<&str> {
+        match self.filter_of(c) {
+            Some(Filter::Text(s)) => Some(s.trim()),
+            _ => None,
+        }
+    }
+
+    /// Filter a column by text, as if typed in (`None`: stop filtering by it).
+    pub fn set_text_filter(&mut self, c: ColumnId, text: Option<String>) {
+        self.filters.retain(|(id, _)| *id != c);
+        if let Some(t) = text {
+            self.filters.push((c, Filter::Text(t)));
+        }
+    }
+
     /// The column's filter, made (empty, of the right kind) if it hasn't one.
     pub fn filter_mut(&mut self, c: ColumnId) -> &mut Filter {
-        // Values all let go of: the column's own kind again, to type in.
-        self.filters
-            .retain(|(id, f)| !(*id == c && matches!(f, Filter::Values(s) if s.is_empty())));
+        // Values or keys all let go of: the column's own kind again, to type in.
+        self.filters.retain(|(id, f)| {
+            !(*id == c
+                && matches!(f, Filter::Values(s) if s.is_empty())
+                    | matches!(f, Filter::Keys(s) if s.is_empty()))
+        });
         if let Some(i) = self.filters.iter().position(|(id, _)| *id == c) {
             return &mut self.filters[i].1;
         }
@@ -1287,6 +1336,15 @@ fn header_menu(ui: &mut Ui, c: ColumnId, s: &mut TableState, available: &[Column
                     }
                 }
             }
+            Filter::Keys(set) => {
+                // Picked on the Camelot wheel: here they can only be let go of.
+                for k in set.clone() {
+                    let mut on = true;
+                    if ui.checkbox(&mut on, key_name(k)).changed() {
+                        set.remove(&k);
+                    }
+                }
+            }
         }
         if s.filter_of(c).is_some() && ui.button("Clear this filter").clicked() {
             s.filters.retain(|(id, _)| *id != c);
@@ -1656,38 +1714,20 @@ pub fn stars(ui: &mut Ui, n: u8) -> Option<u8> {
     Some(if k == n { 0 } else { k })
 }
 
-const BARS: [(&str, Color32); 3] = [
-    ("key", THEME.score[0]),
-    ("tempo", THEME.score[1]),
-    ("energy", THEME.score[2]),
-];
-
-/// One small bar per part of the score, with the numbers on hover.
-fn bars(ui: &mut Ui, s: &Scored) {
-    let (rect, resp) = ui.allocate_exact_size(vec2(50.0, 18.0), Sense::hover());
-    // A part that couldn't be scored (no key, say) shows as an empty bar.
-    let values = BARS.map(|(name, _)| s.part(name));
-    let h = 4.0;
-    for (i, ((_, colour), v)) in BARS.iter().zip(values).enumerate() {
-        let y = rect.top() + 2.0 + i as f32 * (h + 1.5);
-        let track = egui::Rect::from_min_size(pos2(rect.left(), y), vec2(rect.width(), h));
-        ui.painter()
-            .rect_filled(track, CornerRadius::same(2), THEME.line);
-        let mut fill = track;
-        fill.set_width(track.width() * v.unwrap_or(0.0).clamp(0.0, 1.0) as f32);
-        ui.painter()
-            .rect_filled(fill, CornerRadius::same(2), *colour);
-    }
-    resp.on_hover_text(
-        BARS.iter()
-            .zip(values)
-            .map(|((name, _), v)| match v {
-                Some(v) => format!("{name} {:.0}%", v * 100.0),
-                None => format!("{name} unknown"),
-            })
-            .collect::<Vec<_>>()
-            .join("\n"),
-    );
+/// The Camelot move from the reference's key: plain for a safe one, coloured for a
+/// bold one, muted for a clash. What it is on hover.
+fn mix_cell(ui: &mut Ui, c: &mut Cell) {
+    let Some(m) = c.score.and_then(|s| s.mix) else {
+        return;
+    };
+    let text = RichText::new(m.label()).size(11.0);
+    let text = match m {
+        crate::core::suggest::Move::Clash => text.color(THEME.muted),
+        m if m.safe() => text,
+        _ => text.color(THEME.warn),
+    };
+    ui.add(egui::Label::new(text).selectable(false))
+        .on_hover_text(m.describe());
 }
 
 #[cfg(test)]

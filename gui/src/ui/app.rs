@@ -1507,6 +1507,7 @@ impl EarshotApp {
             ViewCmd::StemMode(m) => self.prefs.stem_mode = m,
             ViewCmd::PretendController(on) => self.prefs.set_pretend_controller(on),
             ViewCmd::UiScale(z) => self.prefs.ui_scale = prefs::ui_scale(z),
+            ViewCmd::BpmRange(p) => self.prefs.bpm_range = prefs::bpm_range(p),
             ViewCmd::Resize(region, size) => {
                 let sizes = &mut self.prefs.layout_mut().sizes;
                 match region {
@@ -1601,8 +1602,10 @@ impl EarshotApp {
             offline: &self.offline,
             buckets: &activity,
             sources: &self.sources,
+            bpm_range: self.prefs.bpm_range / 100.0,
         };
         lib.suggest.refresh(&view, &decks, selected);
+        lib.camelot.refresh(&view, &decks, selected);
     }
 
     /// Draw the window, collecting what it asks for.
@@ -1645,6 +1648,7 @@ impl EarshotApp {
                 offline: &self.offline,
                 buckets: &activity,
                 sources: &self.sources,
+                bpm_range: self.prefs.bpm_range / 100.0,
             },
             engine: &self.frame,
             theme: &THEME,

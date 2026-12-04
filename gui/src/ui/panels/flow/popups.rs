@@ -58,6 +58,7 @@ impl FlowUi {
             lib: v.lib.rev(),
             history: v.history.rev(),
             exclude: self.graph.tracks(),
+            range: (v.bpm_range * 1000.0).round() as i64,
         };
         if self.picks_for.as_ref() != Some(&stamp) {
             // Tracks already in the Flow are left out; tracks played this session
@@ -69,6 +70,7 @@ impl FlowUi {
                 &stamp.exclude,
                 9,
                 false,
+                v.bpm_range,
             );
             self.picks_for = Some(stamp);
         }

@@ -28,6 +28,7 @@
 
 pub mod browser;
 pub mod buckets;
+pub mod camelot;
 pub mod collections;
 pub mod drag;
 pub mod external;
@@ -67,11 +68,17 @@ const VIEWS: [StackItem<Source>; 4] = [
 ];
 
 /// The right icon stack.
-const ASIDES: [StackItem<Aside>; 1] = [StackItem::new(
-    Aside::Suggestions,
-    "💡",
-    "Suggestions: what could play next",
-)];
+const ASIDES: [StackItem<Aside>; 2] = [
+    StackItem::new(
+        Aside::Suggestions,
+        "💡",
+        "Suggestions: what could play next",
+    ),
+    StackItem::new(Aside::Camelot, "🎡", CAMELOT_TIP),
+];
+
+/// The Camelot pane's icon's tooltip.
+pub const CAMELOT_TIP: &str = "Camelot wheel: the playing key, the mixes from it, and a key filter";
 
 /// The list a track was loaded from, so "Show in library" can go back to it: the
 /// same file can be in many lists.
@@ -171,6 +178,7 @@ pub struct LibraryPane {
     /// Bucket sources (`core::bucket`).
     pub buckets: buckets::BucketsUi,
     pub suggest: SuggestUi,
+    pub camelot: camelot::CamelotUi,
     /// Waveform thumbnails and cover art for every list.
     pub media: Media,
     /// Every table's columns and sort, by view (saved in `UiPrefs`).
@@ -197,6 +205,7 @@ impl LibraryPane {
             external: ExternalUi::default(),
             buckets: buckets::BucketsUi::default(),
             suggest: SuggestUi::default(),
+            camelot: camelot::CamelotUi::default(),
             media: Media::default(),
             tables,
             focused_pane: Pane::Library,
@@ -707,9 +716,32 @@ impl LibraryPane {
             });
     }
 
+    /// The Camelot pane, filtering the track list in the middle (another library's,
+    /// while one is shown there).
+    pub fn camelot(&mut self, ui: &mut Ui, cx: &mut Cx) {
+        let view = match cx
+            .prefs
+            .layout()
+            .source
+            .and_then(|s| self.external.middle(s))
+        {
+            Some(Middle::Tracks) => TableView::External,
+            Some(Middle::Stick) => {
+                ui.label(
+                    RichText::new("No track list to filter").color(crate::ui::theme::THEME.muted),
+                );
+                return;
+            }
+            None => self.browser.view(&cx.core),
+        };
+        let table = self.tables.get_mut(view);
+        self.camelot.show(ui, &cx.core, table, cx.out);
+    }
+
     /// A pane on the right, opened from its icon stack.
     fn aside(&mut self, ui: &mut Ui, aside: Aside, cx: &mut Cx) {
         match aside {
+            Aside::Camelot => self.camelot(ui, cx),
             Aside::Suggestions => {
                 let focus = self.focused_pane == Pane::Suggest;
                 let table = self.tables.get_mut(TableView::Suggest);

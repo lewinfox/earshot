@@ -153,6 +153,9 @@ pub struct CoreView<'a> {
     pub buckets: &'a crate::core::bucket::Activity,
     /// Where tracks come from: music folders, buckets, other programs' libraries.
     pub sources: &'a [crate::core::sources::Source],
+    /// How far from the reference's BPM to suggest tracks, as a fraction (0.05 is
+    /// ±5 %): `UiPrefs::bpm_range`.
+    pub bpm_range: f64,
 }
 
 /// The engine as it is this frame, read once by the shell before anything is drawn.

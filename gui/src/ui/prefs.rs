@@ -35,6 +35,9 @@ pub struct UiPrefs {
     /// The UI's size, as a multiple of normal: egui's zoom (see [`ui_scale`] and
     /// `ui::window`), so text, controls and spacing all grow together.
     pub ui_scale: f32,
+    /// How far from the reference's BPM Suggestions (and the Camelot wheel's BPM
+    /// box) go, in percent. Read [`UiPrefs::bpm_range`].
+    pub bpm_range: f64,
     /// How many decks show: 1, 2 or 4. The engine always runs four. Read
     /// [`UiPrefs::deck_total`]: one deck is for Prepare only.
     pub deck_count: usize,
@@ -43,6 +46,10 @@ pub struct UiPrefs {
     pub target: usize,
     /// Each kind of track list's columns, widths and sort.
     pub tables: Tables,
+    /// How many of [`UiPrefs::migrate`]'s one-off changes have been made. Missing
+    /// from what an older version saved: none.
+    #[serde(default)]
+    pub migrated: u32,
     /// Perform's mixer, between the decks (the top bar's Mixer switch), while no
     /// controller hides it.
     pub show_mixer: bool,
@@ -82,8 +89,26 @@ pub struct UiPrefs {
 pub const UI_SCALES: std::ops::RangeInclusive<f32> = 0.8..=1.5;
 /// What Ctrl +/- changes it by.
 pub const UI_SCALE_STEP: f32 = 0.1;
+/// The BPM range, in percent: the default, and how small and big it can be set.
+pub const BPM_RANGE_DEFAULT: f64 = 5.0;
+pub const BPM_RANGES: std::ops::RangeInclusive<f64> = 1.0..=25.0;
+
+/// A BPM range (percent) kept to [`BPM_RANGES`], in whole percents.
+pub fn bpm_range(percent: f64) -> f64 {
+    if percent.is_finite() {
+        percent
+            .round()
+            .clamp(*BPM_RANGES.start(), *BPM_RANGES.end())
+    } else {
+        BPM_RANGE_DEFAULT
+    }
+}
+
 /// Menu > View > UI size's choices.
 pub const UI_SCALE_CHOICES: [f32; 6] = [0.8, 0.9, 1.0, 1.1, 1.25, 1.5];
+
+/// The one-off changes [`UiPrefs::migrate`] knows of.
+const MIGRATIONS: u32 = 1;
 
 /// A UI size within [`UI_SCALES`] (a saved one may be from an older version, or not a
 /// number at all).
@@ -105,9 +130,11 @@ impl Default for UiPrefs {
             debug_view: Layout::default(),
             wave_zoom: 4.0,
             ui_scale: 1.0,
+            bpm_range: BPM_RANGE_DEFAULT,
             deck_count: 2,
             target: 0,
             tables: Tables::default(),
+            migrated: MIGRATIONS,
             show_mixer: true,
             auto_hide_mixer: true,
             library_maximized: false,
@@ -224,9 +251,27 @@ impl UiPrefs {
         }
     }
 
-    /// Bring what was saved by an older version up to date.
+    /// Bring what was saved by an older version up to date. One-off changes (to a
+    /// table's columns, say) are made once, so they don't undo the user's own.
     pub fn migrate(&mut self) {
+        if self.migrated < 1 {
+            // Suggestions gained a BPM column, after the title.
+            use crate::ui::panels::library::table::{ColumnId, TableView, def};
+            if let Some(t) = self.tables.0.get_mut(&TableView::Suggest)
+                && !t.columns.iter().any(|(c, _)| *c == ColumnId::Bpm)
+            {
+                let at = t
+                    .columns
+                    .iter()
+                    .position(|(c, _)| *c == ColumnId::Title)
+                    .map_or(0, |i| i + 1);
+                t.columns
+                    .insert(at, (ColumnId::Bpm, def(ColumnId::Bpm).width));
+            }
+        }
+        self.migrated = MIGRATIONS;
         self.ui_scale = ui_scale(self.ui_scale);
+        self.bpm_range = bpm_range(self.bpm_range);
         for l in [
             &mut self.perform,
             &mut self.prepare,
@@ -336,5 +381,49 @@ impl Sizes {
             flow_library: share(self.flow_library, d.flow_library),
             cues: share(self.cues, d.cues),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::panels::library::table::{ColumnId, TableView};
+
+    fn suggest_columns(p: &UiPrefs) -> Vec<ColumnId> {
+        p.tables.0[&TableView::Suggest]
+            .columns
+            .iter()
+            .map(|c| c.0)
+            .collect()
+    }
+
+    /// Saved by an older version, Suggestions' columns gain BPM after the title, once:
+    /// taken out again, it stays out.
+    /// The score bars' column, saved as "Parts", is the Mix column now.
+    #[test]
+    fn the_score_bars_column_is_now_mix() {
+        let p: UiPrefs = serde_json::from_value(serde_json::json!({
+            "tables": { "Suggest": { "columns": [["Title", 200.0], ["Parts", 54.0]] } }
+        }))
+        .unwrap();
+        assert_eq!(suggest_columns(&p), [ColumnId::Title, ColumnId::Mix]);
+    }
+
+    #[test]
+    fn suggestions_gain_a_bpm_column_once() {
+        use ColumnId::*;
+        let mut old: UiPrefs = serde_json::from_value(serde_json::json!({
+            "tables": { "Suggest": { "columns": [["Title", 200.0], ["Key", 50.0]] } }
+        }))
+        .unwrap();
+        assert_eq!(old.migrated, 0);
+        old.migrate();
+        assert_eq!(suggest_columns(&old), [Title, Bpm, Key]);
+        let state = old.tables.get_mut(TableView::Suggest);
+        state.columns.retain(|c| c.0 != Bpm);
+        let mut again: UiPrefs =
+            serde_json::from_value(serde_json::to_value(&old).unwrap()).unwrap();
+        again.migrate();
+        assert_eq!(suggest_columns(&again), [Title, Key]);
     }
 }

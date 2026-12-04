@@ -3854,3 +3854,137 @@ fn folders_are_in_the_librarys_storage() {
     assert_eq!(browser.shown().len(), all);
     render(&mut h, "storage");
 }
+
+/// The Camelot pane: the playing track's key in the middle of the wheel. A click on a
+/// key shows only that key's tracks in the list; Ctrl+click adds another; "BPM ±10%"
+/// filters by the playing track's tempo too.
+#[test]
+fn the_camelot_wheel_filters_the_list() {
+    use crate::core::history::RefSource;
+    use crate::core::keys::{Camelot, key_name};
+    use crate::core::view::Aside;
+    use crate::ui::panels::library::table::ColumnId;
+    let mut h = start("camelot");
+    let deck = h.state().prefs.decks()[0];
+    let id = *ids(&h).first().unwrap();
+    h.state_mut().load(Some(deck), id);
+    settle_until(&mut h, |a| a.panels.decks[deck.index()].wave.is_some());
+    h.state_mut().dispatch(Command::from((
+        deck,
+        EngineCmd::Play(earshot_engine::Set::On),
+    )));
+    h.state_mut()
+        .dispatch(ViewCmd::Aside(Some(Aside::Camelot)).into());
+    settle_until(&mut h, |a| a.panels.library.camelot.reference.is_some());
+    steps(&mut h, 3);
+    render(&mut h, "camelot");
+    let key = h
+        .state()
+        .panels
+        .library
+        .camelot
+        .reference
+        .as_ref()
+        .unwrap()
+        .key;
+
+    let shown = |h: &H| -> Vec<Option<Camelot>> {
+        let a = h.state();
+        a.panels
+            .library
+            .browser
+            .shown()
+            .iter()
+            .map(|id| a.index.get(*id).and_then(|t| t.key))
+            .collect()
+    };
+    let all = shown(&h).len();
+    let click = |h: &mut H, k: Camelot, modifiers: egui::Modifiers| {
+        let pos = h.state().panels.library.camelot.key_pos(k).unwrap();
+        // Held on the keyboard, as the window says, as well as on the click.
+        h.input_mut().modifiers = modifiers;
+        h.event(egui::Event::PointerMoved(pos));
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers,
+            });
+        }
+        steps(h, 3);
+        h.input_mut().modifiers = egui::Modifiers::NONE;
+    };
+    let k = |s: &str| crate::core::keys::parse_key(s).unwrap();
+    let a = key.unwrap_or(k("8A"));
+    let b = Camelot {
+        n: a.n % 12 + 1,
+        ..a
+    };
+    click(&mut h, a, egui::Modifiers::NONE);
+    assert!(
+        shown(&h).iter().all(|x| *x == Some(a)),
+        "only {}",
+        key_name(a)
+    );
+    assert!(!shown(&h).is_empty());
+    click(&mut h, b, egui::Modifiers::CTRL);
+    let keys = shown(&h);
+    assert!(keys.iter().all(|x| *x == Some(a) || *x == Some(b)));
+    // The list shows All tracks.
+    let table = |h: &H| {
+        h.state().panels.library.tables.0[&crate::ui::panels::library::table::TableView::Library]
+            .clone()
+    };
+    assert_eq!(table(&h).keys(), [a, b].into());
+    render(&mut h, "camelot_picked");
+    // A key no track is in: none shown.
+    let none = Camelot {
+        n: (a.n + 5) % 12 + 1,
+        minor: !a.minor,
+    };
+    click(&mut h, none, egui::Modifiers::NONE);
+    assert!(shown(&h).is_empty());
+    // Clicked again alone: only it; then once more, no key filter.
+    click(&mut h, a, egui::Modifiers::NONE);
+    click(&mut h, a, egui::Modifiers::NONE);
+    assert!(table(&h).keys().is_empty());
+    assert_eq!(shown(&h).len(), all);
+
+    // BPM within ±5 % (the default): the playing track's range.
+    h.get_by_label("BPM within").click();
+    steps(&mut h, 3);
+    let want = h.state().panels.library.camelot.bpm_filter();
+    assert!(want.is_some());
+    assert_eq!(table(&h).text_filter(ColumnId::Bpm), want.as_deref());
+    // A wider range (the box's, shared with Suggestions) widens the filter; too wide
+    // is held to 25 %.
+    h.state_mut().dispatch(ViewCmd::BpmRange(10.0).into());
+    steps(&mut h, 3);
+    assert_eq!(h.state().prefs.bpm_range, 10.0);
+    let wider = h.state().panels.library.camelot.bpm_filter();
+    assert_ne!(wider, want);
+    assert_eq!(table(&h).text_filter(ColumnId::Bpm), wider.as_deref());
+    h.state_mut().dispatch(ViewCmd::BpmRange(90.0).into());
+    assert_eq!(h.state().prefs.bpm_range, 25.0);
+    h.state_mut().dispatch(ViewCmd::BpmRange(5.0).into());
+    steps(&mut h, 3);
+    h.get_by_label("BPM within").click();
+    steps(&mut h, 3);
+    assert_eq!(table(&h).text_filter(ColumnId::Bpm), None);
+
+    // Its own Master / A / B / Selected, as Suggestions has: B is empty...
+    let wheel = |h: &H| h.state().panels.library.camelot.reference.map(|r| r.id);
+    h.state_mut().panels.library.camelot.source = RefSource::Deck(1);
+    steps(&mut h, 3);
+    assert_eq!(wheel(&h), None);
+    h.get_by_label("Nothing on deck B");
+    // ...and Selected follows the list's selected track.
+    h.state_mut().panels.library.camelot.source = RefSource::Selected;
+    press(&mut h, egui::Modifiers::NONE, Key::ArrowDown);
+    steps(&mut h, 3);
+    let focused = h.state().panels.library.browser.focused();
+    assert!(focused.is_some());
+    assert_eq!(wheel(&h), focused);
+    render(&mut h, "camelot_selected");
+}
