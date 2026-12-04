@@ -52,6 +52,9 @@ pub const QUICK_ANALYSE_NEW: &str = "analysis.quick_new_tracks";
 /// the app starts. On until it's turned off.
 pub const SCAN_AT_START: &str = "library.scan_at_start";
 pub const ON_REMOVE: &str = "library.on_remove";
+/// List other libraries' streaming tracks (SoundCloud, Spotify...), greyed out.
+/// On until it's turned off.
+pub const SHOW_STREAMING: &str = "library.show_streaming";
 
 /// What removing tracks from the library does with their files.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -83,6 +86,7 @@ pub struct Settings {
     pub s3_offline: Vec<CollectionId>,
     pub quick_analyse_new: bool,
     pub scan_at_start: bool,
+    pub show_streaming: bool,
     pub on_remove: OnRemove,
     pub sampler: Bank,
 }
@@ -124,6 +128,7 @@ impl Settings {
             s3_offline: read(reader, S3_OFFLINE).unwrap_or_default(),
             quick_analyse_new: read(reader, QUICK_ANALYSE_NEW).unwrap_or(true),
             scan_at_start: read(reader, SCAN_AT_START).unwrap_or(true),
+            show_streaming: read(reader, SHOW_STREAMING).unwrap_or(true),
             on_remove: read(reader, ON_REMOVE).unwrap_or_default(),
             sampler: read(reader, SAMPLER).unwrap_or_default(),
         }

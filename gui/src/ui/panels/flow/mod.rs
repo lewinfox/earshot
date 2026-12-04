@@ -75,6 +75,8 @@ struct PickStamp {
     lib: u64,
     history: u64,
     exclude: HashSet<TrackId>,
+    /// The BPM range, in thousandths.
+    range: i64,
 }
 
 #[derive(Clone, Copy, PartialEq)]

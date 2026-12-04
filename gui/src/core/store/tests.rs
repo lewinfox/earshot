@@ -450,8 +450,12 @@ fn copies_of_the_same_audio_are_duplicates() {
         .iter()
         .map(|f| music.join(f))
         .collect();
-    w.apply_scan(&[music.clone()], &found, &[file(&found[1], "A", Some(1))])
-        .unwrap();
+    w.apply_scan(
+        std::slice::from_ref(&music),
+        &found,
+        &[file(&found[1], "A", Some(1))],
+    )
+    .unwrap();
     assert_eq!(library(&mut w).len(), 2);
     // Removing it again changes nothing.
     assert_eq!(
@@ -1503,7 +1507,13 @@ fn the_store_thread_writes_and_reports() {
     let f = file(&dir.join("music/a.mp3"), "A", None);
     let root = dir.join("music");
     store
-        .call(move |w| w.apply_scan(&[root], &[f.path.clone()], &[f]))
+        .call(move |w| {
+            w.apply_scan(
+                &[root],
+                std::slice::from_ref(&f.path),
+                std::slice::from_ref(&f),
+            )
+        })
         .unwrap();
     let id = store.reader.with(|c| read::tracks(c, None)).unwrap()[0].id;
     assert_eq!(store.reader.track(id).unwrap().title, "A");
@@ -1565,7 +1575,11 @@ fn a_grid_edit_doesnt_wait_for_the_database() {
     store
         .call(move |w| {
             w.add_source(&NewSource::folder(root.clone()))?;
-            w.apply_scan(&[root], &[f.path.clone()], &[f])
+            w.apply_scan(
+                &[root],
+                std::slice::from_ref(&f.path),
+                std::slice::from_ref(&f),
+            )
         })
         .unwrap();
     let id = store.reader.with(|c| read::tracks(c, None)).unwrap()[0].id;

@@ -488,7 +488,9 @@ impl Writer {
 
 /// A collection as it is now, with what's in it.
 fn saved(c: &Connection, id: i64) -> Result<SavedCollection> {
-    let (parent, kind, section, name, query, source_flow, external): (
+    /// The collection's row: parent, kind, section, name, query, source Flow,
+    /// external link.
+    type Row = (
         Option<i64>,
         String,
         String,
@@ -496,7 +498,8 @@ fn saved(c: &Connection, id: i64) -> Result<SavedCollection> {
         Option<String>,
         Option<i64>,
         Option<String>,
-    ) = c
+    );
+    let (parent, kind, section, name, query, source_flow, external): Row = c
         .query_row(
             "SELECT parent_id, kind, section, name, query, source_flow_id, external
              FROM collections WHERE id = ?1",

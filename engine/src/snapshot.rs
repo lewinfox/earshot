@@ -77,9 +77,13 @@ pub struct DeckSnap {
     pub vu: f64,
     /// The track's stems are loaded, so the stem controls do something.
     pub stems: bool,
-    /// Each stem's level (0..1) and mute, indexed as [`crate::stems::NAMES`].
+    /// Each stem's level (0..1; muted is 0), indexed as [`crate::stems::NAMES`].
     pub stem_level: [f64; crate::stems::COUNT],
-    pub stem_mute: [bool; crate::stems::COUNT],
+    /// Slip mode is on ([`crate::DeckCmd::Slip`]).
+    pub slip: bool,
+    /// While slipping: where the track has got to underneath (playback goes on from
+    /// there when the slip is over). For the waveform's second playhead.
+    pub slip_position: Option<f64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]

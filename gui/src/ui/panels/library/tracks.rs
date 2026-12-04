@@ -172,6 +172,30 @@ pub struct MenuAt {
     pub viewing: Option<CollectionId>,
 }
 
+/// A streaming track's menu: open it where it plays (SoundCloud's player, in the
+/// browser), for one with a page to open.
+fn stream_items(ui: &mut Ui, s: Option<&crate::core::external::Stream>, n: usize) {
+    let Some(s) = s else { return };
+    match s.web_url().filter(|_| n == 1) {
+        Some(url) => {
+            if ui
+                .button(format!("Open in {}", s.name()))
+                .on_hover_text("In the browser: earshot can't play streaming tracks")
+                .clicked()
+            {
+                ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+                ui.close();
+            }
+        }
+        None => {
+            ui.add_enabled(
+                false,
+                egui::Button::new(format!("{} track: earshot can't play it", s.name())),
+            );
+        }
+    }
+}
+
 /// The one right-click menu for tracks, in every list: `sel` is what it acts on
 /// (the selection, or just the row clicked outside it). Its parts, in order:
 /// loading, adding to collections ([`add_to_menus`]), removing, editing the
@@ -179,6 +203,13 @@ pub struct MenuAt {
 pub fn track_menu(ui: &mut Ui, sel: &[TrackId], v: &CoreView, at: MenuAt, out: &mut Vec<Command>) {
     let Some(&first) = sel.first() else { return };
     let n = sel.len();
+    // Streaming services' tracks: nothing earshot can do with them but open one
+    // where it plays.
+    let stream = |id: TrackId| v.lib.get(id).and_then(|t| t.stream.as_ref());
+    if sel.iter().all(|&id| stream(id).is_some()) {
+        stream_items(ui, sel.iter().filter_map(|&id| stream(id)).next(), n);
+        return;
+    }
     if n == 1 {
         load_items(ui, first, v.decks, out);
         ui.separator();

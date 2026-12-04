@@ -378,7 +378,7 @@ Groups: `[ChannelN]`, `[ChannelN_StemM]`, `[PreviewDeckN]`, `[SamplerN]`.
 | `fwd` | Fast forward (FF) | binary | missing | (Seek exists); *a small engine or app feature* | 65 (34 / 2 / 34) |
 | `eject` | Eject currently loaded track. | binary | missing | *a small engine or app feature* | 49 (9 / 0 / 42) |
 | `reverseroll` | Enables reverse and slip mode while held (Censor) | binary | missing | *slip, reverse and rolls* | 43 (4 / 1 / 39) |
-| `slip_enabled` | Toggles slip mode. | binary | missing | *slip, reverse and rolls* | 38 (5 / 6 / 37) |
+| `slip_enabled` | Toggles slip mode. | binary | **have** | Slip | 38 (5 / 6 / 37) |
 | `beat_active` | Indicates, depending on the play direction, how the player is currently positioned to… | read-only real number | missing | (grid in DeckSession); *an LED output worked out in the app* | 34 (0 / 6 / 29) |
 | `bpm_tap` | When tapped repeatedly, adjusts the BPM of the track on the deck (not the tempo slider!)… | binary | missing | *a small engine or app feature* | 28 (11 / 1 / 17) |
 | `repeat` | Enable repeat-mode for the specified deck | binary | missing | *a small engine or app feature* | 26 (3 / 2 / 24) |

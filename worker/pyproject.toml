@@ -35,7 +35,7 @@ packages = ["earshot_worker"]
 torch = [{ index = "pytorch-cpu" }]
 torchaudio = [{ index = "pytorch-cpu" }]
 # Bump `rev` to pick up cratelib changes.
-cratelib = { git = "https://github.com/lewinfox/cratelib", rev = "a152b3794b2081aca50615d955aed8246019d8c7" }
+cratelib = { git = "https://github.com/lewinfox/cratelib", rev = "af7642fb973be42f419a3587ba30ca76004c6937" }
 
 [[tool.uv.index]]
 name = "pytorch-cpu"

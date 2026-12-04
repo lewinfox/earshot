@@ -80,8 +80,8 @@ pub struct AnalysisEvent {
     pub state: Option<AnalysisState>,
 }
 
-/// The results themselves (BPM, grid, drift) reach the UI from the Store, as
-/// `StoreEvent::TracksChanged`.
+// The results themselves (BPM, grid, drift) reach the UI from the Store, as
+// `StoreEvent::TracksChanged`.
 
 impl AnalysisEvent {
     fn new(track_id: i64, state: Option<AnalysisState>) -> Self {

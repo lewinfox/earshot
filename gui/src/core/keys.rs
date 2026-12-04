@@ -1,6 +1,6 @@
 //! Camelot keys: parsing, naming and moving round the wheel.
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub struct Camelot {
     pub n: u8, // 1..12
     pub minor: bool,
@@ -95,18 +95,24 @@ pub fn key_name(k: Camelot) -> String {
     format!("{}{}", k.n, if k.minor { "A" } else { "B" })
 }
 
+/// Its name in letters: "Am", "Eb".
+pub fn musical_name(k: Camelot) -> String {
+    const NAMES: [&str; 12] = [
+        "C", "Db", "D", "Eb", "E", "F", "Gb", "G", "Ab", "A", "Bb", "B",
+    ];
+    format!(
+        "{}{}",
+        NAMES[pitch_class(k) as usize],
+        if k.minor { "m" } else { "" }
+    )
+}
+
 /// Shift a key by semitones: each semitone is 7 steps round the wheel.
 pub fn transpose(k: Camelot, semitones: i32) -> Camelot {
     Camelot {
         n: ((k.n as i32 - 1 + semitones * 7).rem_euclid(12) + 1) as u8,
         minor: k.minor,
     }
-}
-
-/// Steps round the wheel between two keys' numbers, 0..6 (ignores A/B).
-pub fn wheel_distance(a: Camelot, b: Camelot) -> u8 {
-    let d = (a.n as i32 - b.n as i32).unsigned_abs() % 12;
-    d.min(12 - d) as u8
 }
 
 #[cfg(test)]
@@ -142,7 +148,5 @@ mod tests {
         let k = |s| parse_key(s).unwrap();
         assert_eq!(transpose(k("8A"), 1), k("3A")); // Am up a semitone is Bbm
         assert_eq!(transpose(k("8A"), -1), k("1A"));
-        assert_eq!(wheel_distance(k("1A"), k("12B")), 1);
-        assert_eq!(wheel_distance(k("2A"), k("8A")), 6);
     }
 }

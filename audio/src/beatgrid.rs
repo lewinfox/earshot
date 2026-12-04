@@ -132,7 +132,8 @@ impl Beatgrid {
             return Err(GridError::TooFewBeats);
         }
         for i in 1..times.len() {
-            if !(times[i] > times[i - 1]) {
+            // Not greater, NaN included.
+            if times[i].partial_cmp(&times[i - 1]) != Some(std::cmp::Ordering::Greater) {
                 return Err(GridError::NotIncreasing(i));
             }
         }
@@ -729,7 +730,7 @@ mod tests {
         for i in 0..100 {
             times.push(times[i] + 0.5 - 0.001 * i as f64);
         }
-        Beatgrid::new(times, (0..101).map(|i| bar_position(i)).collect()).unwrap()
+        Beatgrid::new(times, (0..101).map(bar_position).collect()).unwrap()
     }
 
     #[test]
@@ -788,7 +789,7 @@ mod tests {
         // BPM: just the number; the anchor stays where it is.
         let h = g.with_bpm(125.5, 40, 60.0).unwrap();
         assert_eq!(constant_of(&h), Constant::new(125.5, 12.25));
-        assert!(h.times().iter().any(|&t| t == 12.25));
+        assert!(h.times().contains(&12.25));
         // Nudge: moves the anchor.
         let n = g.nudged(-0.01, 60.0).unwrap();
         assert_eq!(constant_of(&n).anchor, 12.25 - 0.01);

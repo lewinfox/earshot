@@ -101,6 +101,7 @@ impl EarshotApp {
                             "{waiting} track{} waiting",
                             if waiting == 1 { "" } else { "s" }
                         ));
+                        q.stands_for(waiting as u64);
                     }
                     if let Some(AnalysisState::Failed(e)) = &ev.state {
                         a.failed += 1;

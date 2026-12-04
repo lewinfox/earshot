@@ -52,6 +52,9 @@ pub struct Track {
     pub remote: Option<String>,
     /// That object has been downloaded: it plays without a connection.
     pub downloaded: bool,
+    /// A streaming service's track, from another library (an outside track): it's
+    /// shown, greyed, but has no file, so it can't be played.
+    pub stream: Option<super::external::Stream>,
     /// Title, artist, album, genre, comment, file name, tags: lowercase, one per
     /// line (see [`TextField`]).
     pub search_text: Box<str>,
@@ -127,6 +130,7 @@ impl Track {
             last_played: l.last_played,
             remote: l.remote,
             downloaded: l.downloaded,
+            stream: l.stream,
             path: l.path,
         }
     }
@@ -293,6 +297,7 @@ pub(crate) fn lib_track(id: TrackId, title: &str, artist: &str) -> LibTrack {
         last_played: None,
         remote: None,
         downloaded: false,
+        stream: None,
     }
 }
 

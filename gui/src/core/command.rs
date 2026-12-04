@@ -212,6 +212,9 @@ pub enum AppCmd {
     QuickAnalyseNew(bool),
     /// Look for new and changed tracks when the app starts, or don't (and save it).
     ScanAtStart(bool),
+    /// List other libraries' streaming tracks, greyed out, or leave them out (and
+    /// save it).
+    ShowStreaming(bool),
     /// What removing tracks from the library does with their files (and save it).
     OnRemove(super::settings::OnRemove),
     /// Read the user's keymap file again (the built-in one if there's none).
@@ -234,7 +237,9 @@ impl From<(DeckId, EngineCmd)> for Command {
 }
 
 /// The engine command, for commands the engine can take as they are; otherwise the
-/// command back, for [`dispatch`].
+/// command back, for [`dispatch`]. (The error is the command itself, handed back
+/// whole: boxing it would only add an allocation per command.)
+#[allow(clippy::result_large_err)]
 pub fn direct(cmd: Command) -> Result<EngineCommand, Command> {
     match cmd {
         Command::Deck(deck, DeckCmd::Engine(c)) => Ok(EngineCommand::Deck(deck, c)),
@@ -451,78 +456,6 @@ pub fn dispatch(player: &Player, store: &Store, cmd: Command) -> Result<Option<C
     Ok(None)
 }
 
-#[cfg(test)]
-mod tests {
-    use std::sync::Arc;
-
-    use super::*;
-    use crate::core::player::testing::{put_on, running, wait};
-    use crate::core::store::FILE_NAME;
-
-    fn store(name: &str) -> Store {
-        let dir = std::env::temp_dir().join(format!("earshot-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        Store::open(&dir.join(FILE_NAME), Arc::new(|_| {})).unwrap()
-    }
-
-    #[test]
-    fn deck_commands_use_the_sessions_sizes() {
-        let (p, store) = (running(), store("dispatch"));
-        let a = DeckId::new(0).unwrap();
-        put_on(&p, a, 1);
-        let run = |c: DeckCmd| dispatch(&p, &store, Command::Deck(a, c)).unwrap();
-        wait(&p, |s| s.decks[0].track_id == Some(1));
-
-        // Jumps move by the session's step (the fallback grid is 0.5 s a beat).
-        assert!(run(DeckCmd::SetJumpSize(8.0)).is_none());
-        run(DeckCmd::Jump { forward: true });
-        wait(&p, |s| (s.decks[0].position - 4.0).abs() < 0.01);
-        run(DeckCmd::Jump { forward: false });
-        wait(&p, |s| s.decks[0].position.abs() < 0.01);
-
-        // Not looping: ½ steps the next loop's size down; the loop button uses it.
-        run(DeckCmd::ScaleLoop(0.5));
-        assert_eq!(p.lock().unwrap().session(a).loop_size, 2.0);
-        run(DeckCmd::LoopButton);
-        let s = wait(&p, |s| s.decks[0].loop_active);
-        assert_eq!(s.decks[0].loop_out, Some(1.0), "2 beats");
-        // Looping: ×2 doubles the loop itself, and the size shown with it; the button
-        // ends it, and the next loop is the new size.
-        run(DeckCmd::ScaleLoop(2.0));
-        wait(&p, |s| s.decks[0].loop_out == Some(2.0));
-        assert_eq!(p.lock().unwrap().session(a).loop_size, 4.0);
-        run(DeckCmd::LoopButton);
-        wait(&p, |s| !s.decks[0].loop_active);
-        run(DeckCmd::LoopButton);
-        let s = wait(&p, |s| s.decks[0].loop_active);
-        let (i, o) = (s.decks[0].loop_in.unwrap(), s.decks[0].loop_out.unwrap());
-        assert!((o - i - 2.0).abs() < 1e-6, "4 beats: {i}..{o}");
-        run(DeckCmd::LoopButton);
-        wait(&p, |s| !s.decks[0].loop_active);
-
-        run(DeckCmd::SeekFraction(0.5));
-        wait(&p, |s| (s.decks[0].position - 15.0).abs() < 0.01);
-    }
-
-    #[test]
-    fn ui_commands_come_back() {
-        let (p, store) = (running(), store("dispatch-ui"));
-        let a = DeckId::new(1).unwrap();
-        for c in [
-            Command::View(ViewCmd::Browse(1)),
-            Command::Deck(a, DeckCmd::Load(5)),
-            Command::Preview(PreviewCmd::Stop(5)),
-        ] {
-            assert!(dispatch(&p, &store, c).unwrap().is_some());
-        }
-        assert!(dispatch(&p, &store, Command::Undo).unwrap().is_some());
-        let toggle = Command::from((a, EngineCmd::Keylock(Set::Toggle)));
-        assert!(dispatch(&p, &store, toggle).unwrap().is_none());
-        wait(&p, |s| s.decks[1].keylock);
-    }
-}
-
 impl From<LibraryCmd> for Command {
     fn from(c: LibraryCmd) -> Command {
         Command::Library(c)
@@ -625,5 +558,77 @@ impl From<ViewCmd> for Command {
 impl From<AppCmd> for Command {
     fn from(c: AppCmd) -> Command {
         Command::App(c)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::core::player::testing::{put_on, running, wait};
+    use crate::core::store::FILE_NAME;
+
+    fn store(name: &str) -> Store {
+        let dir = std::env::temp_dir().join(format!("earshot-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        Store::open(&dir.join(FILE_NAME), Arc::new(|_| {})).unwrap()
+    }
+
+    #[test]
+    fn deck_commands_use_the_sessions_sizes() {
+        let (p, store) = (running(), store("dispatch"));
+        let a = DeckId::new(0).unwrap();
+        put_on(&p, a, 1);
+        let run = |c: DeckCmd| dispatch(&p, &store, Command::Deck(a, c)).unwrap();
+        wait(&p, |s| s.decks[0].track_id == Some(1));
+
+        // Jumps move by the session's step (the fallback grid is 0.5 s a beat).
+        assert!(run(DeckCmd::SetJumpSize(8.0)).is_none());
+        run(DeckCmd::Jump { forward: true });
+        wait(&p, |s| (s.decks[0].position - 4.0).abs() < 0.01);
+        run(DeckCmd::Jump { forward: false });
+        wait(&p, |s| s.decks[0].position.abs() < 0.01);
+
+        // Not looping: ½ steps the next loop's size down; the loop button uses it.
+        run(DeckCmd::ScaleLoop(0.5));
+        assert_eq!(p.lock().unwrap().session(a).loop_size, 2.0);
+        run(DeckCmd::LoopButton);
+        let s = wait(&p, |s| s.decks[0].loop_active);
+        assert_eq!(s.decks[0].loop_out, Some(1.0), "2 beats");
+        // Looping: ×2 doubles the loop itself, and the size shown with it; the button
+        // ends it, and the next loop is the new size.
+        run(DeckCmd::ScaleLoop(2.0));
+        wait(&p, |s| s.decks[0].loop_out == Some(2.0));
+        assert_eq!(p.lock().unwrap().session(a).loop_size, 4.0);
+        run(DeckCmd::LoopButton);
+        wait(&p, |s| !s.decks[0].loop_active);
+        run(DeckCmd::LoopButton);
+        let s = wait(&p, |s| s.decks[0].loop_active);
+        let (i, o) = (s.decks[0].loop_in.unwrap(), s.decks[0].loop_out.unwrap());
+        assert!((o - i - 2.0).abs() < 1e-6, "4 beats: {i}..{o}");
+        run(DeckCmd::LoopButton);
+        wait(&p, |s| !s.decks[0].loop_active);
+
+        run(DeckCmd::SeekFraction(0.5));
+        wait(&p, |s| (s.decks[0].position - 15.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn ui_commands_come_back() {
+        let (p, store) = (running(), store("dispatch-ui"));
+        let a = DeckId::new(1).unwrap();
+        for c in [
+            Command::View(ViewCmd::Browse(1)),
+            Command::Deck(a, DeckCmd::Load(5)),
+            Command::Preview(PreviewCmd::Stop(5)),
+        ] {
+            assert!(dispatch(&p, &store, c).unwrap().is_some());
+        }
+        assert!(dispatch(&p, &store, Command::Undo).unwrap().is_some());
+        let toggle = Command::from((a, EngineCmd::Keylock(Set::Toggle)));
+        assert!(dispatch(&p, &store, toggle).unwrap().is_none());
+        wait(&p, |s| s.decks[1].keylock);
     }
 }

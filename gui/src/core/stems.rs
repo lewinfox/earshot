@@ -190,8 +190,11 @@ pub type StemsSink = Arc<dyn Fn(StemsEvent) + Send + Sync>;
 /// Each stem's waveform (all four, "other" included), as the decks have theirs.
 pub struct StemWaves {
     /// `waveform::summarise` and `waveform::detail` per stem.
-    pub waves: [(Arc<Vec<u8>>, Arc<Vec<u8>>); engine_stems::COUNT],
+    pub waves: [StemWave; engine_stems::COUNT],
 }
+
+/// One stem's `waveform::summarise` and `waveform::detail`.
+pub type StemWave = (Arc<Vec<u8>>, Arc<Vec<u8>>);
 
 // ---- loading onto a deck -------------------------------------------------------------
 

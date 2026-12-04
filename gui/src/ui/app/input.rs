@@ -123,7 +123,7 @@ mod tests {
                 repeat: false,
                 modifiers: egui::Modifiers::NONE,
             });
-            let out = ctx.run(input, |ctx| super::full_screen_key(ctx));
+            let out = ctx.run(input, super::full_screen_key);
             out.viewport_output[&egui::ViewportId::ROOT]
                 .commands
                 .clone()

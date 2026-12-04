@@ -114,7 +114,10 @@ impl EarshotApp {
                 // Another library's track (not imported) by its file; earshot's own
                 // from the Store.
                 let file = match self.lib.store.outside.get(id) {
-                    Some(t) => Ok(t.file),
+                    Some(t) => t.file.ok_or_else(|| match &t.stream {
+                        Some(s) => format!("that's a {} track: there's no file to play", s.name()),
+                        None => "that track's file isn't on this computer".into(),
+                    }),
                     None => (self.lib.store.reader.track_path(id)).map_err(|e| e.to_string()),
                 };
                 match file {
