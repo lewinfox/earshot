@@ -22,6 +22,8 @@ const KNOB: f32 = 16.0;
 /// What the effect's on, and the on button.
 const TARGET_W: f32 = 44.0;
 const ON_W: f32 = 32.0;
+/// The FX CUE button.
+const CUE_W: f32 = 30.0;
 /// The TAP button, wide enough for "TAP 124".
 const TAP_W: f32 = 48.0;
 /// The ◀ and ▶ buttons, and the length between them.
@@ -200,6 +202,18 @@ fn unit_row(
         )
         .on_hover_text("Effect on / off. An echo's repeats ring on after it's off");
     press(ui, &r, FxControl::On, out);
+    let r = ui
+        .add_sized(
+            vec2(CUE_W, H),
+            HwButton::new("CUE", colour, vec2(CUE_W, H))
+                .font(9.0)
+                .lit(state.cue),
+        )
+        .on_hover_text(
+            "Hear the effect in the headphones. With the effect off, only the headphones \
+             hear it: try it before it goes on the mix",
+        );
+    press(ui, &r, FxControl::Cue, out);
 
     // The release: what rings out, and the button that releases.
     let mut release = state.release;

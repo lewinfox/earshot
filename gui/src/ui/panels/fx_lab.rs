@@ -97,9 +97,19 @@ impl Role {
     }
 }
 
+/// The lab's tabs: the editor, or the library (to load songs to try effects on).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LabTab {
+    #[default]
+    Lab,
+    Library,
+}
+
 /// The lab's state: the draft, what's picked, and what the engine was last sent.
 #[derive(Default)]
 pub struct FxLabUi {
+    /// The tab showing.
+    pub tab: LabTab,
     /// The saved effect being edited (`None`: a new one, not saved yet).
     key: Option<String>,
     /// The effect as edited.
@@ -586,6 +596,17 @@ impl FxLabUi {
                 {
                     cx.send(Command::Fx(UNIT, FxCmd::Enabled(Set::from_bool(on))));
                 }
+                let mut cue = state.cue;
+                if ui
+                    .toggle_value(&mut cue, "Headphones")
+                    .on_hover_text(
+                        "FX CUE: hear the effect in the headphones. With the unit off, \
+                         only the headphones hear it and the mix stays as it is",
+                    )
+                    .changed()
+                {
+                    cx.send(Command::Fx(UNIT, FxCmd::Cue(Set::from_bool(cue))));
+                }
                 let mut level = state.level;
                 if ui
                     .add(egui::Slider::new(&mut level, 0.0..=1.0).text("Knob"))
@@ -621,8 +642,10 @@ impl FxLabUi {
             });
             ui.label(
                 RichText::new(
-                    "Effect unit 1 plays the draft as you edit it: play a track, turn the \
-                     unit on, and every change is heard at once.",
+                    "Effect unit 1 plays the draft as you edit it: load a song (the Library \
+                     tab), play it, and turn the unit on (the mix hears it) or \
+                     Headphones (only the headphones do, until it's on). Every change is \
+                     heard at once.",
                 )
                 .small()
                 .color(THEME.muted),

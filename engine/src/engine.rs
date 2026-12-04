@@ -976,8 +976,14 @@ pub struct Renderer {
     master_chain: MasterChain,
     /// Each channel after its fader and crossfader, where the effect units go.
     post: [Vec<f32>; MAX_DECKS],
+    /// Each deck's fader gain (with the crossfader), frame by frame, this block.
+    fader_gain: [Vec<f32>; MAX_DECKS],
     /// The headphone cue bus (before the head mix).
     cue: Vec<f32>,
+    /// FX CUE: each unit's effect on its target, for the headphones.
+    fx_cue: [Vec<f32>; FX_UNITS],
+    /// What FX CUE adds to the headphones' cue side, this block.
+    fx_phones: Vec<f32>,
     /// The crossfader's left and right gains, per frame of the block.
     xf_frames: Vec<[f32; 2]>,
     fx: [FxUnit; FX_UNITS],
@@ -1095,7 +1101,10 @@ impl Renderer {
             sampler: Sampler::new(sr),
             master_chain: MasterChain::new(sr),
             post: std::array::from_fn(|_| vec![0.0; MAX_BLOCK * 2]),
+            fader_gain: std::array::from_fn(|_| vec![0.0; MAX_BLOCK]),
             cue: vec![0.0; MAX_BLOCK * 2],
+            fx_cue: std::array::from_fn(|_| vec![0.0; MAX_BLOCK * 2]),
+            fx_phones: vec![0.0; MAX_BLOCK * 2],
             xf_frames: vec![[0.0; 2]; MAX_BLOCK],
             fx: std::array::from_fn(|u| FxUnit::new(sr, FxUnitState::default_for(u))),
             fx_spb: [60.0 / FALLBACK_BPM; FX_UNITS],
@@ -1351,11 +1360,22 @@ impl Renderer {
                 self.xf_gain[1].next(k) as f32,
             ];
         }
+        // A deck with an effect cued on it is heard in the headphones through the
+        // effect, not as it is.
+        let fx_cued = |d: usize| {
+            self.fx.iter().any(|u| {
+                let s = u.state();
+                s.cue && s.target == FxTarget::Deck(DeckId::new(d).expect("a deck"))
+            })
+        };
+        let fx_cued: [bool; MAX_DECKS] = std::array::from_fn(|d| d < live && fx_cued(d));
         let cue = &mut self.cue[..n * 2];
         cue.fill(0.0);
         for d in slots(live) {
             let (ch, buf) = (&mut self.channels[d], &self.deck_buf[d][..n * 2]);
             let post = &mut self.post[d][..n * 2];
+            let gains = &mut self.fader_gain[d];
+            let to_cue = ch.pfl && !fx_cued[d];
             for f in 0..n {
                 let v = ch.fader.next(k) as f32;
                 let xf = self.xf_frames[f];
@@ -1366,23 +1386,47 @@ impl Renderer {
                         XfSide::Right => xf[1],
                         XfSide::Thru => 1.0,
                     };
+                gains[f] = g;
                 for c in 0..2 {
                     let s = buf[2 * f + c];
                     post[2 * f + c] = s * g;
-                    if ch.pfl {
+                    if to_cue {
                         cue[2 * f + c] += s;
                     }
                 }
             }
         }
 
-        // Effect units on channels, after the fader so an echo rings on after it.
+        // Effect units on channels, after the fader so an echo rings on after it. With
+        // FX CUE the effect runs on the channel before its fader, for the headphones,
+        // and the mix (if the unit's on) has that through the fader.
         let clocks: [Option<BeatClock>; FX_UNITS] = std::array::from_fn(|u| self.fx_clock(u, n));
+        let phones = &mut self.fx_phones[..n * 2];
+        phones.fill(0.0);
         for (u, clock) in clocks.iter().enumerate() {
-            if let (FxTarget::Deck(id), Some(clock)) = (self.fx[u].state().target, clock)
-                && id.index() < live
-            {
-                self.fx[u].process(&mut self.post[id.index()][..n * 2], clock);
+            let s = self.fx[u].state();
+            let (FxTarget::Deck(id), Some(clock)) = (s.target, clock) else {
+                continue;
+            };
+            let d = id.index();
+            if d >= live {
+                continue;
+            }
+            if s.cue {
+                let wet = &mut self.fx_cue[u][..n * 2];
+                wet.copy_from_slice(&self.deck_buf[d][..n * 2]);
+                self.fx[u].process(wet, clock);
+                for (i, w) in wet.iter().enumerate() {
+                    phones[i] += 0.8 * w;
+                }
+                if s.enabled {
+                    let post = &mut self.post[d][..n * 2];
+                    for (i, p) in post.iter_mut().enumerate() {
+                        *p = wet[i] * self.fader_gain[d][i / 2];
+                    }
+                }
+            } else {
+                self.fx[u].process(&mut self.post[d][..n * 2], clock);
             }
         }
 
@@ -1400,13 +1444,33 @@ impl Renderer {
         // in the headphones wherever the master is.
         self.sampler.render(&mut self.master[..n * 2], n);
         for (u, clock) in clocks.iter().enumerate() {
-            if let (FxTarget::Master, Some(clock)) = (self.fx[u].state().target, clock) {
-                self.fx[u].process(&mut self.master[..n * 2], clock);
+            let s = self.fx[u].state();
+            if let (FxTarget::Master, Some(clock)) = (s.target, clock) {
+                if s.cue {
+                    // On a copy, for the headphones; the mix has it only if it's on.
+                    let wet = &mut self.fx_cue[u][..n * 2];
+                    wet.copy_from_slice(&self.master[..n * 2]);
+                    self.fx[u].process(wet, clock);
+                    for (p, w) in self.fx_phones[..n * 2].iter_mut().zip(wet.iter()) {
+                        *p += w;
+                    }
+                    if s.enabled {
+                        self.master[..n * 2].copy_from_slice(wet);
+                    }
+                } else {
+                    self.fx[u].process(&mut self.master[..n * 2], clock);
+                }
             }
             if let Some(old) = self.fx[u].take_garbage() {
                 self.trash(Garbage::Fx(old));
             }
         }
+        let any_fx_cue = self.fx.iter().any(|u| u.state().cue);
+        // The master through a cued effect takes the master's place on the cue side.
+        let master_fx_cued = self
+            .fx
+            .iter()
+            .any(|u| u.state().cue && u.state().target == FxTarget::Master);
         for f in 0..n {
             let head = self.head_gain.next(k) as f32;
             // As on a DJ mixer: the cue side is the cued channels, plus the master with
@@ -1416,18 +1480,18 @@ impl Renderer {
             let mix = self.head_mix.next(k).clamp(0.0, 1.0);
             let angle = mix * std::f64::consts::FRAC_PI_2;
             let (to_cue, to_master) = (angle.cos() as f32, angle.sin() as f32);
-            let cued = any_pfl || self.master_cue;
+            let cued = any_pfl || self.master_cue || any_fx_cue;
             for c in 0..2 {
                 let m = self.master[2 * f + c];
                 let mut cue = if any_pfl {
                     0.8 * self.cue[2 * f + c]
                 } else {
                     0.0
-                };
+                } + self.fx_phones[2 * f + c];
                 let heard = if self.phones_cue_only {
                     cue
                 } else {
-                    if self.master_cue {
+                    if self.master_cue && !master_fx_cued {
                         cue += m;
                     }
                     if cued {
@@ -2440,6 +2504,68 @@ mod tests {
             assert!(at(beat + 0.12) > 0.1, "open after the beat at {beat}");
             assert!(at(beat + 0.37) < 1e-3, "cut in the second half at {beat}");
         }
+    }
+
+    /// FX CUE: with the unit off, only the headphones hear the effect (here Trans,
+    /// cutting the second half of each beat) and the master plays on as it is; with
+    /// it on as well, both do.
+    #[test]
+    fn fx_cue_puts_the_effect_in_the_headphones() {
+        use crate::fx::FxCmd;
+        let mut rig = fx_rig("trans");
+        rig.master(MasterParam::HeadMix, 0.0); // the cue side only
+        rig.send(Command::Fx {
+            unit: 0,
+            cmd: FxCmd::Cue(Set::On),
+        });
+        rig.run(0.2);
+        // Both outputs, a block at a time: master left and phones left.
+        let both = |rig: &mut Rig, seconds: f64| {
+            let (mut m, mut p) = (vec![], vec![]);
+            for _ in 0..(seconds * SR as f64 / 256.0) as usize {
+                rig.r.process(&mut rig.out, 4);
+                for f in rig.out.chunks_exact(4) {
+                    m.push(f[0]);
+                    p.push(f[2]);
+                }
+            }
+            m.into_iter().zip(p).collect::<Vec<(f32, f32)>>()
+        };
+        let start = rig.pos(0);
+        let sr = SR as f64;
+        let check = |out: &[(f32, f32)], start: f64, master_cut: bool| {
+            let at = |t: f64, phones: bool| {
+                let i = ((t - start) * sr) as usize;
+                let w = &out[i - 200..i + 200];
+                w.iter()
+                    .map(|(m, p)| if phones { p.abs() } else { m.abs() })
+                    .fold(0.0, f32::max)
+            };
+            let first = (start / 0.5).ceil() * 0.5;
+            for k in 0..2 {
+                let beat = first + k as f64 * 0.5;
+                assert!(at(beat + 0.12, true) > 0.1, "phones open at {beat}");
+                assert!(at(beat + 0.37, true) < 1e-3, "phones cut at {beat}");
+                assert!(at(beat + 0.12, false) > 0.1, "master plays at {beat}");
+                let m = at(beat + 0.37, false);
+                if master_cut {
+                    assert!(m < 1e-3, "master cut at {beat}: {m}");
+                } else {
+                    assert!(m > 0.1, "master not cut at {beat}: {m}");
+                }
+            }
+        };
+        let out = both(&mut rig, 1.5);
+        check(&out, start, false);
+        rig.send(Command::Fx {
+            unit: 0,
+            cmd: FxCmd::Enabled(Set::On),
+        });
+        rig.run(0.2);
+        let start = rig.pos(0);
+        let out = both(&mut rig, 1.5);
+        check(&out, start, true);
+        assert!(rig.snap().mixer.fx[0].cue);
     }
 
     /// Run for `seconds`, keeping the master's left channel.

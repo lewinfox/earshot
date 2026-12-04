@@ -124,6 +124,7 @@ pub fn light(control: Control, arg: Option<f64>, snap: &EngineSnapshot, pads: &A
                 // shows it steady at 00; Mixxx sends the same to its SHIFT message
                 // (Release FX), so it doesn't change while SHIFT is held.
                 FxControl::On | FxControl::Release => on(fx.enabled),
+                FxControl::Cue => on(fx.cue),
                 FxControl::TargetDeck(d) => {
                     on(matches!(fx.target, FxTarget::Deck(t) if t.index() == d as usize))
                 }
@@ -192,6 +193,7 @@ fn own_light(control: Control, snap: &EngineSnapshot, pads: &AllPads) -> bool {
         Control::Fx(_, c) => matches!(
             c,
             FxControl::On
+                | FxControl::Cue
                 | FxControl::Release
                 | FxControl::TargetDeck(_)
                 | FxControl::TargetMaster

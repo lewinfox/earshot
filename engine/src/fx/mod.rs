@@ -128,6 +128,10 @@ pub struct FxUnitState {
     /// The tempo tapped in (Pioneer's BPM tap mode): the unit runs on it instead of
     /// following its target. `None`: it follows the target (BPM auto mode).
     pub tap_bpm: Option<f64>,
+    /// FX CUE: the effect is heard in the headphones, on its target as cued there
+    /// (before the fader). With the unit off, only the headphones hear it: an effect
+    /// tried out before it goes on the mix.
+    pub cue: bool,
 }
 
 impl FxUnitState {
@@ -141,6 +145,7 @@ impl FxUnitState {
             target: DeckId::new(unit).map_or(FxTarget::Master, FxTarget::Deck),
             release: FxRelease::Echo,
             tap_bpm: None,
+            cue: false,
         }
     }
 }
@@ -156,6 +161,8 @@ impl Default for FxUnitState {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum FxCmd {
     Enabled(Set),
+    /// FX CUE: the effect in the headphones ([`FxUnitState::cue`]).
+    Cue(Set),
     /// Clamped to the effect's length range (within [`MIN_BEATS`]..[`MAX_BEATS`]).
     Beats(f64),
     /// Clamped to 0..1.

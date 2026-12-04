@@ -3643,4 +3643,27 @@ fn the_fx_lab_builds_plays_and_saves_an_effect() {
     let file = app.effects.dir().unwrap().join("echo-copy.json");
     let back = earshot_engine::Patch::from_json(&std::fs::read_to_string(file).unwrap()).unwrap();
     assert_eq!(back, e.patch);
+    // Headphones: FX CUE, from the lab's strip (scrolled back to the top).
+    let unit = |a: &EarshotApp| a.frame.snap.as_ref().unwrap().mixer.fx[0];
+    h.get_by_label("Headphones").scroll_to_me();
+    steps(&mut h, 3);
+    h.get_by_label("Headphones").click();
+    settle_until(&mut h, |a| unit(a).cue && !unit(a).enabled);
+    // And the FX CUE control (the top bar's CUE, a controller's button).
+    let cmd = crate::core::bus::Control::Fx(0, crate::core::bus::FxControl::Cue).command(1.0);
+    h.state_mut().dispatch(cmd.unwrap());
+    settle_until(&mut h, |a| !unit(a).cue);
+    // The Library tab: the songs, to load and try effects on; the editor's gone.
+    let title = h.state().index.tracks()[0].title.clone();
+    h.get_by_label("Library").click();
+    steps(&mut h, 3);
+    assert!(h.query_by_label("Add block").is_none());
+    render(&mut h, "fx_lab_library");
+    assert!(
+        h.query_all_by_label_contains(&title).count() > 0,
+        "{title} listed"
+    );
+    h.get_by_label("Lab").click();
+    steps(&mut h, 3);
+    assert!(h.query_by_label("Add block").is_some());
 }

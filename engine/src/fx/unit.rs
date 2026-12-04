@@ -73,7 +73,14 @@ impl FxUnit {
             Some(b) => FxCmd::TapBpm(b),
             None => FxCmd::TempoAuto,
         });
+        self.apply(FxCmd::Cue(Set::from_bool(s.cue)));
         self.apply(FxCmd::Enabled(Set::from_bool(s.enabled)));
+    }
+
+    /// Whether the effect is running for anyone: the mix (on) or the headphones
+    /// (FX CUE).
+    fn running(s: &FxUnitState) -> bool {
+        s.enabled || s.cue
     }
 
     /// Run `program` from now on. The same chain of blocks (an edit of the same
@@ -90,10 +97,10 @@ impl FxUnit {
             range.clamp(self.state.beats)
         };
         program.set_knob(self.state.level);
-        program.set_on(self.state.enabled);
+        program.set_on(Self::running(&self.state));
         if program.same_shape(&self.program) {
             program.absorb(&mut self.program);
-            program.set_on(self.state.enabled);
+            program.set_on(Self::running(&self.state));
             return Some(std::mem::replace(&mut self.program, program));
         }
         let mut old = std::mem::replace(&mut self.program, program);
@@ -114,10 +121,17 @@ impl FxUnit {
         let s = &mut self.state;
         match cmd {
             FxCmd::Enabled(set) => {
-                let was = s.enabled;
+                let was = Self::running(s);
                 s.enabled = set.apply(s.enabled);
                 // Each time it comes on it starts afresh (a roll catches again).
-                if s.enabled && !was {
+                if Self::running(s) && !was {
+                    self.program.retrigger();
+                }
+            }
+            FxCmd::Cue(set) => {
+                let was = Self::running(s);
+                s.cue = set.apply(s.cue);
+                if Self::running(s) && !was {
                     self.program.retrigger();
                 }
             }
@@ -172,7 +186,7 @@ impl FxUnit {
         if let Some(f) = &mut self.fading {
             f.set_knob(s.level);
         }
-        self.program.set_on(s.enabled);
+        self.program.set_on(Self::running(&s));
         // Turned back on: the release is over.
         if s.enabled {
             self.releasing = 0;
@@ -182,7 +196,7 @@ impl FxUnit {
 
     /// Whether it's doing anything (on, or a tail still ringing).
     pub fn busy(&self) -> bool {
-        self.state.enabled
+        Self::running(&self.state)
             || self.releasing > 0
             || self.program.busy()
             || self.release.busy()
