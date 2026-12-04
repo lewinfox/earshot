@@ -1065,19 +1065,18 @@ fn the_effect_unit_is_in_the_top_bar() {
     h.state_mut().dispatch(ViewCmd::ShowMixer(false).into());
     steps(&mut h, 3);
     assert!(fx(&h), "not with the mixer");
-    let kind = |a: &EarshotApp| a.frame.snap.as_ref().unwrap().mixer.fx[0].kind;
-    let next = earshot_engine::FxKind::ALL
-        .into_iter()
-        .find(|k| *k != kind(h.state()))
-        .unwrap();
+    let program = |a: &EarshotApp| a.frame.snap.as_ref().unwrap().mixer.fx[0].program;
+    let name = |a: &EarshotApp| a.effects.by_program(program(a)).unwrap().patch.name.clone();
+    assert_eq!(name(h.state()), "Echo");
     // The effect's dropdown is the first (the release's is after it).
-    h.query_all_by_value(kind(h.state()).name())
-        .next()
-        .unwrap()
-        .click();
+    h.query_all_by_value("Echo").next().unwrap().click();
     steps(&mut h, 3);
-    h.get_by_label(next.name()).click();
-    settle_until(&mut h, |a| kind(a) == next);
+    h.get_by_label("Trans").click();
+    settle_until(&mut h, |a| name(a) == "Trans");
+    // A controller's next effect steps round the list.
+    h.state_mut()
+        .dispatch(Command::FxEffect(0, crate::core::effects::Pick::Prev));
+    settle_until(&mut h, |a| name(a) == "Echo");
     // On, then released: off, and the release echo rings.
     let unit = |a: &EarshotApp| a.frame.snap.as_ref().unwrap().mixer.fx[0];
     h.get_by_label("ON").click();

@@ -32,6 +32,8 @@ pub enum Command {
     Param(ParamId, f64),
     /// An effect unit (0-based).
     Fx(usize, FxCmd),
+    /// Which effect an effect unit runs (the UI builds it and hands it to the engine).
+    FxEffect(usize, super::effects::Pick),
     Mixer(MixerCmd),
     Audio(AudioCmd),
     /// The headphone preview of a library track.

@@ -142,6 +142,7 @@ pub enum Garbage {
     Stems(Arc<StemAudio>),
     Audio(Arc<TrackAudio>),
     State(Box<EngineState>),
+    Fx(Box<crate::fx::Program>),
 }
 
 /// The app's ends of the engine's rings.
@@ -1402,6 +1403,9 @@ impl Renderer {
             if let (FxTarget::Master, Some(clock)) = (self.fx[u].state().target, clock) {
                 self.fx[u].process(&mut self.master[..n * 2], clock);
             }
+            if let Some(old) = self.fx[u].take_garbage() {
+                self.trash(Garbage::Fx(old));
+            }
         }
         for f in 0..n {
             let head = self.head_gain.next(k) as f32;
@@ -1806,6 +1810,14 @@ impl Renderer {
             }
             Command::Preview(p) => self.preview_cmd(p),
             Command::Fx { unit, cmd } => self.fx_cmd(unit, cmd),
+            Command::FxProgram { unit, program } => match self.fx.get_mut(unit) {
+                Some(u) => {
+                    if let Some(old) = u.load(program) {
+                        self.trash(Garbage::Fx(old));
+                    }
+                }
+                None => self.trash(Garbage::Fx(program)),
+            },
             Command::Sampler(cmd) => {
                 if let Some(old) = self.sampler.apply(cmd) {
                     self.trash(Garbage::Audio(old));
@@ -2220,7 +2232,7 @@ mod tests {
 
     /// A playing deck A of steady tone at full fader, with effect unit 1 (on deck A)
     /// set to `kind`.
-    fn fx_rig(kind: crate::fx::FxKind) -> Rig {
+    fn fx_rig(effect: &str) -> Rig {
         use crate::fx::FxCmd;
         let mut rig = Rig::new();
         // Deck 1 at full level with the crossfader in the middle, so the tone's level
@@ -2231,9 +2243,16 @@ mod tests {
         });
         rig.channel(0, ChannelParam::Volume, 1.0);
         rig.deck(0, DeckCmd::Play(Set::On));
+        let patch = crate::fx::factory::get(effect).unwrap();
+        let id = crate::fx::factory::program_id(&crate::fx::factory::key(effect));
+        let program = crate::fx::Program::new(&patch, SR as f64, &Default::default(), id, 1.0);
+        rig.send(Command::FxProgram {
+            unit: 0,
+            program: Box::new(program.unwrap()),
+        });
         rig.send(Command::Fx {
             unit: 0,
-            cmd: FxCmd::Kind(kind),
+            cmd: FxCmd::Beats(1.0),
         });
         rig.send(Command::Fx {
             unit: 0,
@@ -2246,8 +2265,8 @@ mod tests {
     /// the deck's tempo; AUTO goes back to the deck's.
     #[test]
     fn a_tapped_tempo_replaces_the_decks() {
-        use crate::fx::{FxCmd, FxKind};
-        let mut rig = fx_rig(FxKind::Trans);
+        use crate::fx::FxCmd;
+        let mut rig = fx_rig("trans");
         rig.run(0.5);
         let spb = |rig: &mut Rig| rig.r.fx_clock(0, 256).unwrap().secs_per_beat;
         // The test track has no grid: the deck runs at the fallback tempo.
@@ -2273,16 +2292,16 @@ mod tests {
 
     #[test]
     fn an_echo_rings_on_after_the_fader_comes_down() {
-        use crate::fx::{FxCmd, FxKind};
+        use crate::fx::FxCmd;
         // Without the echo, the fader down is silence.
-        let mut rig = fx_rig(FxKind::Echo);
+        let mut rig = fx_rig("echo");
         rig.run(1.0);
         rig.channel(0, ChannelParam::Volume, 0.0);
         rig.run(0.05);
         assert!(peak(&record(&mut rig, 0.3)) < 1e-4);
 
         // With it on, the repeats go on.
-        let mut rig = fx_rig(FxKind::Echo);
+        let mut rig = fx_rig("echo");
         rig.send(Command::Fx {
             unit: 0,
             cmd: FxCmd::Enabled(Set::On),
@@ -2301,7 +2320,7 @@ mod tests {
     #[test]
     fn a_pad_effect_is_on_while_its_pad_is_held() {
         use crate::pad_fx::{PadFx, PadFxKind};
-        let mut rig = fx_rig(crate::fx::FxKind::Echo);
+        let mut rig = fx_rig("echo");
         rig.run(0.5);
         assert_eq!(rig.snap().decks[0].pad_fx, None);
         // One beat, at the fallback 120 BPM: stopped half a second on.
@@ -2334,7 +2353,7 @@ mod tests {
     #[test]
     fn a_pad_echo_rings_out_before_the_fader() {
         use crate::pad_fx::{PadFx, PadFxKind};
-        let mut rig = fx_rig(crate::fx::FxKind::Echo);
+        let mut rig = fx_rig("echo");
         rig.deck(0, DeckCmd::PadFx(Some(PadFx::new(PadFxKind::Echo, 0.5))));
         rig.run(1.0);
         rig.deck(0, DeckCmd::PadFx(None));
@@ -2394,10 +2413,10 @@ mod tests {
 
     #[test]
     fn trans_cuts_in_time_with_the_deck() {
-        use crate::fx::{FxCmd, FxKind, FxTarget};
+        use crate::fx::{FxCmd, FxTarget};
         // No grid: the deck counts beats at 120 BPM from the start, so a 1-beat Trans
         // is open for the first quarter second of each half second, cut for the next.
-        let mut rig = fx_rig(FxKind::Trans);
+        let mut rig = fx_rig("trans");
         rig.send(Command::Fx {
             unit: 0,
             cmd: FxCmd::Enabled(Set::On),

@@ -23,6 +23,7 @@ use earshot_engine::{
 };
 
 use super::command::{AppCmd, Command, DeckCmd, MixerCmd, ViewCmd};
+use super::effects::Pick;
 use super::player::GridOp;
 use super::sampler::SamplerCmd;
 use super::view::PadMode;
@@ -526,8 +527,8 @@ impl FxControl {
             FxControl::On => fx(FxCmd::Enabled(Set::Toggle)),
             FxControl::BeatsDown => fx(FxCmd::BeatsStep(-1)),
             FxControl::BeatsUp => fx(FxCmd::BeatsStep(1)),
-            FxControl::Next => fx(FxCmd::NextKind),
-            FxControl::Prev => fx(FxCmd::PrevKind),
+            FxControl::Next => Some(Command::FxEffect(unit, Pick::Next)),
+            FxControl::Prev => Some(Command::FxEffect(unit, Pick::Prev)),
             FxControl::Target => fx(FxCmd::NextTarget),
             FxControl::TargetDeck(d) => fx(FxCmd::Target(FxTarget::Deck(DeckId::new(d as usize)?))),
             FxControl::TargetMaster => fx(FxCmd::Target(FxTarget::Master)),

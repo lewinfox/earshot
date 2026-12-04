@@ -6,12 +6,13 @@
 //! Like the mixer, every control is bound to its entry in the control registry, so
 //! keyboard and MIDI moves show here.
 
-use earshot_engine::{EngineSnapshot, FX_UNITS, FxCmd, FxKind, FxRelease, FxTarget, FxUnitState};
+use earshot_engine::{EngineSnapshot, FX_UNITS, FxCmd, FxRelease, FxTarget, FxUnitState};
 use egui::{Response, RichText, Ui, vec2};
 
 use super::mixer::bound;
 use crate::core::bus::{Control, FxControl, deck_letter};
 use crate::core::command::Command;
+use crate::core::effects::{Effects, Pick};
 use crate::ui::theme::THEME;
 use crate::ui::widgets::{HwButton, Knob, held};
 
@@ -37,16 +38,76 @@ fn fmt_beats(b: f64) -> String {
 }
 
 /// Every effect unit's row, side by side.
-pub fn show(ui: &mut Ui, shared: Option<&EngineSnapshot>, out: &mut Vec<Command>) {
+pub fn show(
+    ui: &mut Ui,
+    shared: Option<&EngineSnapshot>,
+    effects: &Effects,
+    out: &mut Vec<Command>,
+) {
     for unit in 0..FX_UNITS {
         if unit > 0 {
             ui.add_space(16.0);
         }
-        unit_row(ui, shared, unit, out);
+        unit_row(ui, shared, effects, unit, out);
     }
 }
 
-fn unit_row(ui: &mut Ui, shared: Option<&EngineSnapshot>, unit: usize, out: &mut Vec<Command>) {
+/// The effect picker: every effect, earshot's first, then the user's. Returns the
+/// key of the one picked.
+pub fn effect_menu(
+    ui: &mut Ui,
+    id: impl std::hash::Hash,
+    effects: &Effects,
+    program: u32,
+    width: f32,
+) -> Option<String> {
+    let current = effects.by_program(program);
+    let name = current.map_or("?", |e| e.patch.name.as_str());
+    let mut picked = None;
+    egui::ComboBox::from_id_salt(id)
+        .selected_text(name)
+        .width(width)
+        .show_ui(ui, |ui| {
+            let mut mine = false;
+            for e in effects.list() {
+                if !e.factory && !mine {
+                    mine = true;
+                    ui.separator();
+                }
+                let text = if e.edited {
+                    format!("{} (edited)", e.patch.name)
+                } else {
+                    e.patch.name.clone()
+                };
+                let r = ui.selectable_label(current.is_some_and(|c| c.key == e.key), text);
+                let r = if e.patch.info.is_empty() {
+                    r
+                } else {
+                    r.on_hover_text(&e.patch.info)
+                };
+                if r.clicked() {
+                    picked = Some(e.key.clone());
+                }
+            }
+        })
+        .response
+        .on_hover_text(current.map_or("The effect", |e| {
+            if e.patch.knob_info.is_empty() {
+                "The effect"
+            } else {
+                e.patch.knob_info.as_str()
+            }
+        }));
+    picked
+}
+
+fn unit_row(
+    ui: &mut Ui,
+    shared: Option<&EngineSnapshot>,
+    effects: &Effects,
+    unit: usize,
+    out: &mut Vec<Command>,
+) {
     ui.spacing_mut().item_spacing.x = 6.0;
     let state = shared.map_or(FxUnitState::default_for(unit), |s| s.mixer.fx[unit]);
     let busy = shared.is_some_and(|s| s.mixer.fx_busy[unit]);
@@ -74,24 +135,9 @@ fn unit_row(ui: &mut Ui, shared: Option<&EngineSnapshot>, unit: usize, out: &mut
         "FX".into()
     };
     ui.label(RichText::new(name).size(10.0).color(THEME.muted));
-    // The effect: pick one, and the unit steps to it (it only knows "next").
-    let mut kind = state.kind;
-    egui::ComboBox::from_id_salt(("fx-kind", unit))
-        .selected_text(state.kind.name())
-        .width(64.0)
-        .show_ui(ui, |ui| {
-            for k in FxKind::ALL {
-                ui.selectable_value(&mut kind, k, k.name());
-            }
-        })
-        .response
-        .on_hover_text("The effect");
-    if kind != state.kind {
-        let at = |k: FxKind| FxKind::ALL.iter().position(|x| *x == k).unwrap_or(0);
-        let n = FxKind::ALL.len();
-        for _ in 0..(at(kind) + n - at(state.kind)) % n {
-            out.extend(fx(FxControl::Next).command(1.0));
-        }
+    // The effect.
+    if let Some(key) = effect_menu(ui, ("fx-kind", unit), effects, state.program, 80.0) {
+        out.push(Command::FxEffect(unit, Pick::Key(key)));
     }
 
     let r = button(ui, "◀", STEP).on_hover_text("Halve effect length");

@@ -22,7 +22,7 @@
 //! thread.
 
 use crate::dsp::{self, Smoothed};
-use crate::fx::{BeatClock, Controls, Echo, MAX_BEATS, MIN_BEATS, SILENT, SWITCH_SECS, Trans};
+use crate::fx::{BeatClock, Limits, MAX_BEATS, MIN_BEATS, Program, SILENT, SWITCH_SECS, factory};
 
 /// The longest pad echo, seconds. Longer ones are cut to this.
 const ECHO_MAX_SECS: f64 = 4.0;
@@ -531,6 +531,16 @@ impl Reverb {
 
 // ---- the slot -----------------------------------------------------------------------
 
+/// Factory effect `id`, built for a pad (its delays no longer than [`ECHO_MAX_SECS`]),
+/// its knob at `level`.
+fn unit_effect(id: &str, sr: f64, level: f64) -> Box<Program> {
+    let patch = factory::get(id).expect("factory effects load");
+    let limits = Limits {
+        max_delay_secs: ECHO_MAX_SECS,
+    };
+    Box::new(Program::new(&patch, sr, &limits, 0, level).expect("and build"))
+}
+
 /// A deck's pad effect slot: the effect held now, if any, and every effect's state
 /// (an echo's tail rings on under the next pad's effect).
 pub struct PadFxSlot {
@@ -539,11 +549,10 @@ pub struct PadFxSlot {
     /// The held effect hasn't started yet: it does at the next block, which knows
     /// the tempo.
     starting: bool,
-    echo: Echo,
-    echo_c: Controls,
+    /// The effect units' own Echo and Trans (their factory effects), at a set level.
+    echo: Box<Program>,
     echo_beats: f64,
-    trans: Trans,
-    trans_c: Controls,
+    trans: Box<Program>,
     trans_beats: f64,
     sweep: Sweep,
     reverb: Reverb,
@@ -556,11 +565,9 @@ impl PadFxSlot {
             sr,
             held: None,
             starting: false,
-            echo: Echo::with_max_secs(ECHO_MAX_SECS, sr),
-            echo_c: Controls::new(ECHO_LEVEL, sr),
+            echo: unit_effect(factory::ECHO, sr, ECHO_LEVEL),
             echo_beats: 1.0,
-            trans: Trans::new(sr),
-            trans_c: Controls::new(1.0, sr),
+            trans: unit_effect(factory::TRANS, sr, 1.0),
             trans_beats: 1.0,
             sweep: Sweep::new(sr),
             reverb: Reverb::new(sr),
@@ -577,8 +584,8 @@ impl PadFxSlot {
     /// another effect is held takes its place.
     pub fn set(&mut self, fx: Option<PadFx>) {
         // Whatever was on goes off; echo and reverb ring out.
-        self.echo_c.on.target = 0.0;
-        self.trans_c.on.target = 0.0;
+        self.echo.set_on(false);
+        self.trans.set_on(false);
         self.sweep.release();
         self.reverb.release();
         self.tape.release();
@@ -587,30 +594,40 @@ impl PadFxSlot {
             ..fx
         });
         self.starting = self.held.is_some();
+        // Echo and Trans time themselves: they start straight away.
+        match self.held {
+            Some(PadFx {
+                kind: PadFxKind::Echo,
+                beats,
+            }) => {
+                self.echo_beats = beats;
+                self.echo.set_on(true);
+            }
+            Some(PadFx {
+                kind: PadFxKind::Trans,
+                beats,
+            }) => {
+                self.trans_beats = beats;
+                self.trans.set_on(true);
+            }
+            _ => {}
+        }
     }
 
     /// Whether it's doing anything: an effect held, or a tail still ringing.
     pub fn busy(&self) -> bool {
         self.held.is_some()
-            || self.echo.running
+            || self.echo.busy()
+            || self.trans.busy()
             || self.reverb.running
             || self.tape.active()
             || self.sweep.active()
-            || self.trans.gain.current != 1.0
     }
 
     fn start(&mut self, fx: PadFx, secs_per_beat: f64) {
         let secs = fx.beats * secs_per_beat;
         match fx.kind {
-            PadFxKind::Echo => {
-                self.echo_beats = fx.beats;
-                self.echo.start_at(secs * self.sr);
-                self.echo_c.on.target = 1.0;
-            }
-            PadFxKind::Trans => {
-                self.trans_beats = fx.beats;
-                self.trans_c.on.target = 1.0;
-            }
+            PadFxKind::Echo | PadFxKind::Trans => {}
             PadFxKind::LowPass => self.sweep.start(false, fx.beats),
             PadFxKind::HighPass => self.sweep.start(true, fx.beats),
             PadFxKind::Reverb => self.reverb.start(secs),
@@ -629,10 +646,8 @@ impl PadFxSlot {
         }
         self.tape.process(buf);
         self.sweep.process(buf, clock.secs_per_beat);
-        self.trans
-            .process(buf, clock, self.trans_beats, &mut self.trans_c);
-        let delay = self.echo_beats * clock.secs_per_beat * self.sr;
-        self.echo.process(buf, delay, &mut self.echo_c);
+        self.trans.process(buf, clock, self.trans_beats);
+        self.echo.process(buf, clock, self.echo_beats);
         self.reverb.process(buf);
     }
 }
@@ -747,7 +762,7 @@ mod tests {
     fn echo_repeats_on_the_beat() {
         // A click at the start, half-beat echo: the first repeat a quarter second on.
         let mut slot = press(PadFxKind::Echo, 0.5);
-        slot.echo_c.on.current = 1.0;
+        slot.echo.skip_fades();
         let out = run(&mut slot, BEAT, |f| (f == 0) as u8 as f32);
         assert!(peak(&out[11_900..12_100]) > 0.3, "a repeat");
         assert!(peak(&out[1000..11_800]) < 1e-3, "nothing before it");
@@ -873,7 +888,7 @@ mod tests {
         slot.set(Some(PadFx::new(PadFxKind::Brake, 1000.0)));
         assert_eq!(slot.held(), Some(PadFx::new(PadFxKind::Brake, MAX_BEATS)));
         run_from(&mut slot, BEAT, BEAT, tone);
-        assert_eq!(slot.trans_c.on.current, 0.0, "trans is off");
+        assert!(!slot.trans.is_on(), "trans is off");
         assert!(slot.tape.active());
         slot.set(Some(PadFx::new(PadFxKind::Echo, f64::NAN)));
         assert_eq!(slot.held(), None, "no such length: nothing held");

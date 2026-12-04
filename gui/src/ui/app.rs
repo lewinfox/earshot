@@ -148,6 +148,8 @@ pub struct EarshotApp {
     edits: edit::History,
     /// Where tracks come from (music folders, other libraries), as the Store has them.
     sources: Vec<crate::core::sources::Source>,
+    /// The effects the units can run: the factory ones and the user's.
+    effects: crate::core::effects::Effects,
     /// The USB sticks plugged in (`core::drives`), and which earshot is using.
     drives: Vec<crate::core::drives::Drive>,
     /// Each effect unit's TAP presses.
@@ -484,6 +486,7 @@ impl EarshotApp {
             history: History::default(),
             edits: edit::History::default(),
             sources: vec![],
+            effects: crate::core::effects::Effects::load(services.folders.effects()),
             drives: vec![],
             _drives_stop: drives_stop,
             fx_taps: Default::default(),
@@ -1072,10 +1075,28 @@ impl EarshotApp {
         }
     }
 
+    /// Run the effect `pick` means on effect unit `unit`.
+    fn pick_effect(&mut self, unit: usize, pick: &crate::core::effects::Pick) {
+        let running = self.frame.snap.as_ref().and_then(|s| s.mixer.fx.get(unit));
+        let program = running.map_or(
+            earshot_engine::FxUnitState::default_for(unit).program,
+            |s| s.program,
+        );
+        let Some(effect) = self.effects.pick(program, pick) else {
+            return;
+        };
+        let (id, patch) = (effect.program_id(), effect.patch.clone());
+        let loaded = self.player.lock().unwrap().load_fx(unit, id, &patch);
+        if let Err(e) = loaded {
+            self.notify(notice::Level::Warning, format!("Effect: {e}"));
+        }
+    }
+
     /// Commands about what's on screen, loads, previews and restarting audio.
     fn dispatch_ui(&mut self, cmd: Command) {
         match cmd {
             Command::View(v) => self.view_cmd(v),
+            Command::FxEffect(unit, pick) => self.pick_effect(unit, &pick),
             Command::App(AppCmd::ReconnectMidi) => self.connect_midi(),
             Command::App(AppCmd::UseController(device)) => {
                 if self.any_playing() {
@@ -1631,6 +1652,7 @@ impl EarshotApp {
             engine: &self.frame,
             theme: &THEME,
             prefs: &self.prefs,
+            effects: &self.effects,
             shell: self.shell,
             out: &mut out,
         };

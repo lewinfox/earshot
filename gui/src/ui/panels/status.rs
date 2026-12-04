@@ -658,7 +658,7 @@ fn centred_fx(ui: &mut Ui, centre: f32, width: f32, cx: &mut Cx) -> f32 {
     let at = (centre - width / 2.0).min(room.max - width).max(room.min);
     ui.add_space(at - ui.cursor().min.x);
     let start = ui.cursor().min.x;
-    super::fx::show(ui, cx.engine.snap.as_ref(), cx.out);
+    super::fx::show(ui, cx.engine.snap.as_ref(), cx.effects, cx.out);
     ui.cursor().min.x - start
 }
 

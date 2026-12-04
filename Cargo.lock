@@ -1494,6 +1494,7 @@ dependencies = [
  "libc",
  "rtrb",
  "serde",
+ "serde_json",
  "signalsmith-stretch",
  "triple_buffer",
 ]

@@ -48,6 +48,9 @@ pub struct Inner {
     pub xf_curve: XfCurve,
     /// The decks effects can go on: the ones shown (kept for audio restarts).
     pub fx_decks: usize,
+    /// Each effect unit's effect: its program number and patch (kept for audio
+    /// restarts, which build it again). `None`: the engine's default.
+    pub fx_effects: [Option<(u32, earshot_engine::Patch)>; earshot_engine::FX_UNITS],
     /// Cue a newly loaded track on its first beat, else at its start (a setting).
     pub cue_first_beat: bool,
     pub generation: u64,
@@ -71,6 +74,24 @@ impl Inner {
             .as_mut()
             .ok_or("audio is not running")?
             .send(cmd)
+    }
+
+    /// Run `patch` (numbered `id`) on effect unit `unit`: built here at the engine's
+    /// sample rate, and kept to build again after an audio restart.
+    pub fn load_fx(
+        &mut self,
+        unit: usize,
+        id: u32,
+        patch: &earshot_engine::Patch,
+    ) -> Result<(), String> {
+        let slot = self.fx_effects.get_mut(unit).ok_or("no such effect unit")?;
+        *slot = Some((id, patch.clone()));
+        let level = self.mixer.fx[unit].level;
+        if let Some(engine) = &mut self.engine {
+            let program = build_fx(engine, id, patch, level)?;
+            engine.send(Command::FxProgram { unit, program })?;
+        }
+        Ok(())
     }
 
     pub fn monitor(&self) -> Option<Monitor> {
@@ -179,6 +200,7 @@ pub fn new_player() -> Player {
         hotcue_mode: HotcueMode::default(),
         xf_curve: XfCurve::default(),
         fx_decks: DECKS,
+        fx_effects: Default::default(),
         cue_first_beat: true,
         generation: 0,
         load_tickets: [0; SLOTS],
@@ -396,6 +418,19 @@ pub fn stop_preview(player: &Player) -> Result<(), String> {
     inner.send(Command::Preview(PreviewCmd::Stop))
 }
 
+/// `patch` built to run on `engine` (at its sample rate), numbered `id`, its knob at
+/// `level`.
+fn build_fx(
+    engine: &Engine,
+    id: u32,
+    patch: &earshot_engine::Patch,
+    level: f64,
+) -> Result<Box<earshot_engine::Program>, String> {
+    let sr = engine.info().sample_rate as f64;
+    let limits = earshot_engine::fx::Limits::default();
+    earshot_engine::Program::new(patch, sr, &limits, id, level).map(Box::new)
+}
+
 /// Start (or restart) audio. On a restart every player and the mixer come back as
 /// their sessions have them: tracks, position, cues, loops, tempo, sync, EQ and faders,
 /// and the preview where it was.
@@ -410,6 +445,13 @@ pub fn start_engine(player: &Player, opts: &OutputOptions) -> Result<OutputInfo,
     inner.dropped_seen = 0;
     engine.send(Command::Restore(Box::new(inner.engine_state())))?;
     engine.send(Command::SetFxDecks(inner.fx_decks))?;
+    for (unit, fx) in inner.fx_effects.iter().enumerate() {
+        if let Some((id, patch)) = fx {
+            let level = inner.mixer.fx[unit].level;
+            let program = build_fx(&engine, *id, patch, level)?;
+            engine.send(Command::FxProgram { unit, program })?;
+        }
+    }
     let p = &inner.preview;
     if let Some(audio) = p.audio.clone() {
         let (start, gain) = (p.position, p.gain);
