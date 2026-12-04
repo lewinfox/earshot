@@ -871,6 +871,47 @@ mod tests {
         }
     }
 
+    /// The layer switch on a button of its own is lit while its hand is on deck 3
+    /// or 4. On the DDJ-400 it's SHIFT + headphone CUE, which has no light of its
+    /// own: that keeps showing the headphone CUE's, as SHIFT doesn't change it.
+    #[test]
+    fn a_layer_button_shows_the_hands_deck_but_not_the_ddj_400s() {
+        let mut s = loaded();
+        s.decks_live = 4;
+        let pads = AllPads::default();
+        let layers = Layers::default();
+        let rows = r#"{"device":"Four decks","inputs":[{"command":"deck_1_layer_toggle","message":"90 70"}]}"#;
+        let own = Learned::default();
+        own.replace(crate::core::midi::from_json(rows).unwrap().1);
+        let switch = (0x90, 0x70);
+        layers.set([false, false], true);
+        assert_eq!(frame(&own, &s, &pads, &layers, true)[&switch], 0, "deck 1");
+        layers.set([true, false], true);
+        assert_eq!(
+            frame(&own, &s, &pads, &layers, true)[&switch],
+            0x7F,
+            "deck 3"
+        );
+
+        let ddj = Learned::default();
+        ddj.seed_bundled("ddj-400");
+        let (cue, shifted) = ((0x90, 0x54), (0x90, 0x68));
+        assert_eq!(
+            ddj.get(shifted).map(|l| l.control),
+            Some(d(DeckControl::LayerToggle))
+        );
+        for pfl in [false, true] {
+            s.decks[2].pfl = pfl;
+            let f = frame(&ddj, &s, &pads, &layers, true);
+            assert_eq!(
+                f[&cue],
+                if pfl { 0x7F } else { 0 },
+                "deck 3's headphone cue"
+            );
+            assert_eq!(f[&shifted], f[&cue], "SHIFT + headphone CUE: the same");
+        }
+    }
+
     #[test]
     fn only_lit_lights_go_out_at_exit() {
         let mut sent = BTreeMap::new();
