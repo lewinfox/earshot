@@ -5,12 +5,14 @@
 //!
 //! - Keyboard: the pads with a hot cue first flash, to pick one (an empty, dark pad
 //!   sets one at the playhead). Then each pad plays that hot cue with the key shifted
-//!   by its semitones, only while it's held, like a sampler's key, whether the deck
+//!   by its semitones from the deck's key (a track shifted +2 plays +7 on the +5
+//!   pad), only while it's held, like a sampler's key, whether the deck
 //!   was playing or not (`EngineCmd::HotcueGate`). Another pad pressed while one is
 //!   held plays it again in the new key; the last one let go stops it: the deck goes
 //!   back to the hot cue and waits there, or with slip on carries on from where the
 //!   track got to underneath, as rekordbox's slip hot cues do. SHIFT + pads 1-6 drop
-//!   the hot cue, to pick again. The key stays where the last pad left it.
+//!   the hot cue, to pick again. The key shifts only while a pad is held: the last
+//!   one let go puts back the key the deck had before.
 //! - Key shift: each pad sets the key shift. Page 5 has steps instead: up / down a
 //!   semitone, a fifth up (+7), a fourth down (-5), an octave either way, and the
 //!   reset.
@@ -196,6 +198,9 @@ pub struct DeckPads {
     /// The keyboard pads held down, a bit each: the last one let go lets the hot cue
     /// go.
     held: u8,
+    /// The deck's key shift before the first of the held keyboard pads: the pads'
+    /// semitones count from it, and it's put back when the last one is let go.
+    key_before: f64,
     /// The pad FX pad held down: its mode, its pad and whether it was pressed with
     /// SHIFT. Letting another go (after this one took over from it) does nothing.
     pub fx_held: Option<(PadMode, u8, bool)>,
@@ -208,6 +213,7 @@ impl Default for DeckPads {
         DeckPads {
             keyboard_cue: None,
             held: 0,
+            key_before: 0.0,
             fx_held: None,
             keyboard_page: FIRST_PAGE,
             key_shift_page: FIRST_PAGE,
@@ -337,12 +343,18 @@ impl DeckPads {
             let Some(S(n)) = self.action(PadMode::Keyboard, pad) else {
                 return vec![];
             };
+            if self.held == 0 {
+                self.key_before = d.key_shift;
+            }
             self.held |= 1 << pad;
-            vec![EngineCmd::KeyShift(n as f64), gate(slot, Press::Down)]
+            vec![
+                EngineCmd::KeyShift(self.key_before + n as f64),
+                gate(slot, Press::Down),
+            ]
         } else if self.held & (1 << pad) != 0 {
             self.held &= !(1 << pad);
             if self.held == 0 {
-                vec![gate(slot, Press::Up)]
+                vec![gate(slot, Press::Up), EngineCmd::KeyShift(self.key_before)]
             } else {
                 vec![]
             }
@@ -514,6 +526,7 @@ mod tests {
         let mut p = DeckPads::default();
         let mut d = loaded(1);
         d.hotcues[2] = Some(10.0);
+        d.key_shift = -2.0;
         // Picking: C (set) flashes, A (empty) is dark; pressing C picks it, and sends
         // nothing.
         assert_eq!(p.light(PadMode::Keyboard, 2, false, &d), Light::Flash);
@@ -527,22 +540,27 @@ mod tests {
             "the root"
         );
         assert_eq!(p.light(PadMode::Keyboard, 5, false, &d), Light::On);
-        // Pad 2 (top row, second) is +5: shift, then the hot cue while held.
+        // Pad 2 (top row, second) is +5 from the deck's -2: shift to +3, then the hot
+        // cue while held.
         let gate = |press| EngineCmd::HotcueGate { slot: 2, press };
         let down = p.press(PadMode::Keyboard, 1, false, true, &d);
-        assert_eq!(shift_of(&down), Some(5.0));
+        assert_eq!(shift_of(&down), Some(3.0));
         assert_eq!(down[1], gate(Press::Down));
+        // Let go: the deck's key from before the pad comes back.
         let up = p.press(PadMode::Keyboard, 1, false, false, &d);
-        assert_eq!(up, [gate(Press::Up)]);
+        assert_eq!(up, [gate(Press::Up), EngineCmd::KeyShift(-2.0)]);
         // A second pad while one is held plays again in its key; only the last one
         // let go stops it.
         p.press(PadMode::Keyboard, 1, false, true, &d);
         let again = p.press(PadMode::Keyboard, 4, false, true, &d);
-        assert_eq!(again, [EngineCmd::KeyShift(0.0), gate(Press::Down)]);
+        assert_eq!(again, [EngineCmd::KeyShift(-2.0), gate(Press::Down)]);
+        // (The snapshot shows the first pad's key by now: the key from before the
+        // first pad is the one put back.)
+        d.key_shift = 0.0;
         assert!(p.press(PadMode::Keyboard, 1, false, false, &d).is_empty());
         assert_eq!(
             p.press(PadMode::Keyboard, 4, false, false, &d),
-            [gate(Press::Up)]
+            [gate(Press::Up), EngineCmd::KeyShift(-2.0)]
         );
         // A pad let go that wasn't held: nothing.
         assert!(p.press(PadMode::Keyboard, 4, false, false, &d).is_empty());

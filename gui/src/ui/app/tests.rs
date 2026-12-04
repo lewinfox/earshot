@@ -3349,8 +3349,10 @@ fn pad_modes_label_the_pads() {
 }
 
 /// Keyboard mode: a pad picks a hot cue (an empty one is set at the playhead), then
-/// each pad plays it with the key shifted by its semitones, while it's held (on a
-/// playing deck too); SHIFT + pad 7 turns to
+/// each pad plays it with the key shifted by its semitones from the deck's key, while
+/// it's held (on a
+/// playing deck too), and the deck's key comes back when it's let go; SHIFT + pad 7
+/// turns to
 /// the page with +12. Key shift mode: a pad sets the key.
 #[test]
 fn keyboard_and_key_shift_pads() {
@@ -3416,50 +3418,56 @@ fn keyboard_and_key_shift_pads() {
     settle(&mut h);
     assert_eq!(h.query_all_by_label("PICK").count(), 0, "SHIFT let go");
 
-    // Pad 2 (+5) from elsewhere: back to C, a fourth up.
-    h.state_mut().dispatch((deck, EngineCmd::Seek(10.0)).into());
-    settle(&mut h);
-    pad(&mut h, PadMode::Keyboard, 1, false);
-    assert_eq!(snap(&h).key_shift, 5.0);
-    assert!((snap(&h).position - cue).abs() < 0.05, "at the hot cue");
-
-    // On a playing deck too, a pad plays only while it's held: let go, the deck
-    // waits at the hot cue (slip is off).
-    h.state_mut().dispatch((deck, EngineCmd::Seek(10.0)).into());
-    h.state_mut()
-        .dispatch((deck, EngineCmd::Play(earshot_engine::Set::On)).into());
-    settle(&mut h);
-    let hold = |h: &mut H, down| {
+    let hold = |h: &mut H, pad: u8, down| {
         h.state_mut().dispatch(Command::View(ViewCmd::ModePad {
             deck,
             mode: PadMode::Keyboard,
-            pad: 4,
+            pad,
             shift: false,
             down,
         }));
         settle(h);
     };
-    hold(&mut h, true);
+
+    // Pad 2 (+5) from elsewhere: back to C, a fourth up while held; let go, the
+    // track's own key comes back.
+    h.state_mut().dispatch((deck, EngineCmd::Seek(10.0)).into());
+    settle(&mut h);
+    hold(&mut h, 1, true);
+    assert_eq!(snap(&h).key_shift, 5.0);
+    hold(&mut h, 1, false);
+    assert_eq!(snap(&h).key_shift, 0.0, "the key back when let go");
+    assert!((snap(&h).position - cue).abs() < 0.05, "at the hot cue");
+
+    // On a playing deck too, a pad plays only while it's held: let go, the deck
+    // waits at the hot cue (slip is off). With the track shifted +2, the pads count
+    // from there (+5 plays +7), and +2 comes back when let go.
+    h.state_mut()
+        .dispatch((deck, EngineCmd::KeyShift(2.0)).into());
+    h.state_mut().dispatch((deck, EngineCmd::Seek(10.0)).into());
+    h.state_mut()
+        .dispatch((deck, EngineCmd::Play(earshot_engine::Set::On)).into());
+    settle(&mut h);
+    hold(&mut h, 1, true);
     assert!(snap(&h).playing && snap(&h).position < cue + 1.0);
-    hold(&mut h, false);
+    assert_eq!(snap(&h).key_shift, 7.0, "+5 on the track's +2");
+    hold(&mut h, 1, false);
     assert!(!snap(&h).playing, "stopped when let go");
     assert!((snap(&h).position - cue).abs() < 0.05, "at the hot cue");
-    assert_eq!(
-        snap(&h).key_shift,
-        0.0,
-        "the key stays where the pad left it"
-    );
+    assert_eq!(snap(&h).key_shift, 2.0, "the deck's key back when let go");
 
-    // SHIFT + pad 7: page 1, whose pad 1 is an octave up.
+    // SHIFT + pad 7: page 1, whose pad 1 is an octave up (from the track's +2).
     pad(&mut h, PadMode::Keyboard, 6, true);
-    pad(&mut h, PadMode::Keyboard, 0, false);
-    assert_eq!(snap(&h).key_shift, 12.0);
+    hold(&mut h, 0, true);
+    assert_eq!(snap(&h).key_shift, 14.0);
+    hold(&mut h, 0, false);
+    assert_eq!(snap(&h).key_shift, 2.0);
 
     // Key shift mode, page 2: pad 8 is +3; the key stays when the mode changes.
     h.state_mut()
         .dispatch(Command::View(ViewCmd::PadMode(deck, PadMode::KeyShift)));
     settle(&mut h);
-    assert_eq!(snap(&h).key_shift, 12.0);
+    assert_eq!(snap(&h).key_shift, 2.0);
     pad(&mut h, PadMode::KeyShift, 7, false);
     assert_eq!(snap(&h).key_shift, 3.0);
     render(&mut h, "key-shift-pads");
