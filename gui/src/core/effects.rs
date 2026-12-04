@@ -40,6 +40,21 @@ pub struct Effects {
     pub errors: Vec<String>,
 }
 
+/// Changes to the saved effects (the lab's Save, Delete…).
+#[derive(Debug, Clone)]
+pub enum EffectsCmd {
+    /// Save `patch` as effect `key` (a factory effect: as the user's edit), or as a
+    /// new effect of the user's.
+    Save {
+        key: Option<String>,
+        patch: Box<Patch>,
+    },
+    /// Delete the user's effect, or put a factory effect back as shipped.
+    Delete(String),
+    /// Read the folder again (after editing a file by hand).
+    Reload,
+}
+
 /// Which effect to run, relative to the one running or by key.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Pick {
@@ -50,6 +65,7 @@ pub enum Pick {
 
 impl Effects {
     /// Only the factory effects (nothing read from disk).
+    #[cfg(test)]
     pub fn factory() -> Effects {
         let mut e = Effects::default();
         e.read_factory();
@@ -110,6 +126,11 @@ impl Effects {
             }));
     }
 
+    /// Where the user's effects are kept.
+    pub fn dir(&self) -> Option<&Path> {
+        self.dir.as_deref()
+    }
+
     pub fn list(&self) -> &[Effect] {
         &self.list
     }
@@ -136,6 +157,7 @@ impl Effects {
     }
 
     /// The factory version of factory effect `key`, as shipped.
+    #[cfg(test)]
     pub fn original(key: &str) -> Option<Patch> {
         factory::get(key.strip_prefix("factory/")?)
     }

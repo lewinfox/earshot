@@ -406,7 +406,7 @@ impl EarshotApp {
         let decks = &self.panels.decks;
         let deck = deck.unwrap_or_else(|| match self.prefs.mode {
             Mode::Prepare => self.prefs.target(),
-            Mode::Perform | Mode::Controller | Mode::Debug => {
+            Mode::Perform | Mode::Controller | Mode::Debug | Mode::FxLab => {
                 DeckId::first(self.prefs.decks().len())
                     .find(|d| !decks[d.index()].playing())
                     .unwrap_or(DeckId::new(0).expect("deck 1"))

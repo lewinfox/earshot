@@ -30,6 +30,9 @@ pub struct UiPrefs {
     pub controller_view: Layout,
     /// Debug mode's layout.
     pub debug_view: Layout,
+    /// FX Lab's layout.
+    #[serde(default)]
+    pub fx_lab_view: Layout,
     /// Real seconds of waveform either side of the playhead, shared by every deck.
     pub wave_zoom: f64,
     /// The UI's size, as a multiple of normal: egui's zoom (see [`ui_scale`] and
@@ -103,6 +106,7 @@ impl Default for UiPrefs {
             prepare: Layout::default(),
             controller_view: Layout::default(),
             debug_view: Layout::default(),
+            fx_lab_view: Layout::default(),
             wave_zoom: 4.0,
             ui_scale: 1.0,
             deck_count: 2,
@@ -232,6 +236,7 @@ impl UiPrefs {
             &mut self.prepare,
             &mut self.controller_view,
             &mut self.debug_view,
+            &mut self.fx_lab_view,
         ] {
             l.sizes = l.sizes.as_shares();
         }
@@ -243,6 +248,7 @@ impl UiPrefs {
             Mode::Prepare => &self.prepare,
             Mode::Controller => &self.controller_view,
             Mode::Debug => &self.debug_view,
+            Mode::FxLab => &self.fx_lab_view,
         }
     }
 
@@ -257,6 +263,7 @@ impl UiPrefs {
             Mode::Prepare => &mut self.prepare,
             Mode::Controller => &mut self.controller_view,
             Mode::Debug => &mut self.debug_view,
+            Mode::FxLab => &mut self.fx_lab_view,
         }
     }
 }

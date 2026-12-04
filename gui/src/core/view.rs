@@ -34,6 +34,9 @@ pub enum Mode {
     /// Debug builds only: the decks over the log, a spectrogram of the output, and an
     /// export of the last seconds of it all, for reporting a problem.
     Debug,
+    /// Perform's decks over the effects lab: build, tune, name and save effects, and
+    /// hear them on the music as they change.
+    FxLab,
 }
 
 impl Mode {
@@ -44,13 +47,14 @@ impl Mode {
             Mode::Prepare => "Prepare",
             Mode::Controller => "Controller",
             Mode::Debug => "Debug",
+            Mode::FxLab => "FX Lab",
         }
     }
 
     /// The mode whose keymap bindings it uses: Controller and Debug use Perform's.
     pub fn keys(self) -> Mode {
         match self {
-            Mode::Controller | Mode::Debug => Mode::Perform,
+            Mode::Controller | Mode::Debug | Mode::FxLab => Mode::Perform,
             m => m,
         }
     }

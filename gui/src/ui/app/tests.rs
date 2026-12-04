@@ -3609,3 +3609,38 @@ fn folders_are_in_the_librarys_storage() {
     assert_eq!(browser.shown().len(), all);
     render(&mut h, "storage");
 }
+
+/// FX Lab: it opens on the unit's effect; a copy with a block added plays on the
+/// unit as it's edited, and Save writes it as JSON and lists it.
+#[test]
+fn the_fx_lab_builds_plays_and_saves_an_effect() {
+    let mut h = start("fx_lab");
+    h.state_mut().dispatch(ViewCmd::SetMode(Mode::FxLab).into());
+    steps(&mut h, 3);
+    assert!(h.query_by_label("Save as new…").is_some(), "the lab's bar");
+    assert!(h.query_by_label("Add block").is_some(), "the editor");
+    let program = |a: &EarshotApp| a.frame.snap.as_ref().unwrap().mixer.fx[0].program;
+    h.get_by_label("Duplicate").click();
+    steps(&mut h, 2);
+    let blocks = |a: &EarshotApp| a.panels.fx_lab.draft().map_or(0, |d| d.blocks.len());
+    assert_eq!(blocks(h.state()), 1);
+    // It's at the foot of the chain: scrolled to first.
+    h.get_by_label("Add block").scroll_to_me();
+    steps(&mut h, 3);
+    h.get_by_label("Add block").click();
+    settle_until(&mut h, |a| blocks(a) == 2);
+    let draft = earshot_engine::factory::program_id("lab/draft");
+    settle_until(&mut h, |a| program(a) == draft);
+    h.get_by_label("Save").click();
+    let saved = earshot_engine::factory::program_id("user/echo-copy");
+    settle_until(&mut h, |a| program(a) == saved);
+    steps(&mut h, 3);
+    render(&mut h, "fx_lab");
+    let app = h.state();
+    let e = app.effects.get("user/echo-copy").expect("listed");
+    assert_eq!(e.patch.name, "Echo copy");
+    assert_eq!(e.patch.blocks.len(), 2, "the delay added");
+    let file = app.effects.dir().unwrap().join("echo-copy.json");
+    let back = earshot_engine::Patch::from_json(&std::fs::read_to_string(file).unwrap()).unwrap();
+    assert_eq!(back, e.patch);
+}

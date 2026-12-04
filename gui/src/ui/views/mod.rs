@@ -3,6 +3,7 @@
 
 pub mod controller;
 pub mod debug;
+pub mod fx_lab;
 pub mod perform;
 pub mod prepare;
 
@@ -40,6 +41,8 @@ pub struct Panels {
     pub controller: ControllerUi,
     /// Debug mode's log, spectrogram and export.
     pub debug: super::panels::debug::DebugUi,
+    /// FX Lab's editor.
+    pub fx_lab: super::panels::fx_lab::FxLabUi,
 }
 
 impl Panels {
@@ -54,6 +57,7 @@ impl Panels {
             trim: TrimUi::default(),
             controller: ControllerUi::default(),
             debug: Default::default(),
+            fx_lab: Default::default(),
         }
     }
 }
@@ -122,6 +126,7 @@ pub fn show(ctx: &egui::Context, panels: &mut Panels, cx: &mut Cx) {
                 Mode::Prepare => prepare::show(t, panels, cx),
                 Mode::Controller => controller::show(t, panels, cx),
                 Mode::Debug => debug::show(t, panels, cx),
+                Mode::FxLab => fx_lab::show(t, panels, cx),
             });
         });
 }

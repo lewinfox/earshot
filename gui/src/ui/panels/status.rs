@@ -299,6 +299,7 @@ impl TopBar<'_> {
                     Mode::Perform => "Perform",
                     Mode::Controller => "Controller",
                     Mode::Debug => "Debug",
+                    Mode::FxLab => "FX Lab",
                 })
                 .width(90.0)
                 .show_ui(ui, |ui| {
@@ -308,6 +309,11 @@ impl TopBar<'_> {
                         .on_hover_text("Two or four decks and the mixer");
                     ui.selectable_value(&mut mode, Mode::Controller, "Controller")
                         .on_hover_text("Perform's decks, with a MIDI controller's mapping to test");
+                    ui.selectable_value(&mut mode, Mode::FxLab, "FX Lab")
+                        .on_hover_text(
+                            "Perform's decks over the effects lab: build effects, tune them on the \
+                         music, and save them",
+                        );
                     if cfg!(debug_assertions) {
                         ui.selectable_value(&mut mode, Mode::Debug, "Debug").on_hover_text(
                             "The log, a spectrogram of the output, and an export for reporting a \

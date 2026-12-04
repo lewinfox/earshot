@@ -1075,6 +1075,22 @@ impl EarshotApp {
         }
     }
 
+    /// Save, delete or re-read the user's effects, telling the lab how it went.
+    fn effects_cmd(&mut self, cmd: crate::core::effects::EffectsCmd) {
+        use crate::core::effects::EffectsCmd;
+        match cmd {
+            EffectsCmd::Save { key, patch } => match self.effects.save(key.as_deref(), &patch) {
+                Ok(key) => self.panels.fx_lab.saved(key, &self.effects),
+                Err(e) => self.panels.fx_lab.failed(e),
+            },
+            EffectsCmd::Delete(key) => match self.effects.delete(&key) {
+                Ok(()) => self.panels.fx_lab.deleted(&key, &self.effects),
+                Err(e) => self.panels.fx_lab.failed(e),
+            },
+            EffectsCmd::Reload => self.effects.reload(),
+        }
+    }
+
     /// Run the effect `pick` means on effect unit `unit`.
     fn pick_effect(&mut self, unit: usize, pick: &crate::core::effects::Pick) {
         let running = self.frame.snap.as_ref().and_then(|s| s.mixer.fx.get(unit));
@@ -1097,6 +1113,13 @@ impl EarshotApp {
         match cmd {
             Command::View(v) => self.view_cmd(v),
             Command::FxEffect(unit, pick) => self.pick_effect(unit, &pick),
+            Command::FxPatch(unit, id, patch) => {
+                let loaded = self.player.lock().unwrap().load_fx(unit, id, &patch);
+                if let Err(e) = loaded {
+                    self.panels.fx_lab.failed(e);
+                }
+            }
+            Command::Effects(c) => self.effects_cmd(c),
             Command::App(AppCmd::ReconnectMidi) => self.connect_midi(),
             Command::App(AppCmd::UseController(device)) => {
                 if self.any_playing() {

@@ -38,6 +38,8 @@ pub use command::{
     MixerState, ParamId, Press, PreviewCmd, Set, XfCurve, XfSide,
 };
 pub use engine::{Out, Routing};
+pub use fx::param::beats_text;
+pub use fx::patch::{MAX_BLOCKS, MAX_MAPS};
 pub use fx::{
     BeatRange, BlockKind, BlockSpec, FX_UNITS, FxCmd, FxRelease, FxTarget, FxUnitState, KnobMap,
     MIX_BLOCK, MIX_PARAMS, ParamDef, Patch, Place, Program, Shape, Unit, factory, step_beats,
