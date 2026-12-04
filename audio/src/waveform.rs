@@ -62,9 +62,9 @@ pub fn summarise(audio: &TrackAudio) -> Vec<u8> {
     let mut out = Vec::with_capacity(bins * 4);
     for b in &raw {
         out.push(to_u8(b[0] / max[0]));
-        for k in 1..4 {
+        for band in &b[1..4] {
             // Square root keeps quiet bands visible next to the kick.
-            out.push(to_u8((b[k] / band_max).sqrt()));
+            out.push(to_u8((band / band_max).sqrt()));
         }
     }
     out

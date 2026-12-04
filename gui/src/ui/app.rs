@@ -1119,10 +1119,10 @@ impl EarshotApp {
                 // the two don't both act.
                 if let Some(hold) = crate::core::midi::display_only_value(control) {
                     let now = self.frame.snap.as_ref().and_then(|s| control.get(s));
-                    if now.is_some_and(|v| (v - hold).abs() > 1e-9) {
-                        if let Some(c) = crate::core::midi::set_command(control, hold) {
-                            self.dispatch(c);
-                        }
+                    if now.is_some_and(|v| (v - hold).abs() > 1e-9)
+                        && let Some(c) = crate::core::midi::set_command(control, hold)
+                    {
+                        self.dispatch(c);
                     }
                 }
             }
@@ -1186,6 +1186,22 @@ impl EarshotApp {
                 self.lib
                     .store
                     .send(settings::save(settings::QUICK_ANALYSE_NEW, &on));
+            }
+            Command::App(AppCmd::ShowStreaming(on)) => {
+                self.settings.show_streaming = on;
+                self.lib
+                    .store
+                    .send(settings::save(settings::SHOW_STREAMING, &on));
+                // The libraries read already are listed again, with or without them.
+                let ids: Vec<_> = self.sources.iter().map(|s| s.id).collect();
+                for id in ids {
+                    if let Some(super::panels::library::external::Status::Ready(lib)) =
+                        self.panels.library.external.status(id)
+                    {
+                        let lib = lib.clone();
+                        self.list_outside(id, &lib);
+                    }
+                }
             }
             Command::App(AppCmd::ScanAtStart(on)) => {
                 self.settings.scan_at_start = on;
@@ -1491,6 +1507,7 @@ impl EarshotApp {
             ViewCmd::StemMode(m) => self.prefs.stem_mode = m,
             ViewCmd::PretendController(on) => self.prefs.set_pretend_controller(on),
             ViewCmd::UiScale(z) => self.prefs.ui_scale = prefs::ui_scale(z),
+            ViewCmd::BpmRange(p) => self.prefs.bpm_range = prefs::bpm_range(p),
             ViewCmd::Resize(region, size) => {
                 let sizes = &mut self.prefs.layout_mut().sizes;
                 match region {
@@ -1584,8 +1601,11 @@ impl EarshotApp {
             loaded: &[],
             offline: &self.offline,
             buckets: &activity,
+            sources: &self.sources,
+            bpm_range: self.prefs.bpm_range / 100.0,
         };
         lib.suggest.refresh(&view, &decks, selected);
+        lib.camelot.refresh(&view, &decks, selected);
     }
 
     /// Draw the window, collecting what it asks for.
@@ -1627,6 +1647,8 @@ impl EarshotApp {
                 loaded: &loaded,
                 offline: &self.offline,
                 buckets: &activity,
+                sources: &self.sources,
+                bpm_range: self.prefs.bpm_range / 100.0,
             },
             engine: &self.frame,
             theme: &THEME,
@@ -1708,6 +1730,7 @@ impl EarshotApp {
             analysis: AnalysisEnv {
                 quick_new: self.settings.quick_analyse_new,
                 scan_at_start: self.settings.scan_at_start,
+                show_streaming: self.settings.show_streaming,
                 on_remove: self.settings.on_remove,
                 workers: self.background_workers,
                 cores: analysis::cores(),
@@ -1834,8 +1857,8 @@ impl eframe::App for EarshotApp {
         self.save_flow();
         for id in take_wanted_art(ctx) {
             let media = &mut self.panels.library.media;
-            if !media.art.contains_key(&id) {
-                media.art.insert(id, None);
+            if let std::collections::hash_map::Entry::Vacant(e) = media.art.entry(id) {
+                e.insert(None);
                 self.art_loader.send(id);
             }
         }

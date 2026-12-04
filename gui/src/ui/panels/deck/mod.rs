@@ -521,7 +521,7 @@ impl DeckUi {
             loop_range: self.state.loop_in.zip(self.state.loop_out),
             loop_active: self.state.loop_active,
             overlays: &self.overlays,
-            ..Marks::default()
+            slip: self.state.slip_position,
         }
     }
 
@@ -677,15 +677,12 @@ impl DeckUi {
                     if let Some(b) = info.tag_bpm {
                         ui.label(RichText::new(format!("{b:.2} BPM")).color(THEME.muted));
                     }
-                    match &info.analysing {
-                        Some((p, stage)) => {
-                            ui.label(
-                                RichText::new(format!("{stage}… {:.0}%", p * 100.0))
-                                    .size(11.0)
-                                    .color(THEME.warn),
-                            );
-                        }
-                        None => {}
+                    if let Some((p, stage)) = &info.analysing {
+                        ui.label(
+                            RichText::new(format!("{stage}… {:.0}%", p * 100.0))
+                                .size(11.0)
+                                .color(THEME.warn),
+                        );
                     }
                 });
             });

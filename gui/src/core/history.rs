@@ -78,6 +78,7 @@ impl RefTrack {
             direction,
             played,
             exclude,
+            bpm_range: suggest::BPM_RANGE,
         }
     }
 }
@@ -214,6 +215,7 @@ impl History {
     /// The best `n` tracks to play after `r`, leaving out `exclude` (e.g. the tracks
     /// already in a Flow). Tracks played this session score lower. `outside`: other
     /// libraries' tracks too (not for a Flow, which holds earshot's).
+    #[allow(clippy::too_many_arguments)]
     pub fn suggest(
         &self,
         lib: &LibraryIndex,
@@ -222,8 +224,12 @@ impl History {
         exclude: &HashSet<TrackId>,
         n: usize,
         outside: bool,
+        bpm_range: f64,
     ) -> Vec<Scored> {
-        let r = r.reference(direction, &self.played, exclude);
+        let r = Reference {
+            bpm_range,
+            ..r.reference(direction, &self.played, exclude)
+        };
         suggest::suggest(&r, &lib.candidates(outside), n)
     }
 }
@@ -384,16 +390,16 @@ mod tests {
         let r = RefTrack::of(ix.get(1).unwrap());
         let ids = |v: Vec<Scored>| v.into_iter().map(|s| s.id).collect::<Vec<_>>();
         assert_eq!(
-            ids(s.suggest(&ix, &r, Direction::Hold, &HashSet::new(), 9, false)),
+            ids(s.suggest(&ix, &r, Direction::Hold, &HashSet::new(), 9, false, 0.1)),
             vec![2, 3]
         );
         s.mark_played(2);
         assert_eq!(
-            ids(s.suggest(&ix, &r, Direction::Hold, &HashSet::new(), 9, false)),
+            ids(s.suggest(&ix, &r, Direction::Hold, &HashSet::new(), 9, false, 0.1)),
             vec![3, 2]
         );
         assert_eq!(
-            ids(s.suggest(&ix, &r, Direction::Hold, &HashSet::from([3]), 9, false)),
+            ids(s.suggest(&ix, &r, Direction::Hold, &HashSet::from([3]), 9, false, 0.1)),
             vec![2]
         );
     }

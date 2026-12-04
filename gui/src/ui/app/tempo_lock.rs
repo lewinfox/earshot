@@ -164,6 +164,8 @@ impl EarshotApp {
             id: s.output.to_string_lossy().into_owned(),
             location: s.output.to_string_lossy().into_owned(),
             file: Some(s.output.clone()),
+            stream: false,
+            stream_ids: Default::default(),
             title,
             artist: String::new(),
             album: String::new(),
@@ -182,7 +184,7 @@ impl EarshotApp {
             }],
         };
         let outside = self.lib.store.outside.clone();
-        let id = outside.register(SOURCE, &t, false)?;
+        let id = outside.register(SOURCE, &t, false, false)?;
         let row = outside.get(id)?.lib_track();
         self.index.put_outside(vec![row]);
         Some(id)

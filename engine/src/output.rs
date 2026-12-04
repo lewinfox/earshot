@@ -405,7 +405,7 @@ fn build_stream(
     // The headphones' device first: if it can't be had, they stay on the master's.
     let mut streams = vec![];
     if let Some(want) = &opts.phones_device {
-        match phones_stream(&host, want, config.clone(), stats.clone()) {
+        match phones_stream(&host, want, config, stats.clone()) {
             Ok((stream, (tx, route), (name, channels))) => {
                 renderer.tap_phones(tx, route);
                 streams.push(stream);
@@ -535,7 +535,7 @@ where
                 if err.kind() == cpal::ErrorKind::Xrun {
                     // Logged, not only counted: the first few, then every hundredth.
                     let n = err_stats.xruns.fetch_add(1, Relaxed) + 1;
-                    if n <= 10 || n % 100 == 0 {
+                    if n <= 10 || n.is_multiple_of(100) {
                         eprintln!("audio: xrun {n} (the sound card ran short)");
                     }
                 } else {
@@ -578,11 +578,7 @@ fn start_null(
             let mut buf = vec![0f32; frames as usize * 4];
             let period = Duration::from_secs_f64(frames as f64 / RATE as f64);
             let mut next = Instant::now();
-            loop {
-                match stop_rx.try_recv() {
-                    Err(mpsc::TryRecvError::Empty) => {}
-                    _ => break,
-                }
+            while let Err(mpsc::TryRecvError::Empty) = stop_rx.try_recv() {
                 renderer.process(&mut buf, 4);
                 next += period;
                 if let Some(wait) = next.checked_duration_since(Instant::now()) {

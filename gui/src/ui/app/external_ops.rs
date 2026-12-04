@@ -192,7 +192,7 @@ impl EarshotApp {
                                 lib
                             }
                         };
-                        let (mut save, missing) = external::plan(&source, &lib, &target, options);
+                        let (mut save, left) = external::plan(&source, &lib, &target, options);
                         let mut copied = None;
                         if let Some(to) = &copy_to {
                             let (stick, label) =
@@ -225,7 +225,8 @@ impl EarshotApp {
                         save.files =
                             library::changed_files(&store, &files).map_err(|e| e.to_string())?;
                         let mut done = store.import(save).map_err(|e| e.to_string())?;
-                        done.missing = missing;
+                        done.missing = left.missing;
+                        done.streams = left.streams;
                         done.copied = copied;
                         Ok(done)
                     })();
@@ -398,9 +399,11 @@ impl EarshotApp {
                 source,
                 result: Ok(lib),
             } => {
-                let missing = lib.tracks.iter().filter(|t| t.file.is_none()).count();
+                let missing = lib.tracks.iter().filter(|t| t.lost()).count();
+                let streams = lib.tracks.iter().filter(|t| t.stream).count();
                 crate::core::log::note(&format!(
-                    "read source {source}: {} tracks ({missing} not found here), path rules {:?}",
+                    "read source {source}: {} tracks ({missing} not found here, {streams} \
+                     streaming), path rules {:?}",
                     lib.tracks.len(),
                     lib.paths
                 ));
@@ -443,8 +446,10 @@ impl EarshotApp {
 
     /// A library's tracks become usable like earshot's: each one earshot has (the same
     /// file) is that track; the others are outside tracks (`core::outside`), in the
-    /// index but not the library.
-    fn list_outside(&mut self, source: SourceId, lib: &external::ExtLibrary) {
+    /// index but not the library. Streaming services' tracks are outside tracks too
+    /// (shown greyed, never played), unless Settings says not to list them.
+    pub(super) fn list_outside(&mut self, source: SourceId, lib: &external::ExtLibrary) {
+        let streams = self.settings.show_streaming;
         let on_stick = self
             .sources
             .iter()
@@ -454,10 +459,9 @@ impl EarshotApp {
         let reader = self.lib.store.reader.clone();
         let (mut ids, mut rows) = (HashMap::new(), vec![]);
         for t in &lib.tracks {
-            let Some(file) = &t.file else { continue };
-            if let Ok(Some(id)) = reader.track_at(file) {
+            if let Some(Ok(Some(id))) = t.file.as_ref().map(|f| reader.track_at(f)) {
                 ids.insert(t.id.clone(), id);
-            } else if let Some(id) = outside.register(source, t, on_stick) {
+            } else if let Some(id) = outside.register(source, t, on_stick, streams) {
                 ids.insert(t.id.clone(), id);
                 rows.extend(outside.get(id).map(|o| o.lib_track()));
             }
@@ -552,7 +556,8 @@ impl EarshotApp {
                     continue;
                 }
                 for t in &tracks {
-                    let at = moved.get(&t.file).unwrap_or(&t.file);
+                    let Some(file) = &t.file else { continue };
+                    let at = moved.get(file).unwrap_or(file);
                     if let Ok(Some(id)) = store.reader.track_at(at) {
                         now.insert(t.id, id);
                     }

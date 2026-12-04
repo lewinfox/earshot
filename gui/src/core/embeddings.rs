@@ -187,7 +187,7 @@ pub fn to_blob(v: &[f32]) -> Vec<u8> {
 
 /// A blob back as a vector; `None` if its length isn't whole floats.
 pub fn from_blob(b: &[u8]) -> Option<Vec<f32>> {
-    if b.len() % 4 != 0 {
+    if !b.len().is_multiple_of(4) {
         return None;
     }
     Some(

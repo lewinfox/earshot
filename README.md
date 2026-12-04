@@ -215,8 +215,10 @@ its budget, with slow-callback and xrun counts. The footer is a MIDI monitor.
   and right decks, their lights and level meters. A button held while switching still
   lets go on the deck it was pressed on. The controller's channel fader, gain, EQ and
   filter do nothing on the new deck until moved to that deck's value (soft takeover);
-  a mark on the on-screen control shows where the controller's is until then. A
-  controller with a spare button can map `deck_1_layer_toggle` / `deck_2_layer_toggle`.
+  a mark on the on-screen control shows where the controller's is until then. On a
+  DDJ-400, SHIFT + a deck's headphone CUE switches that side. Another controller can
+  map `deck_1_layer_toggle` / `deck_2_layer_toggle` to a button of its own, which is
+  lit while its side is on deck 3 or 4.
 - **Plugging a controller in or out** while earshot runs is noticed (the system says
   so; earshot doesn't keep looking), and listed in the top bar's MIDI pill. earshot
   never switches controller by itself: pick it in the pill to use it, which moves

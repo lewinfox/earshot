@@ -39,7 +39,11 @@ pub fn keys_help(ui: &mut Ui, keymap: &Keymap, mode: keymap::Mode) {
     let mut lines: Vec<Vec<usize>> = vec![];
     let mut x = 0.0;
     for i in 0..n {
-        let w = if known { widths[i] } else { avail };
+        let w = if known {
+            widths.get(i).copied().unwrap_or(avail)
+        } else {
+            avail
+        };
         if lines.is_empty() || x + w > avail {
             lines.push(vec![]);
             x = 0.0;

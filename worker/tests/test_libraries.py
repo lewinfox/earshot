@@ -181,6 +181,21 @@ def test_without_roots_nothing_is_searched(tmp_path, monkeypatch):
     assert libraries.find_files(lib, [tmp_path / "gone"], {}) == {}
 
 
+def test_a_streaming_track_is_sent_as_one_and_not_searched_for(tmp_path, monkeypatch):
+    """Rekordbox's SoundCloud and Spotify entries have no file: earshot is told so,
+    with the track's id on the service, and no folder is listed looking for one."""
+    from earshot_worker import libraries
+
+    lib = cratelib.Library("test")
+    lib.add_track(cratelib.Track("1", "soundcloud:tracks:1112985322", title="Streamed"))
+    monkeypatch.setattr(libraries, "discover", lambda *a, **k: pytest.fail("searched"))
+    assert libraries.find_files(lib, [tmp_path], {}) == {}
+    sent = libraries.track_json(lib.tracks["1"], cues=False)
+    assert (sent["stream"], sent["stream_ids"], sent["file"]) == (True, {"soundcloud": "1112985322"}, None)
+    plain = libraries.track_json(cratelib.Track("2", "/m/a.mp3"), cues=False)
+    assert (plain["stream"], plain["stream_ids"]) == (False, {})
+
+
 def write(spec: dict) -> list[dict]:
     p = subprocess.run(
         [sys.executable, "-m", "earshot_worker.libraries", "write"],

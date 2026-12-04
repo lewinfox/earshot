@@ -107,6 +107,10 @@ pub fn light(control: Control, arg: Option<f64>, snap: &EngineSnapshot, pads: &A
                 DeckControl::Quantize => on(deck.quantize),
                 DeckControl::Keylock => on(deck.keylock),
                 DeckControl::Vinyl => on(deck.vinyl),
+                // Lit while on, flashing while the track plays on underneath (as
+                // Pioneer's SLIP buttons do).
+                DeckControl::Slip if deck.slip_position.is_some() => Light::Flash,
+                DeckControl::Slip => on(deck.slip),
                 DeckControl::KeyShiftReset => on(deck.key_shift != 0.0),
                 DeckControl::ModePad { mode, pad, shift } => {
                     pads[d.index()].light(mode, pad as usize, shift, deck)
@@ -184,6 +188,7 @@ fn own_light(control: Control, snap: &EngineSnapshot, pads: &AllPads) -> bool {
                 | D::Quantize
                 | D::Keylock
                 | D::Vinyl
+                | D::Slip
                 | D::KeyShiftReset
                 | D::ModePad { .. }
         ),
@@ -233,7 +238,7 @@ pub fn frame(
         .iter()
         .map(|(&k, l)| (k, value(shows(l), lit_half)))
         .collect();
-    for (&k, _) in &notes {
+    for &k in notes.keys() {
         let Some(twin) = learned.mirror_of(k) else {
             continue;
         };
@@ -551,7 +556,7 @@ fn run(
             send_by_hand(&mut outputs, &recorder, &m);
         }
         keep_alive(&mut outputs);
-        let lit_half = (start.elapsed().as_millis() / FLASH.as_millis()) % 2 == 0;
+        let lit_half = (start.elapsed().as_millis() / FLASH.as_millis()).is_multiple_of(2);
         // No audio (it's reopening): as at start-up, the decks empty.
         let s = snap.unwrap_or_default();
         let mut now = frame(learned, &s, &pads, layers, lit_half);
@@ -622,8 +627,10 @@ mod tests {
 
     /// A deck with a track, paused on its cue point.
     fn loaded() -> EngineSnapshot {
-        let mut s = EngineSnapshot::default();
-        s.decks_live = 2;
+        let mut s = EngineSnapshot {
+            decks_live: 2,
+            ..Default::default()
+        };
         s.decks[0].track_id = Some(1);
         s.decks[0].bpm = Some(120.0);
         s.decks[0].tempo = 1.0;
@@ -861,6 +868,47 @@ mod tests {
         if let Some(i) = ms.iter().position(|m| m.deck == deck(0)) {
             let level = |layers: &Layers| meters(&ms, &s, layers)[i].1;
             assert!(level(&layers) > level(&Layers::default()), "deck 3's level");
+        }
+    }
+
+    /// The layer switch on a button of its own is lit while its hand is on deck 3
+    /// or 4. On the DDJ-400 it's SHIFT + headphone CUE, which has no light of its
+    /// own: that keeps showing the headphone CUE's, as SHIFT doesn't change it.
+    #[test]
+    fn a_layer_button_shows_the_hands_deck_but_not_the_ddj_400s() {
+        let mut s = loaded();
+        s.decks_live = 4;
+        let pads = AllPads::default();
+        let layers = Layers::default();
+        let rows = r#"{"device":"Four decks","inputs":[{"command":"deck_1_layer_toggle","message":"90 70"}]}"#;
+        let own = Learned::default();
+        own.replace(crate::core::midi::from_json(rows).unwrap().1);
+        let switch = (0x90, 0x70);
+        layers.set([false, false], true);
+        assert_eq!(frame(&own, &s, &pads, &layers, true)[&switch], 0, "deck 1");
+        layers.set([true, false], true);
+        assert_eq!(
+            frame(&own, &s, &pads, &layers, true)[&switch],
+            0x7F,
+            "deck 3"
+        );
+
+        let ddj = Learned::default();
+        ddj.seed_bundled("ddj-400");
+        let (cue, shifted) = ((0x90, 0x54), (0x90, 0x68));
+        assert_eq!(
+            ddj.get(shifted).map(|l| l.control),
+            Some(d(DeckControl::LayerToggle))
+        );
+        for pfl in [false, true] {
+            s.decks[2].pfl = pfl;
+            let f = frame(&ddj, &s, &pads, &layers, true);
+            assert_eq!(
+                f[&cue],
+                if pfl { 0x7F } else { 0 },
+                "deck 3's headphone cue"
+            );
+            assert_eq!(f[&shifted], f[&cue], "SHIFT + headphone CUE: the same");
         }
     }
 

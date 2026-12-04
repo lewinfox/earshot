@@ -1,8 +1,8 @@
-//! The Suggestions pane: what to play after the reference track, ranked, with each
-//! part of the score shown as a small bar. Master / A / B / Selected picks the
-//! reference (`core::history` works it out; in Prepare, Master is Prepare's player
-//! while it plays); Drop / Hold / Build picks the energy direction. The list is the
-//! one track table, so its columns, sort and filters work as everywhere else.
+//! The Suggestions pane: what to play after the reference track, ranked. Master / A /
+//! B / Selected picks the reference (`core::history` works it out; in Prepare, Master
+//! is Prepare's player while it plays); Drop / Hold / Build picks the energy
+//! direction. Each track's Mix is its Camelot move from the reference's key. The list
+//! is the one track table, so its columns, sort and filters work as everywhere else.
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -21,7 +21,9 @@ use crate::core::query::{self, Dir, Expr, Sort};
 use crate::core::selection::Selection;
 use crate::core::suggest::{Direction, Scored};
 use crate::core::track::TrackId;
+use crate::core::view::ViewCmd;
 use crate::ui::panels::CoreView;
+use crate::ui::prefs::BPM_RANGES;
 use crate::ui::theme::THEME;
 use crate::ui::widgets::{Seg, segmented};
 
@@ -37,6 +39,8 @@ struct Stamp {
     direction: Direction,
     played: u64,
     lib: u64,
+    /// The BPM range, in thousandths.
+    range: i64,
 }
 
 /// The tempo (to 0.1 BPM) and key the list was worked out for.
@@ -102,6 +106,7 @@ impl SuggestUi {
             direction: self.direction,
             played: v.history.rev(),
             lib: v.lib.rev(),
+            range: (v.bpm_range * 1000.0).round() as i64,
         };
         let tempo: Tempo = ((r.bpm.unwrap_or(0.0) * 10.0).round() as i64, r.key);
         match self.computed_for {
@@ -123,9 +128,15 @@ impl SuggestUi {
             _ => {}
         }
         self.settling = None;
-        self.list = v
-            .history
-            .suggest(v.lib, &r, self.direction, &Default::default(), 80, true);
+        self.list = v.history.suggest(
+            v.lib,
+            &r,
+            self.direction,
+            &Default::default(),
+            80,
+            true,
+            v.bpm_range,
+        );
         self.reference = Some(r);
         self.computed_for = Some((stamp, tempo));
     }
@@ -147,6 +158,13 @@ impl SuggestUi {
         match table.sort {
             Some((ColumnId::Score, dir)) => {
                 rows.sort_by(|a, b| a.total.total_cmp(&b.total));
+                if dir == Dir::Desc {
+                    rows.reverse();
+                }
+            }
+            Some((ColumnId::Mix, dir)) => {
+                let mix = |s: &Scored| s.mix.map_or(-1.0, |m| m.score());
+                rows.sort_by(|a, b| mix(a).total_cmp(&mix(b)));
                 if dir == Dir::Desc {
                     rows.reverse();
                 }
@@ -181,68 +199,23 @@ impl SuggestUi {
         table: &mut TableState,
         out: &mut Vec<Command>,
     ) -> bool {
-        // A deck that's no longer shown (back to two decks): follow Master instead.
-        if matches!(self.source, RefSource::Deck(d) if d >= v.decks) {
-            self.source = RefSource::Master;
-        }
         ui.horizontal(|ui| {
             ui.label(RichText::new("After").color(THEME.muted));
-            let mut sources = vec![
-                Seg::new(RefSource::Master, "Master")
-                    .tip("Whichever deck is playing (in Prepare, the player while it plays)"),
-            ];
-            // One per deck shown: A and B, or A to D.
-            for (d, (name, tip)) in DECK_SOURCES.iter().enumerate().take(v.decks) {
-                sources.push(Seg::new(RefSource::Deck(d), name).tip(tip));
-            }
-            sources.push(
-                Seg::new(RefSource::Selected, "Selected")
-                    .tip("The track selected in the focused list, or the selected Flow card"),
-            );
-            if let Some(src) = segmented(ui, self.source, &sources) {
-                self.source = src;
-            }
+            source_picker(ui, &mut self.source, v.decks);
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                 if let Some(d) = segmented(ui, self.direction, &directions()) {
                     self.direction = d;
+                }
+                if let Some(p) = range_drag(ui, v.bpm_range) {
+                    out.push(ViewCmd::BpmRange(p).into());
                 }
             });
         });
         ui.horizontal(|ui| match &self.reference {
             None => {
-                let hint = match self.source {
-                    RefSource::Master => "Nothing is playing".to_string(),
-                    RefSource::Deck(d) => format!("Nothing on deck {}", letter(d)),
-                    RefSource::Selected => "Select a track in the library".to_string(),
-                };
-                ui.label(RichText::new(hint).color(THEME.muted));
+                ui.label(RichText::new(nothing(self.source)).color(THEME.muted));
             }
-            Some(r) => {
-                match r.deck {
-                    Some(d) => {
-                        let (name, colour) = match DeckId::new(d) {
-                            Some(_) => (format!("deck {}", letter(d)), THEME.deck[d.min(1)]),
-                            None => ("Prepare's player".to_string(), THEME.accent),
-                        };
-                        let text = RichText::new(format!(
-                            "{}{name}",
-                            if r.playing { "LIVE " } else { "" }
-                        ))
-                        .color(colour);
-                        ui.label(if r.playing { text.strong() } else { text })
-                    }
-                    None => ui.label(RichText::new("Selected").color(THEME.muted)),
-                };
-                let detail = format!(
-                    "{} BPM  {}",
-                    r.bpm.map_or("?".into(), |b| format!("{b:.1}")),
-                    r.key.map_or("?".into(), key_name)
-                );
-                ui.label(RichText::new(detail).color(THEME.muted));
-                if let Some(t) = v.lib.get(r.id) {
-                    ui.add(egui::Label::new(&t.title).truncate());
-                }
-            }
+            Some(r) => reference_line(ui, v, r),
         });
         ui.add_space(2.0);
 
@@ -268,6 +241,86 @@ impl SuggestUi {
         }
         .show(ui, v, media, out);
         res.clicked
+    }
+}
+
+/// The track a pane measures from: where it is (a deck, "LIVE" while it plays, or
+/// the selection), its tempo and key as it's playing, and its title.
+pub fn reference_line(ui: &mut Ui, v: &CoreView, r: &RefTrack) {
+    match r.deck {
+        Some(d) => {
+            let (name, colour) = match DeckId::new(d) {
+                Some(_) => (format!("deck {}", letter(d)), THEME.deck[d.min(1)]),
+                None => ("Prepare's player".to_string(), THEME.accent),
+            };
+            let text = RichText::new(format!("{}{name}", if r.playing { "LIVE " } else { "" }))
+                .color(colour);
+            ui.label(if r.playing { text.strong() } else { text })
+        }
+        None => ui.label(RichText::new("Selected").color(THEME.muted)),
+    };
+    let detail = format!(
+        "{} BPM  {}",
+        r.bpm.map_or("?".into(), |b| format!("{b:.1}")),
+        r.key.map_or("?".into(), key_name)
+    );
+    ui.label(RichText::new(detail).color(THEME.muted));
+    if let Some(t) = v.lib.get(r.id) {
+        ui.add(egui::Label::new(&t.title).truncate());
+    }
+}
+
+/// Master / A / B (/ C / D) / Selected: which track a pane measures from (the
+/// Suggestions pane and the Camelot wheel each have their own). A deck that's no
+/// longer shown (back to two decks) goes back to Master.
+pub fn source_picker(ui: &mut Ui, source: &mut RefSource, decks: usize) {
+    if matches!(*source, RefSource::Deck(d) if d >= decks) {
+        *source = RefSource::Master;
+    }
+    let mut sources = vec![
+        Seg::new(RefSource::Master, "Master")
+            .tip("Whichever deck is playing (in Prepare, the player while it plays)"),
+    ];
+    // One per deck shown: A and B, or A to D.
+    for (d, (name, tip)) in DECK_SOURCES.iter().enumerate().take(decks) {
+        sources.push(Seg::new(RefSource::Deck(d), name).tip(tip));
+    }
+    sources.push(
+        Seg::new(RefSource::Selected, "Selected")
+            .tip("The track selected in the focused list, or the selected Flow card"),
+    );
+    if let Some(src) = segmented(ui, *source, &sources) {
+        *source = src;
+    }
+}
+
+/// The BPM range (`range`, a fraction) as "±5%", to drag or type in: Some(the new
+/// range, in percent) once it's changed. Suggestions and the Camelot wheel's BPM
+/// box share it.
+pub fn range_drag(ui: &mut Ui, range: f64) -> Option<f64> {
+    let mut percent = (range * 100.0).round();
+    let r = ui
+        .add(
+            egui::DragValue::new(&mut percent)
+                .range(BPM_RANGES)
+                .speed(0.1)
+                .max_decimals(0)
+                .prefix("±")
+                .suffix("%"),
+        )
+        .on_hover_text(
+            "How far a track's BPM may be from this one's (or half or double it). \
+             Drag, or click to type.",
+        );
+    (r.changed() && percent.round() != (range * 100.0).round()).then_some(percent.round())
+}
+
+/// What a pane says when its source has no track.
+pub fn nothing(source: RefSource) -> String {
+    match source {
+        RefSource::Master => "Nothing is playing".to_string(),
+        RefSource::Deck(d) => format!("Nothing on deck {}", letter(d)),
+        RefSource::Selected => "Select a track in the library".to_string(),
     }
 }
 

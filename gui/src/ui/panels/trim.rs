@@ -263,6 +263,11 @@ fn parse_clock(text: &str) -> Option<f64> {
     }
 }
 
+/// The deck the tool works on: Prepare's target.
+fn target(cx: &Cx) -> DeckId {
+    cx.prefs.target()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -274,9 +279,4 @@ mod tests {
         assert_eq!(parse_clock("12.5"), Some(12.5));
         assert_eq!(parse_clock("x"), None);
     }
-}
-
-/// The deck the tool works on: Prepare's target.
-fn target(cx: &Cx) -> DeckId {
-    cx.prefs.target()
 }

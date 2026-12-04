@@ -97,18 +97,19 @@ def find_files(library: cratelib.Library, roots: list[Path], known: dict[str, st
     for only inside `roots`: earshot's music folders and the folders the user picked
     for this library. Never above them: listing the home folder or whole drives
     would go through Downloads, Documents and other programs' data, which macOS
-    asks the user about folder by folder. Returns the rules that apply now."""
+    asks the user about folder by folder. A streaming service's track has no file to
+    find. Returns the rules that apply now."""
     mapping = seed(known)
-    tracks = [(t.location, t.file_size) for t in library.tracks.values() if t.file is None]
+    lost = [t for t in library.tracks.values() if t.file is None and not t.is_stream]
+    tracks = [(t.location, t.file_size) for t in lost]
     start = [r for r in roots if r.is_dir()]
     if not tracks or not start:
         return known
     progress = lambda m: send({"progress": m})
     # The roots are the bounds too, so the search doesn't widen past them.
     paths = discover(tracks, start, start, cratelib.PathMap(mapping), progress=progress)
-    for t in library.tracks.values():
-        if t.file is None:
-            t.file = paths.find(t.location)
+    for t in lost:
+        t.file = paths.find(t.location)
     return {k: v for k, v in paths.mapping.items() if (k, v) != ("/", "Z:/")}
 
 
@@ -155,6 +156,10 @@ def track_json(t: cratelib.Track, cues: bool) -> dict:
         "id": t.id,
         "location": t.location,
         "file": str(t.file) if t.file else None,
+        # A streaming service's entry (no file anywhere), and the track's id on each
+        # service it's on, a downloaded copy's included: {"soundcloud": "1112985322"}.
+        "stream": t.is_stream,
+        "stream_ids": t.stream_ids,
         "title": t.title,
         "artist": t.artist,
         "album": t.album,

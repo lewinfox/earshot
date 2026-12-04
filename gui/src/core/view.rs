@@ -135,6 +135,8 @@ impl Source {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Aside {
     Suggestions,
+    /// The Camelot wheel: the playing key, the moves from it, and a key filter.
+    Camelot,
 }
 
 /// Prepare's tool tabs, under the player: what we're doing to the track.
@@ -263,6 +265,9 @@ pub enum ViewCmd {
     WaveZoom(f64),
     /// The size of everything (1.0 is 100 %).
     UiScale(f32),
+    /// How far from the reference's BPM Suggestions and the Camelot wheel go, in
+    /// percent.
+    BpmRange(f64),
     /// A panel was dragged to this size (points), in the current mode.
     Resize(Region, f32),
     /// Show Perform's mixer (the top bar's Mixer switch).

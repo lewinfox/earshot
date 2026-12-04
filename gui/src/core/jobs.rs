@@ -59,6 +59,9 @@ pub struct Running {
     /// One of the jobs counted on the jobs pill; not for a summary row such as
     /// "Analysis: 5 tracks waiting" ([`Jobs::summary`]).
     pub counted: bool,
+    /// For a summary row: how many jobs it stands for (the 5 tracks waiting), which
+    /// the jobs pill counts ([`Job::stands_for`]).
+    pub stands_for: u64,
 }
 
 impl Running {
@@ -131,6 +134,7 @@ impl Jobs {
                     progress: None,
                     queued,
                     counted,
+                    stands_for: 0,
                 },
             });
             id
@@ -140,6 +144,22 @@ impl Jobs {
             jobs: self.clone(),
             id,
         }
+    }
+
+    /// How many jobs there are in `list` ([`Jobs::list`]): running or waiting, the
+    /// ones a summary row stands for too. (Those waiting are counted from the rows
+    /// that are queued.)
+    pub fn count(list: &[Running]) -> Count {
+        let mut c = Count::default();
+        for r in list {
+            let n = if r.counted { 1 } else { r.stands_for };
+            if r.queued {
+                c.waiting += n;
+            } else {
+                c.running += n;
+            }
+        }
+        c
     }
 
     /// The jobs: those running, oldest first, then those queued.
@@ -182,6 +202,19 @@ impl Jobs {
     }
 }
 
+/// How many jobs there are ([`Jobs::count`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Count {
+    pub running: u64,
+    pub waiting: u64,
+}
+
+impl Count {
+    pub fn total(self) -> u64 {
+        self.running + self.waiting
+    }
+}
+
 /// A job running: see [`Jobs::start`]. Dropping it ends it.
 pub struct Job {
     jobs: Jobs,
@@ -212,6 +245,11 @@ impl Job {
     /// cancelling until it's dropped.
     pub fn cancelling(&self) {
         self.jobs.update(self.id, |r| r.cancelling = true);
+    }
+
+    /// A summary row stands for `n` jobs (tracks waiting), for the jobs pill's count.
+    pub fn stands_for(&self, n: u64) {
+        self.jobs.update(self.id, |r| r.stands_for = n);
     }
 
     /// Its turn has come: no longer queued.
@@ -302,6 +340,25 @@ mod tests {
         drop(b);
         assert!(jobs.list().is_empty());
         assert_eq!(woken.load(Ordering::Relaxed), 12);
+    }
+
+    #[test]
+    fn the_count_takes_in_what_a_summary_stands_for() {
+        let jobs = Jobs::default();
+        let (_a, _b) = (jobs.start("Analysing a"), jobs.start("Analysing b"));
+        let _q = jobs.queue("Stems for c");
+        let s = jobs.summary("Analysis");
+        assert_eq!(
+            Jobs::count(&jobs.list()),
+            Count {
+                running: 2,
+                waiting: 1
+            }
+        );
+        s.say("500 tracks waiting");
+        s.stands_for(500);
+        let c = Jobs::count(&jobs.list());
+        assert_eq!((c.running, c.waiting, c.total()), (2, 501, 503));
     }
 
     #[test]

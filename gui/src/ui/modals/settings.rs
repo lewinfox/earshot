@@ -34,6 +34,8 @@ pub struct AnalysisEnv<'a> {
     pub quick_new: bool,
     /// The folders and buckets are looked through when the app starts.
     pub scan_at_start: bool,
+    /// Other libraries' streaming tracks are listed, greyed out.
+    pub show_streaming: bool,
     /// What removing tracks from the library does with their files.
     pub on_remove: crate::core::settings::OnRemove,
     /// Background workers allowed at once now.
@@ -286,6 +288,18 @@ fn analysis(ui: &mut Ui, env: &AnalysisEnv) -> Vec<Command> {
         "Look through the music folders and the buckets for new and changed tracks \
          each time earshot starts. Off: only when you ask (the library's Rescan, a \
          bucket's Read again).",
+    );
+    let mut streaming = env.show_streaming;
+    if ui
+        .checkbox(&mut streaming, "Show streaming tracks in library")
+        .changed()
+    {
+        out.push(Command::App(AppCmd::ShowStreaming(streaming)));
+    }
+    muted(
+        ui,
+        "Another library's SoundCloud and Spotify tracks, listed greyed out: earshot can't \
+         play them, but a SoundCloud one opens in the browser (right-click).",
     );
     ui.horizontal(|ui| {
         use crate::core::settings::OnRemove;

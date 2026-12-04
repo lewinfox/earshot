@@ -10,7 +10,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use egui::{Align, Color32, CornerRadius, RichText, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
+use egui::{Align, Color32, RichText, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use egui_extras::{Column, TableBuilder};
 use serde::{Deserialize, Serialize};
 
@@ -19,8 +19,10 @@ use super::tracks::{Media, MenuAt, status_mark, title_cell, track_menu};
 use crate::core::command::Command;
 use crate::core::edit::{self, EditCmd};
 use crate::core::index::LibraryCmd;
+use crate::core::keys::{Camelot, key_name};
 use crate::core::query::{self, Dir, Expr, Field, Op, Sort, Value};
 use crate::core::selection::{Mods, Selection};
+use crate::core::sources::Source;
 use crate::core::suggest::Scored;
 use crate::core::track::{Status, Track, TrackId};
 use crate::ui::panels::CoreView;
@@ -51,6 +53,8 @@ pub enum ColumnId {
     Tags,
     Comment,
     File,
+    /// The source (music folder, bucket…) each of its copies is in.
+    Source,
     /// Times played, in any session.
     Plays,
     /// How long ago it last played.
@@ -59,8 +63,10 @@ pub enum ColumnId {
     Change,
     /// Suggestions: the score, 0-100.
     Score,
-    /// Suggestions: a bar per part of the score.
-    Parts,
+    /// Suggestions: the Camelot move from the reference's key (`core::suggest::Move`).
+    /// Was a bar per part of the score, saved as "Parts".
+    #[serde(alias = "Parts")]
+    Mix,
 }
 
 /// What a cell draws from.
@@ -130,7 +136,7 @@ const fn col(
 }
 
 /// Every column, in the columns menu's order.
-pub const COLUMNS: [ColumnDef; 22] = [
+pub const COLUMNS: [ColumnDef; 23] = [
     col(
         ColumnId::Index,
         "#",
@@ -290,6 +296,28 @@ pub const COLUMNS: [ColumnDef; 22] = [
         },
     ),
     col(
+        ColumnId::Source,
+        "Source",
+        "Source (music folder, bucket…)",
+        None,
+        140.0,
+        false,
+        |ui, c| {
+            let text = source_text(c.t, c.v.sources);
+            let r = ui.add(
+                egui::Label::new(RichText::new(&text).color(THEME.muted))
+                    .truncate()
+                    .selectable(false)
+                    .sense(Sense::hover()),
+            );
+            let full = match &c.t.remote {
+                Some(url) if *url != c.t.path => format!("{}\n{url}", c.t.path),
+                _ => c.t.path.clone(),
+            };
+            r.on_hover_text(full);
+        },
+    ),
+    col(
         ColumnId::Plays,
         "Plays",
         "Plays",
@@ -321,22 +349,20 @@ pub const COLUMNS: [ColumnDef; 22] = [
     ),
     col(ColumnId::Score, "", "Score", None, 28.0, true, |ui, c| {
         if let Some(s) = c.score {
-            ui.label(RichText::new(format!("{:.0}", s.total * 100.0)).strong());
+            // What it's made of, on hover: each part's score.
+            let parts: Vec<String> = s
+                .parts
+                .iter()
+                .map(|p| match p.score {
+                    Some(v) => format!("{} {:.0}%", p.name, v * 100.0),
+                    None => format!("{} unknown", p.name),
+                })
+                .collect();
+            ui.label(RichText::new(format!("{:.0}", s.total * 100.0)).strong())
+                .on_hover_text(parts.join("\n"));
         }
     }),
-    col(
-        ColumnId::Parts,
-        "",
-        "Score parts",
-        None,
-        54.0,
-        true,
-        |ui, c| {
-            if let Some(s) = c.score {
-                bars(ui, s);
-            }
-        },
-    ),
+    col(ColumnId::Mix, "Mix", "Mix", None, 64.0, true, mix_cell),
 ];
 
 /// A bucket track's mark: a cloud while it's only in its bucket, a tick once it's
@@ -411,7 +437,7 @@ pub fn def(id: ColumnId) -> &'static ColumnDef {
 }
 
 /// The columns any library list can show.
-pub const LIBRARY_COLUMNS: [ColumnId; 19] = [
+pub const LIBRARY_COLUMNS: [ColumnId; 20] = [
     ColumnId::Index,
     ColumnId::Status,
     ColumnId::Download,
@@ -429,12 +455,13 @@ pub const LIBRARY_COLUMNS: [ColumnId; 19] = [
     ColumnId::Tags,
     ColumnId::Comment,
     ColumnId::File,
+    ColumnId::Source,
     ColumnId::Plays,
     ColumnId::LastPlayed,
 ];
 
 /// The suggestions' columns: the library's and the score's.
-pub const SUGGEST_COLUMNS: [ColumnId; 21] = [
+pub const SUGGEST_COLUMNS: [ColumnId; 22] = [
     ColumnId::Status,
     ColumnId::Download,
     ColumnId::Wave,
@@ -451,11 +478,12 @@ pub const SUGGEST_COLUMNS: [ColumnId; 21] = [
     ColumnId::Tags,
     ColumnId::Comment,
     ColumnId::File,
+    ColumnId::Source,
     ColumnId::Plays,
     ColumnId::LastPlayed,
     ColumnId::Change,
     ColumnId::Score,
-    ColumnId::Parts,
+    ColumnId::Mix,
 ];
 
 // ---- per-view state --------------------------------------------------------------------
@@ -497,11 +525,11 @@ impl TableView {
     pub fn default_state(self) -> TableState {
         use ColumnId::*;
         let ids: &[ColumnId] = match self {
-            TableView::Suggest => &[Title, Change, Key, Score, Parts],
+            TableView::Suggest => &[Title, Bpm, Change, Key, Mix, Score],
             TableView::Playlist | TableView::Flow | TableView::History => {
                 &[Index, Status, Wave, Title, Artist, Bpm, Key, Time]
             }
-            TableView::Duplicates => &[Status, Title, Artist, Bpm, Time, File],
+            TableView::Duplicates => &[Status, Title, Artist, Bpm, Time, Source, File],
             TableView::Bucket => &[Status, Download, Wave, Title, Artist, Genre, Bpm, Key, Time],
             _ => &[Status, Wave, Title, Artist, Bpm, Key, Time],
         };
@@ -512,6 +540,8 @@ impl TableView {
             sized: BTreeSet::new(),
             fitted: 0,
             download_offered: false,
+            // A new table starts with the columns it should have.
+            source_offered: true,
         }
     }
 }
@@ -528,6 +558,8 @@ pub enum Filter {
     /// Any of these values, whole (as a bucket pane's Artist and Genre lists pick
     /// them); a genre matches one of a track's several.
     Values(BTreeSet<String>),
+    /// Any of these keys (as the Camelot wheel picks them).
+    Keys(BTreeSet<Camelot>),
 }
 
 impl Filter {
@@ -537,6 +569,7 @@ impl Filter {
             Filter::Status(s) => s.is_empty(),
             Filter::Colour(s) => s.is_empty(),
             Filter::Values(s) => s.is_empty(),
+            Filter::Keys(s) => s.is_empty(),
         }
     }
 
@@ -579,6 +612,11 @@ impl Filter {
                     .map(|s| Expr::Cmp(field, Op::Eq, Value::Text(s.to_lowercase())))
                     .collect(),
             ),
+            Filter::Keys(set) => Expr::Or(
+                set.iter()
+                    .map(|k| Expr::Cmp(Field::Key, Op::Eq, Value::Key(*k)))
+                    .collect(),
+            ),
         })
     }
 
@@ -597,6 +635,11 @@ impl Filter {
                 .collect::<Vec<_>>()
                 .join(" or "),
             Filter::Values(set) => set.iter().cloned().collect::<Vec<_>>().join(" or "),
+            Filter::Keys(set) => set
+                .iter()
+                .map(|k| key_name(*k))
+                .collect::<Vec<_>>()
+                .join(" or "),
         }
     }
 }
@@ -621,6 +664,8 @@ pub struct TableState {
     /// The download column was put in once, when the library first had bucket
     /// tracks ([`TableState::offer_download`]): taken out since, it stays out.
     pub download_offered: bool,
+    /// The source column was put in once ([`TableState::offer_source`]).
+    pub source_offered: bool,
 }
 
 impl Default for TableState {
@@ -630,6 +675,22 @@ impl Default for TableState {
 }
 
 impl TableState {
+    /// The duplicates: show which source each copy is in, by putting the source
+    /// column in (before the file name, or last) if it isn't there. Once, for a
+    /// table kept from before there was one: the user may take it out again.
+    pub fn offer_source(&mut self) {
+        if std::mem::replace(&mut self.source_offered, true) || self.shows(ColumnId::Source) {
+            return;
+        }
+        let at = self
+            .columns
+            .iter()
+            .position(|c| c.0 == ColumnId::File)
+            .unwrap_or(self.columns.len());
+        self.columns
+            .insert(at, (ColumnId::Source, def(ColumnId::Source).width));
+    }
+
     /// The library has bucket tracks: show which are downloaded, by putting the
     /// download column in (after the status, or first) if it isn't there. Once: the
     /// user may take it out again.
@@ -701,11 +762,46 @@ impl TableState {
         }
     }
 
+    /// The keys the Key column's [`Filter::Keys`] picks (empty: it hasn't one).
+    pub fn keys(&self) -> BTreeSet<Camelot> {
+        match self.filter_of(ColumnId::Key) {
+            Some(Filter::Keys(set)) => set.clone(),
+            _ => BTreeSet::new(),
+        }
+    }
+
+    /// Show only the rows in one of `keys` (none: stop filtering by key).
+    pub fn set_keys(&mut self, keys: BTreeSet<Camelot>) {
+        self.filters.retain(|(id, _)| *id != ColumnId::Key);
+        if !keys.is_empty() {
+            self.filters.push((ColumnId::Key, Filter::Keys(keys)));
+        }
+    }
+
+    /// What's typed in a column's filter, if anything.
+    pub fn text_filter(&self, c: ColumnId) -> Option<&str> {
+        match self.filter_of(c) {
+            Some(Filter::Text(s)) => Some(s.trim()),
+            _ => None,
+        }
+    }
+
+    /// Filter a column by text, as if typed in (`None`: stop filtering by it).
+    pub fn set_text_filter(&mut self, c: ColumnId, text: Option<String>) {
+        self.filters.retain(|(id, _)| *id != c);
+        if let Some(t) = text {
+            self.filters.push((c, Filter::Text(t)));
+        }
+    }
+
     /// The column's filter, made (empty, of the right kind) if it hasn't one.
     pub fn filter_mut(&mut self, c: ColumnId) -> &mut Filter {
-        // Values all let go of: the column's own kind again, to type in.
-        self.filters
-            .retain(|(id, f)| !(*id == c && matches!(f, Filter::Values(s) if s.is_empty())));
+        // Values or keys all let go of: the column's own kind again, to type in.
+        self.filters.retain(|(id, f)| {
+            !(*id == c
+                && matches!(f, Filter::Values(s) if s.is_empty())
+                    | matches!(f, Filter::Keys(s) if s.is_empty()))
+        });
         if let Some(i) = self.filters.iter().position(|(id, _)| *id == c) {
             return &mut self.filters[i].1;
         }
@@ -889,8 +985,6 @@ impl TrackTable<'_> {
         let mut row_rects: Vec<(usize, egui::Rect)> = vec![];
         let mut outlines: Vec<(egui::Rect, Color32)> = vec![];
         let two_lines = row_height > 30.0;
-        // Rows (and the waveforms in them) grow with the text.
-        let row_height = row_height;
         let state_now = state.clone();
         let mut menu_state: Option<TableState> = None;
         // Wider than its pane (columns dragged out, or more of them than fit at
@@ -952,8 +1046,13 @@ impl TrackTable<'_> {
                             // and the tracks on the decks have their own marks).
                             row.set_hovered(false);
                             let loaded_on = v.loaded.iter().find(|l| l.0 == tid).map(|l| l.1);
+                            // A streaming service's track: shown, greyed, as it can't play.
+                            let stream = t.stream.is_some();
                             for &(c, _) in &shown {
                                 row.col(|ui| {
+                                    if stream {
+                                        ui.multiply_opacity(STREAM_OPACITY);
+                                    }
                                     let mut cell = Cell {
                                         t,
                                         v: *v,
@@ -983,13 +1082,13 @@ impl TrackTable<'_> {
                                     },
                                 ));
                             }
-                            if resp.double_clicked() {
+                            if resp.double_clicked() && !stream {
                                 out.push(LibraryCmd::Load(tid).into());
                             }
                             if resp.secondary_clicked() {
                                 acts.push(RowAct::RightClick(tid));
                             }
-                            if resp.drag_started() {
+                            if resp.drag_started() && !stream {
                                 acts.push(RowAct::Drag(tid));
                             }
                             if resp.dragged() {
@@ -1237,6 +1336,15 @@ fn header_menu(ui: &mut Ui, c: ColumnId, s: &mut TableState, available: &[Column
                     }
                 }
             }
+            Filter::Keys(set) => {
+                // Picked on the Camelot wheel: here they can only be let go of.
+                for k in set.clone() {
+                    let mut on = true;
+                    if ui.checkbox(&mut on, key_name(k)).changed() {
+                        set.remove(&k);
+                    }
+                }
+            }
         }
         if s.filter_of(c).is_some() && ui.button("Clear this filter").clicked() {
             s.filters.retain(|(id, _)| *id != c);
@@ -1386,11 +1494,54 @@ pub fn auto_widths(
         let widest = texts.iter().take(20).map(|t| width(t)).fold(0.0, f32::max);
         // Room for the sort arrow beside the header, and the cell's margins.
         let header = width(def(c).title) + 24.0;
-        out.insert(c, (widest + 12.0).max(header).max(40.0).min(AUTO_MAX));
+        out.insert(c, (widest + 12.0).max(header).clamp(40.0, AUTO_MAX));
     }
     ctx.data_mut(|d| d.insert_temp(id, (lib.rev(), out.clone())));
     out
 }
+
+/// Which sources a track's copies are in, by name ("Music", "My bucket"): the
+/// source holding its file on this computer, then the bucket holding its object.
+/// A copy in no source's folder (imported from another program's library, say)
+/// shows its folder instead.
+fn source_text(t: &Track, sources: &[Source]) -> String {
+    if let Some(stream) = &t.stream {
+        return stream.name().to_string();
+    }
+    let named = |path: &str| {
+        sources
+            .iter()
+            .filter_map(|s| {
+                let loc = s.location.as_ref()?.to_string_lossy();
+                let loc = loc.trim_end_matches(['/', '\\']);
+                let rest = path.strip_prefix(loc)?;
+                rest.starts_with(['/', '\\'])
+                    .then(|| (loc.len(), s.name.clone()))
+            })
+            .max_by_key(|(n, _)| *n)
+            .map(|(_, name)| name)
+    };
+    let folder = |path: &str| {
+        path.rsplit_once(['/', '\\'])
+            .map_or(path, |(dir, _)| dir)
+            .to_string()
+    };
+    let mut parts = vec![];
+    if !crate::core::bucket::in_bucket(&t.path) {
+        parts.push(named(&t.path).unwrap_or_else(|| folder(&t.path)));
+    }
+    if let Some(url) = &t.remote {
+        parts.push(named(url).unwrap_or_else(|| {
+            // s3://bucket/key: the bucket.
+            let mut it = url.splitn(4, '/');
+            it.by_ref().take(3).collect::<Vec<_>>().join("/")
+        }));
+    }
+    parts.join(" + ")
+}
+
+/// How visible a streaming track's row is: greyed, as earshot can't play it.
+const STREAM_OPACITY: f32 = 0.4;
 
 /// A grey cell, cut short to fit.
 fn muted_cell(ui: &mut Ui, s: &str) {
@@ -1563,38 +1714,20 @@ pub fn stars(ui: &mut Ui, n: u8) -> Option<u8> {
     Some(if k == n { 0 } else { k })
 }
 
-const BARS: [(&str, Color32); 3] = [
-    ("key", THEME.score[0]),
-    ("tempo", THEME.score[1]),
-    ("energy", THEME.score[2]),
-];
-
-/// One small bar per part of the score, with the numbers on hover.
-fn bars(ui: &mut Ui, s: &Scored) {
-    let (rect, resp) = ui.allocate_exact_size(vec2(50.0, 18.0), Sense::hover());
-    // A part that couldn't be scored (no key, say) shows as an empty bar.
-    let values = BARS.map(|(name, _)| s.part(name));
-    let h = 4.0;
-    for (i, ((_, colour), v)) in BARS.iter().zip(values).enumerate() {
-        let y = rect.top() + 2.0 + i as f32 * (h + 1.5);
-        let track = egui::Rect::from_min_size(pos2(rect.left(), y), vec2(rect.width(), h));
-        ui.painter()
-            .rect_filled(track, CornerRadius::same(2), THEME.line);
-        let mut fill = track;
-        fill.set_width(track.width() * v.unwrap_or(0.0).clamp(0.0, 1.0) as f32);
-        ui.painter()
-            .rect_filled(fill, CornerRadius::same(2), *colour);
-    }
-    resp.on_hover_text(
-        BARS.iter()
-            .zip(values)
-            .map(|((name, _), v)| match v {
-                Some(v) => format!("{name} {:.0}%", v * 100.0),
-                None => format!("{name} unknown"),
-            })
-            .collect::<Vec<_>>()
-            .join("\n"),
-    );
+/// The Camelot move from the reference's key: plain for a safe one, coloured for a
+/// bold one, muted for a clash. What it is on hover.
+fn mix_cell(ui: &mut Ui, c: &mut Cell) {
+    let Some(m) = c.score.and_then(|s| s.mix) else {
+        return;
+    };
+    let text = RichText::new(m.label()).size(11.0);
+    let text = match m {
+        crate::core::suggest::Move::Clash => text.color(THEME.muted),
+        m if m.safe() => text,
+        _ => text.color(THEME.warn),
+    };
+    ui.add(egui::Label::new(text).selectable(false))
+        .on_hover_text(m.describe());
 }
 
 #[cfg(test)]
@@ -1715,6 +1848,64 @@ mod tests {
                 assert!(v.available().contains(&c), "{v:?} {c:?}");
             }
         }
+    }
+
+    #[test]
+    fn the_source_column_names_the_sources_a_tracks_copies_are_in() {
+        use crate::core::sources::{SourceConfig, SourceKind};
+        let source = |id, kind, name: &str, loc: &str| Source {
+            id,
+            kind,
+            name: name.into(),
+            location: Some(loc.into()),
+            config: SourceConfig::default(),
+            enabled: true,
+        };
+        let sources = [
+            source(1, SourceKind::Folder, "Music", "/home/me/Music"),
+            source(2, SourceKind::Folder, "House", "/home/me/Music/House/"),
+            source(3, SourceKind::S3, "Cloud", "s3://tunes/dj"),
+        ];
+        let track = |path: &str, remote: Option<&str>| {
+            let mut t = Track::new(crate::core::track::lib_track(1, "t", "a"));
+            t.path = path.into();
+            t.remote = remote.map(Into::into);
+            t
+        };
+        let text = |t: &Track| source_text(t, &sources);
+        assert_eq!(text(&track("/home/me/Music/a.mp3", None)), "Music");
+        // The innermost source.
+        assert_eq!(text(&track("/home/me/Music/House/b.mp3", None)), "House");
+        // Not a prefix of a name.
+        assert_eq!(
+            text(&track("/home/me/Musical/c.mp3", None)),
+            "/home/me/Musical"
+        );
+        let url = "s3://tunes/dj/d.mp3";
+        assert_eq!(text(&track(url, Some(url))), "Cloud");
+        assert_eq!(
+            text(&track("/home/me/Music/d.mp3", Some(url))),
+            "Music + Cloud"
+        );
+        let other = "s3://other/e.mp3";
+        assert_eq!(text(&track(other, Some(other))), "s3://other");
+    }
+
+    #[test]
+    fn a_kept_duplicates_table_gets_the_source_column_once() {
+        let mut s = TableView::Duplicates.default_state();
+        assert!(s.shows(ColumnId::Source));
+        // As kept from before there was one.
+        s.columns.retain(|c| c.0 != ColumnId::Source);
+        s.source_offered = false;
+        s.offer_source();
+        let ids: Vec<_> = s.columns.iter().map(|c| c.0).collect();
+        let at = ids.iter().position(|&c| c == ColumnId::Source).unwrap();
+        assert_eq!(ids[at + 1], ColumnId::File);
+        // Taken out again, it stays out.
+        s.toggle_column(ColumnId::Source);
+        s.offer_source();
+        assert!(!s.shows(ColumnId::Source));
     }
 
     #[test]

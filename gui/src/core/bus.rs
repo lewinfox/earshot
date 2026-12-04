@@ -64,7 +64,7 @@ pub const AUDIO_TAPER_CUT_DB: f64 = -12.0;
 
 impl Range {
     /// Value to travel, 0..1.
-    pub fn to_pos(&self, v: f64) -> f64 {
+    pub fn to_pos(self, v: f64) -> f64 {
         let v = v.clamp(self.min, self.max);
         match (self.centre, self.taper) {
             (Some(_), Taper::Audio) if v <= self.min => 0.0,
@@ -80,7 +80,8 @@ impl Range {
         }
     }
 
-    /// Travel (0..1) to value.
+    /// Travel (0..1) to value. (`from_` the travel, by this range.)
+    #[allow(clippy::wrong_self_convention)]
     pub fn from_pos(&self, p: f64) -> f64 {
         let p = p.clamp(0.0, 1.0);
         match (self.centre, self.taper) {
@@ -657,6 +658,9 @@ pub enum DeckControl {
     /// Vinyl mode: the jog wheels' tops (and the mouse on the waveform) scratch. Off,
     /// they only bend.
     Vinyl,
+    /// Slip mode: while it's on, a held hot cue, a scratch, a loop or a pause moves
+    /// the sound but not the track, which plays on underneath (`EngineCmd::Slip`).
+    Slip,
     /// A hand on the record: the jog wheel's top touched (1) or let go (0). Only in
     /// vinyl mode.
     JogTouch,
@@ -805,11 +809,12 @@ impl DeckControl {
                 } else if mode == PadMode::KeyShift {
                     "key shift pad: set the key"
                 } else {
-                    "keyboard pad: pick the hot cue, then play it in this key"
+                    "keyboard pad: pick the hot cue, then play it in this key while held"
                 },
                 Button,
             ),
             Vinyl => spec("vinyl_mode", "vinyl mode (jog wheels scratch)", Toggle),
+            Slip => spec("slip", "slip mode", Toggle),
             JogTouch => spec("scratch_hold", "hand on the record (scratch)", Button),
             JogTurn => spec("scratch", "scratch", Relative),
             JogBend => spec("pitch_bend", "bend the speed", Relative),
@@ -819,7 +824,7 @@ impl DeckControl {
 
     /// Every deck control, with sample parameters for the parametrised ones (for
     /// looking names up and for tests).
-    pub const ALL: [DeckControl; 64] = {
+    pub const ALL: [DeckControl; 65] = {
         use DeckControl::*;
         [
             Play,
@@ -865,6 +870,7 @@ impl DeckControl {
             CueDelete,
             GridNudge(10.0),
             Vinyl,
+            Slip,
             JogTouch,
             JogTurn,
             JogBend,
@@ -1044,6 +1050,7 @@ impl DeckControl {
             KeyShift => Some(d.key_shift),
             KeyShiftReset => on(d.key_shift != 0.0),
             Vinyl => on(d.vinyl),
+            Slip => on(d.slip),
             Pfl => on(d.pfl),
             Hotcue(n) => on(d.hotcues.get(n as usize).is_some_and(Option::is_some)),
             Loop | Reloop => on(d.loop_active),
@@ -1073,8 +1080,9 @@ impl DeckControl {
             Quantize if pressed => engine(EngineCmd::Quantize(Set::Toggle)),
             Keylock if pressed => engine(EngineCmd::Keylock(Set::Toggle)),
             Vinyl if pressed => engine(EngineCmd::Vinyl(Set::Toggle)),
+            Slip if pressed => engine(EngineCmd::Slip(Set::Toggle)),
             Pfl if pressed => engine(EngineCmd::Pfl(Set::Toggle)),
-            Play | Sync | Quantize | Keylock | Pfl | Vinyl => None,
+            Play | Sync | Quantize | Keylock | Pfl | Vinyl | Slip => None,
             KeyShift => engine(EngineCmd::KeyShift(value.round())),
             KeyShiftUp if pressed => engine(EngineCmd::KeyShiftBy(1.0)),
             KeyShiftDown if pressed => engine(EngineCmd::KeyShiftBy(-1.0)),
@@ -1182,6 +1190,7 @@ impl DeckControl {
             // Mixxx's mappings scratch through script functions; these names are
             // earshot's own, for MIDI mappings.
             Vinyl => key("vinyl"),
+            Slip => key("slip_enabled"),
             JogTouch => key("jog_touch"),
             JogTurn => key("jog_turn"),
             JogBend => key("jog_bend"),

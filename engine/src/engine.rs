@@ -254,6 +254,15 @@ struct Deck {
     quantize: bool,
     cue_point: f64,
     preview: Preview,
+    /// Slip mode is on ([`DeckCmd::Slip`]).
+    slip: bool,
+    /// While slipping: where the track has got to underneath, playing on at the
+    /// deck's tempo. `None`: not slipping.
+    slip_pos: Option<f64>,
+    /// The hot cue held down that is slipping.
+    slip_hotcue: Option<usize>,
+    /// Paused with slip on: the track plays on underneath until play.
+    slip_paused: bool,
     /// What a hot cue does while stopped ([`Command::SetHotcueMode`]).
     hotcue_mode: HotcueMode,
     hotcues: [Option<f64>; HOTCUES],
@@ -274,10 +283,9 @@ struct Deck {
     cue_by_hand: bool,
     /// The loaded track's stems, once worked out ([`Command::SetStems`]).
     stems: Option<Arc<StemAudio>>,
-    /// Each stem's level and mute, as set; and the gain it plays at now, which eases
-    /// toward that over [`STEM_RAMP_SECS`].
+    /// Each stem's level, as set (muted is 0); and the gain it plays at now, which
+    /// eases toward that over [`STEM_RAMP_SECS`].
     stem_level: [f64; stems::COUNT],
-    stem_mute: [bool; stems::COUNT],
     stem_gain: [f32; stems::COUNT],
     /// Seconds of audio the deck stays quiet for after a search step (see
     /// [`SEARCH_QUIET_SECS`]), and its level now, eased over [`STEM_RAMP_SECS`].
@@ -367,6 +375,10 @@ impl Deck {
             quantize: true,
             cue_point: 0.0,
             preview: Preview::None,
+            slip: false,
+            slip_pos: None,
+            slip_hotcue: None,
+            slip_paused: false,
             hotcue_mode: HotcueMode::default(),
             hotcues: [None; HOTCUES],
             sync_ratio: 0.0,
@@ -378,7 +390,6 @@ impl Deck {
             cue_by_hand: false,
             stems: None,
             stem_level: [1.0; stems::COUNT],
-            stem_mute: [false; stems::COUNT],
             stem_gain: [1.0; stems::COUNT],
             search_quiet: 0.0,
             search_gain: 1.0,
@@ -390,18 +401,11 @@ impl Deck {
     fn stem_ramp(&mut self, n: usize, sr: f64) -> ([f32; stems::COUNT], [f32; stems::COUNT]) {
         let from = self.stem_gain;
         let max = (n as f64 / (STEM_RAMP_SECS * sr)) as f32;
-        for s in 0..stems::COUNT {
-            let target = if self.stem_mute[s] {
-                0.0
-            } else {
-                self.stem_level[s] as f32
-            };
-            let d = (target - from[s]).clamp(-max, max);
-            self.stem_gain[s] = if self.stems.is_some() {
-                from[s] + d
-            } else {
-                target
-            };
+        let has_stems = self.stems.is_some();
+        for ((gain, &level), &was) in self.stem_gain.iter_mut().zip(&self.stem_level).zip(&from) {
+            let target = level as f32;
+            let d = (target - was).clamp(-max, max);
+            *gain = if has_stems { was + d } else { target };
         }
         (from, self.stem_gain)
     }
@@ -423,6 +427,55 @@ impl Deck {
     fn jump(&mut self, to: f64, why: JumpReason) {
         self.untouched = false;
         self.player.transport.jump(to, why);
+    }
+
+    /// Something that slips is starting: with slip on and the deck playing, the track
+    /// carries on underneath from here (if it isn't already).
+    fn slip_begin(&mut self) {
+        if self.slip && self.playing() && self.slip_pos.is_none() {
+            self.slip_pos = Some(self.pos());
+        }
+    }
+
+    /// Anything slipping still going: a held hot cue, a hand on the record, a pause,
+    /// a loop.
+    fn slipping(&self) -> bool {
+        self.slip_hotcue.is_some()
+            || self.player.scratch.held()
+            || self.slip_paused
+            || self.player.transport.loop_.active
+    }
+
+    /// After a command or a block: once nothing slips any more, play on from where
+    /// the track got to underneath. A loop that turned itself on (the track's active
+    /// loop) starts slipping here.
+    fn slip_settle(&mut self) {
+        if self.player.transport.loop_.active {
+            self.slip_begin();
+        }
+        if let Some(p) = self.slip_pos
+            && !self.slipping()
+        {
+            self.slip_pos = None;
+            self.jump(p, JumpReason::Slip);
+        }
+    }
+
+    /// Stop slipping where the sound is (slip turned off, a new track).
+    fn slip_stop(&mut self) {
+        self.slip_pos = None;
+        self.slip_hotcue = None;
+        self.slip_paused = false;
+    }
+
+    /// The track underneath plays on through an `n`-frame block, at the deck's speed:
+    /// while playing, or paused by slip.
+    fn slip_advance(&mut self, n: usize, sr: f64) {
+        if let Some(p) = &mut self.slip_pos
+            && (self.player.transport.playing || self.slip_paused)
+        {
+            *p = (*p + self.player.speed * n as f64 / sr).min(self.player.transport.duration());
+        }
     }
 
     fn loop_(&mut self) -> &mut LoopState {
@@ -522,11 +575,11 @@ impl Deck {
         self.hotcues = track.cues.hot;
         self.nudge = 0.0;
         self.preview = Preview::None;
+        self.slip_stop();
         self.sync_ratio = 0.0;
         self.sync_correction = 0.0;
         self.tempo = 1.0;
         self.stem_level = [1.0; stems::COUNT];
-        self.stem_mute = [false; stems::COUNT];
         self.stem_gain = [1.0; stems::COUNT];
         (self.track.replace(track), old_grid)
     }
@@ -660,12 +713,19 @@ impl Deck {
                 }
             }
             DeckCmd::StemMute { stem, set } => {
-                if let Some(m) = self.stem_mute.get_mut(stem as usize) {
-                    *m = set.apply(*m);
+                // Muted is level 0, unmuted level 1, so the level can be dragged
+                // back up from a mute (and a stem already as asked keeps its level).
+                if let Some(l) = self.stem_level.get_mut(stem as usize) {
+                    let muted = *l <= 0.0;
+                    let mute = set.apply(muted);
+                    if mute != muted {
+                        *l = if mute { 0.0 } else { 1.0 };
+                    }
                 }
             }
             DeckCmd::SetLoop { start, end } => {
                 if end > start {
+                    self.slip_begin();
                     *self.loop_() = LoopState {
                         start: Some(start),
                         end: Some(end),
@@ -714,6 +774,7 @@ impl Deck {
                 } else if l.active {
                     self.loop_().active = false;
                 } else {
+                    self.slip_begin();
                     let start = if self.quantize {
                         self.current_beat_start()
                     } else {
@@ -739,10 +800,17 @@ impl Deck {
             }
             DeckCmd::LoopOut => {
                 let end = self.snap(self.pos());
-                if let Some(i) = self.player.transport.loop_.start
-                    && end > i
-                {
+                // From the loop in just set, or the loop playing; with neither (an
+                // old loop left, or none), from the cue point, as rekordbox does.
+                let l = self.player.transport.loop_;
+                let start = match l.start {
+                    Some(i) if l.active || l.end.is_none() => i,
+                    _ => self.cue_point,
+                };
+                if end > start {
+                    self.slip_begin();
                     let l = self.loop_();
+                    l.start = Some(start);
                     l.end = Some(end);
                     l.active = true;
                     self.event_loop(out);
@@ -757,6 +825,7 @@ impl Deck {
                 if !on {
                     self.loop_().active = false;
                 } else if let (Some(i), Some(o)) = (l.start, l.end) {
+                    self.slip_begin();
                     self.loop_().active = true;
                     if self.pos() > o {
                         self.jump(i, JumpReason::Loop);
@@ -782,6 +851,33 @@ impl Deck {
                     }
                 }
             }
+            DeckCmd::HotcueGate { slot, press } => {
+                let slot = slot as usize;
+                if self.track.is_none() || slot >= HOTCUES {
+                    return;
+                }
+                match (press, self.hotcues[slot]) {
+                    (Press::Down, Some(t)) => {
+                        if self.slip && self.playing() && self.preview == Preview::None {
+                            self.slip_begin();
+                            self.slip_hotcue = Some(slot);
+                        } else if self.slip_hotcue != Some(slot) {
+                            self.preview = Preview::Hotcue(slot);
+                        }
+                        self.jump(t, JumpReason::Hotcue);
+                        self.player.transport.playing = true;
+                    }
+                    (Press::Up, _) if self.slip_hotcue == Some(slot) => {
+                        self.slip_hotcue = None;
+                    }
+                    (Press::Up, Some(t)) if self.preview == Preview::Hotcue(slot) => {
+                        self.player.transport.playing = false;
+                        self.preview = Preview::None;
+                        self.jump(t, JumpReason::Hotcue);
+                    }
+                    _ => {}
+                }
+            }
             DeckCmd::Hotcue { slot, press } => {
                 let slot = slot as usize;
                 if self.track.is_none() || slot >= HOTCUES {
@@ -799,6 +895,12 @@ impl Deck {
                         });
                     }
                     (Press::Down, Some(t)) => {
+                        // Held on a playing deck with slip on: back to where the
+                        // track got to when it's let go.
+                        if self.slip && self.playing() {
+                            self.slip_begin();
+                            self.slip_hotcue = Some(slot);
+                        }
                         self.jump(t, JumpReason::Hotcue);
                         if !self.playing() {
                             self.player.transport.playing = true;
@@ -808,6 +910,9 @@ impl Deck {
                                 self.preview = Preview::Hotcue(slot);
                             }
                         }
+                    }
+                    (Press::Up, _) if self.slip_hotcue == Some(slot) => {
+                        self.slip_hotcue = None;
                     }
                     (Press::Up, Some(t)) if self.preview == Preview::Hotcue(slot) => {
                         self.player.transport.playing = false;
@@ -859,6 +964,17 @@ impl Deck {
             | DeckCmd::HandMove { .. }
             | DeckCmd::Bend { .. } => {}
             DeckCmd::Quantize(set) => self.quantize = set.apply(self.quantize),
+            DeckCmd::Slip(set) => {
+                self.slip = set.apply(self.slip);
+                if self.slip {
+                    // Already looping or holding the record: that slips from now.
+                    if self.slipping() {
+                        self.slip_begin();
+                    }
+                } else {
+                    self.slip_stop();
+                }
+            }
             DeckCmd::Keylock(set) => self.player.keylock = set.apply(self.player.keylock),
             DeckCmd::KeyShift(n) => self.set_key_shift(n),
             DeckCmd::KeyShiftBy(n) => self.set_key_shift(self.player.key_shift + n),
@@ -931,7 +1047,8 @@ impl Deck {
             vu: ch.vu as f64,
             stems: self.stems.is_some(),
             stem_level: self.stem_level,
-            stem_mute: self.stem_mute,
+            slip: self.slip,
+            slip_position: self.slip_pos,
         }
     }
 }
@@ -1312,13 +1429,16 @@ impl Renderer {
                     _ => None,
                 },
             };
+            let generation = track.generation;
             let ended = deck.player.render(&mix, buf, sr, now);
             search_mute(&mut deck.search_quiet, &mut deck.search_gain, buf, sr);
+            deck.slip_advance(n, sr);
+            deck.slip_settle();
             if ended {
                 deck.preview = Preview::None;
                 self.outbox.send(EngineEvent::TrackEnded {
                     deck: deck.id,
-                    generation: track.generation,
+                    generation,
                 });
             }
         }
@@ -1826,6 +1946,14 @@ impl Renderer {
                 dk.preview = Preview::None;
                 let was = dk.playing();
                 let on = set.apply(was);
+                // Paused with slip on: the track plays on underneath until play.
+                if !on && was && dk.slip {
+                    dk.slip_begin();
+                    dk.slip_paused = true;
+                }
+                if on {
+                    dk.slip_paused = false;
+                }
                 dk.player.transport.playing = on;
                 if on {
                     dk.untouched = false;
@@ -1865,6 +1993,9 @@ impl Renderer {
                 if dk.track.is_some() && (dk.vinyl || !on) {
                     dk.untouched = false;
                     dk.preview = Preview::None;
+                    if on {
+                        dk.slip_begin();
+                    }
                     dk.player.hand(on, now);
                 }
             }
@@ -1890,6 +2021,7 @@ impl Renderer {
             }
             other => self.decks[d].apply(other, &mut self.outbox),
         }
+        self.decks[d].slip_settle();
     }
 
     fn set_crossfader(&mut self, v: f64) {
@@ -2972,6 +3104,49 @@ mod tests {
         assert_eq!(s.cue_point, 3.0);
     }
 
+    /// OUT with no loop in set (nothing yet, or only an old loop) loops from the cue
+    /// point; with a loop in just set, from there.
+    #[test]
+    fn loop_out_without_a_loop_in_loops_from_the_cue() {
+        let mut rig = Rig::new();
+        rig.load(0, 120.0, 120.0);
+        rig.deck(0, DeckCmd::SetCue(Some(4.0)));
+        rig.deck(0, DeckCmd::Seek(8.0));
+        rig.deck(0, DeckCmd::LoopOut);
+        rig.run(0.05);
+        let s = rig.snap().decks[0];
+        assert!(s.loop_active, "{s:?}");
+        assert_eq!(s.loop_in, Some(4.0));
+        assert!((s.loop_out.unwrap() - 8.0).abs() < 0.01, "{s:?}");
+        // Leave it, and OUT again further on: from the cue, not the old loop's in.
+        rig.deck(0, DeckCmd::Reloop(Set::Off));
+        rig.deck(0, DeckCmd::SetCue(Some(10.0)));
+        rig.deck(0, DeckCmd::Seek(12.0));
+        rig.deck(0, DeckCmd::LoopOut);
+        rig.run(0.05);
+        let s = rig.snap().decks[0];
+        assert!(s.loop_active && s.loop_in == Some(10.0), "{s:?}");
+        // IN then OUT still loops from the IN.
+        rig.deck(0, DeckCmd::Reloop(Set::Off));
+        rig.deck(0, DeckCmd::Seek(14.0));
+        rig.deck(0, DeckCmd::LoopIn);
+        rig.deck(0, DeckCmd::Seek(16.0));
+        rig.deck(0, DeckCmd::LoopOut);
+        rig.run(0.05);
+        let s = rig.snap().decks[0];
+        assert!(
+            s.loop_active && (s.loop_in.unwrap() - 14.0).abs() < 0.01,
+            "{s:?}"
+        );
+        // Behind the cue: nothing.
+        rig.deck(0, DeckCmd::Reloop(Set::Off));
+        rig.deck(0, DeckCmd::SetCue(Some(30.0)));
+        rig.deck(0, DeckCmd::Seek(20.0));
+        rig.deck(0, DeckCmd::LoopOut);
+        rig.run(0.05);
+        assert!(!rig.snap().decks[0].loop_active);
+    }
+
     /// Shortening a loop with the playhead past the new end keeps its place in the
     /// beat: it goes to the same point in the shorter loop and plays on to its end,
     /// not back to the start. By a loop size (a pad) and by halving.
@@ -3919,6 +4094,275 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A deck playing from 10 s with slip on.
+    fn slipping_rig() -> Rig {
+        let mut rig = Rig::new();
+        rig.load(0, 120.0, 120.0);
+        // Hot cue 1 at 1 s.
+        rig.deck(0, DeckCmd::Seek(1.0));
+        rig.deck(
+            0,
+            DeckCmd::Hotcue {
+                slot: 0,
+                press: Press::Down,
+            },
+        );
+        rig.deck(
+            0,
+            DeckCmd::Hotcue {
+                slot: 0,
+                press: Press::Up,
+            },
+        );
+        rig.deck(0, DeckCmd::Slip(Set::On));
+        rig.deck(0, DeckCmd::Seek(10.0));
+        rig.deck(0, DeckCmd::Play(Set::On));
+        rig.run(0.01);
+        rig
+    }
+
+    fn near(a: f64, b: f64, what: &str) {
+        assert!((a - b).abs() < 0.03, "{what}: {a} isn't {b}");
+    }
+
+    #[test]
+    fn slip_a_held_hot_cue_comes_back_to_where_the_track_got_to() {
+        let mut rig = slipping_rig();
+        let from = rig.pos(0);
+        rig.deck(
+            0,
+            DeckCmd::Hotcue {
+                slot: 0,
+                press: Press::Down,
+            },
+        );
+        rig.run(1.0);
+        let d = rig.snap().decks[0];
+        near(d.position, 2.0, "plays from the hot cue");
+        near(d.slip_position.unwrap(), from + 1.0, "the track underneath");
+        rig.deck(
+            0,
+            DeckCmd::Hotcue {
+                slot: 0,
+                press: Press::Up,
+            },
+        );
+        rig.run(0.01);
+        let d = rig.snap().decks[0];
+        assert!(d.playing && d.slip_position.is_none(), "{d:?}");
+        near(d.position, from + 1.0, "back where the track got to");
+        // Slip off: a hot cue plays on from where it was pressed.
+        rig.deck(0, DeckCmd::Slip(Set::Off));
+        rig.deck(
+            0,
+            DeckCmd::Hotcue {
+                slot: 0,
+                press: Press::Down,
+            },
+        );
+        rig.run(0.5);
+        rig.deck(
+            0,
+            DeckCmd::Hotcue {
+                slot: 0,
+                press: Press::Up,
+            },
+        );
+        rig.run(0.01);
+        near(rig.pos(0), 1.5, "plays on from the hot cue");
+    }
+
+    #[test]
+    fn slip_a_loop_a_pause_and_a_scratch_carry_on_underneath() {
+        // A loop: on its exit, from where the track got to.
+        let mut rig = slipping_rig();
+        let from = rig.pos(0);
+        rig.deck(0, DeckCmd::BeatLoop(1.0));
+        rig.run(2.0);
+        let d = rig.snap().decks[0];
+        assert!(d.loop_active && d.position < from + 0.6, "{d:?}");
+        rig.deck(0, DeckCmd::BeatLoop(1.0));
+        rig.run(0.01);
+        near(rig.pos(0), from + 2.0, "out of the loop");
+        assert!(rig.snap().decks[0].slip_position.is_none());
+        // A pause: on play, from where the track got to.
+        let from = rig.pos(0);
+        rig.deck(0, DeckCmd::Play(Set::Off));
+        rig.run(1.0);
+        let d = rig.snap().decks[0];
+        assert!(!d.playing, "paused");
+        near(d.position, from, "the sound stays");
+        near(d.slip_position.unwrap(), from + 1.0, "the track plays on");
+        rig.deck(0, DeckCmd::Play(Set::On));
+        rig.run(0.01);
+        near(rig.pos(0), from + 1.0, "plays on from there");
+        // A hand on the record.
+        let from = rig.pos(0);
+        rig.deck(0, DeckCmd::Hand(true));
+        rig.run(1.0);
+        rig.deck(0, DeckCmd::Hand(false));
+        rig.run(0.01);
+        near(rig.pos(0), from + 1.0, "let go");
+        // A beat jump doesn't slip.
+        let from = rig.pos(0);
+        rig.deck(0, DeckCmd::BeatJump(4.0));
+        rig.run(0.01);
+        assert!(rig.snap().decks[0].slip_position.is_none());
+        near(rig.pos(0), from + 2.0, "jumped");
+    }
+
+    #[test]
+    fn slip_turned_off_stays_where_it_sounds_and_needs_a_playing_deck() {
+        let mut rig = slipping_rig();
+        rig.deck(
+            0,
+            DeckCmd::Hotcue {
+                slot: 0,
+                press: Press::Down,
+            },
+        );
+        rig.run(0.5);
+        rig.deck(0, DeckCmd::Slip(Set::Off));
+        rig.deck(
+            0,
+            DeckCmd::Hotcue {
+                slot: 0,
+                press: Press::Up,
+            },
+        );
+        rig.run(0.01);
+        near(rig.pos(0), 1.5, "stays");
+        // Paused: a held hot cue is a preview, as without slip.
+        rig.deck(0, DeckCmd::Slip(Set::On));
+        rig.deck(0, DeckCmd::Play(Set::Off));
+        rig.deck(0, DeckCmd::Slip(Set::Off));
+        rig.deck(0, DeckCmd::Slip(Set::On));
+        rig.deck(0, DeckCmd::Seek(20.0));
+        rig.run(0.01);
+        assert!(rig.snap().decks[0].slip_position.is_none());
+        rig.deck(
+            0,
+            DeckCmd::Hotcue {
+                slot: 0,
+                press: Press::Down,
+            },
+        );
+        rig.run(0.5);
+        assert!(rig.snap().decks[0].slip_position.is_none());
+    }
+
+    #[test]
+    fn a_gated_hot_cue_plays_only_while_held() {
+        let gate = |rig: &mut Rig, press| rig.deck(0, DeckCmd::HotcueGate { slot: 0, press });
+        // Playing: back to the hot cue, waiting there.
+        let mut rig = slipping_rig();
+        rig.deck(0, DeckCmd::Slip(Set::Off));
+        gate(&mut rig, Press::Down);
+        rig.run(0.5);
+        let d = rig.snap().decks[0];
+        assert!(d.playing, "{d:?}");
+        near(d.position, 1.5, "from the hot cue");
+        // Again while held (another pad): from the hot cue again.
+        gate(&mut rig, Press::Down);
+        rig.run(0.25);
+        near(rig.pos(0), 1.25, "again");
+        gate(&mut rig, Press::Up);
+        rig.run(0.25);
+        let d = rig.snap().decks[0];
+        assert!(!d.playing, "{d:?}");
+        near(d.position, 1.0, "back to the hot cue");
+        // Stopped: the same.
+        gate(&mut rig, Press::Down);
+        rig.run(0.5);
+        assert!(rig.snap().decks[0].playing);
+        gate(&mut rig, Press::Up);
+        rig.run(0.05);
+        assert!(!rig.snap().decks[0].playing);
+        near(rig.pos(0), 1.0, "back to the hot cue");
+        // Slip on and playing: on from where the track got to.
+        let mut rig = slipping_rig();
+        let from = rig.pos(0);
+        gate(&mut rig, Press::Down);
+        rig.run(0.5);
+        gate(&mut rig, Press::Down);
+        rig.run(0.5);
+        near(rig.pos(0), 1.5, "again, slipping");
+        gate(&mut rig, Press::Up);
+        rig.run(0.01);
+        let d = rig.snap().decks[0];
+        assert!(d.playing && d.slip_position.is_none(), "{d:?}");
+        near(d.position, from + 1.0, "where the track got to");
+        // An empty hot cue: nothing.
+        rig.deck(
+            0,
+            DeckCmd::HotcueGate {
+                slot: 5,
+                press: Press::Down,
+            },
+        );
+        rig.run(0.01);
+        assert_eq!(rig.snap().decks[0].hotcues[5], None);
+    }
+
+    #[test]
+    fn muting_a_stem_sets_its_level_to_zero_and_unmuting_to_one() {
+        let mut rig = Rig::new();
+        rig.load(0, 120.0, 120.0);
+        let level = |rig: &mut Rig| {
+            rig.run(0.01);
+            rig.snap().decks[0].stem_level[2]
+        };
+        rig.deck(
+            0,
+            DeckCmd::StemLevel {
+                stem: 2,
+                level: 0.4,
+            },
+        );
+        assert_eq!(level(&mut rig), 0.4);
+        // Already unmuted: the level stays.
+        rig.deck(
+            0,
+            DeckCmd::StemMute {
+                stem: 2,
+                set: Set::Off,
+            },
+        );
+        assert_eq!(level(&mut rig), 0.4);
+        rig.deck(
+            0,
+            DeckCmd::StemMute {
+                stem: 2,
+                set: Set::Toggle,
+            },
+        );
+        assert_eq!(level(&mut rig), 0.0);
+        // Dragging the level back up is an unmute.
+        rig.deck(
+            0,
+            DeckCmd::StemLevel {
+                stem: 2,
+                level: 0.3,
+            },
+        );
+        assert_eq!(level(&mut rig), 0.3);
+        rig.deck(
+            0,
+            DeckCmd::StemMute {
+                stem: 2,
+                set: Set::On,
+            },
+        );
+        rig.deck(
+            0,
+            DeckCmd::StemMute {
+                stem: 2,
+                set: Set::Toggle,
+            },
+        );
+        assert_eq!(level(&mut rig), 1.0);
     }
 
     #[test]

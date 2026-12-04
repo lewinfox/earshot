@@ -102,6 +102,10 @@ const STATUSES: [Status; 5] = [
     Status::Done,
 ];
 
+/// What a list was worked out for: (library, collections, pane) revisions, the
+/// sort, and the filters (or why they don't parse).
+type BuiltFor = ((u64, u64, u64), Sort, Result<Expr, String>);
+
 #[derive(Default)]
 pub struct LibraryUi {
     /// *By analysis* is open, as of the last frame: its rows are the knob's then.
@@ -129,7 +133,7 @@ pub struct LibraryUi {
     shown: Vec<TrackId>,
     /// What `shown` was worked out for: (library, collections, this pane) revisions,
     /// and the table's sort and filters.
-    built_for: Option<((u64, u64, u64), Sort, Result<Expr, String>)>,
+    built_for: Option<BuiltFor>,
     /// Bumped when the search or scope change.
     rev: u64,
     /// Unanalysed tracks among `shown`, for the header button.
@@ -699,6 +703,10 @@ impl LibraryUi {
         // With buckets, All tracks shows which of their tracks are downloaded.
         if !self.buckets.is_empty() && self.scope == Scope::All {
             table.offer_download();
+        }
+        // The duplicates show which source each copy is in.
+        if self.scope == Scope::Duplicates {
+            table.offer_source();
         }
         self.refresh(v, table);
         ui.horizontal(|ui| {

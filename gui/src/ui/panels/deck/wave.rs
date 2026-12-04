@@ -127,6 +127,8 @@ pub struct Marks<'a> {
     /// Extra layers a tool puts on this player's timeline, over the grid and cues and
     /// under the playhead.
     pub overlays: &'a [Overlay],
+    /// Slip mode: where the track has got to underneath, drawn as a second playhead.
+    pub slip: Option<f64>,
 }
 
 /// The beats drawn over a waveform.
@@ -440,6 +442,22 @@ impl Layer for CueLayer<'_> {
     }
 }
 
+/// Slip mode's second playhead: where the track has got to underneath (amber: the
+/// waveform's own colours are often red).
+struct SlipHead(Option<f64>);
+
+impl Layer for SlipHead {
+    fn draw(&self, tl: &Timeline) {
+        if let Some(t) = self.0.filter(|&t| tl.shows(t)) {
+            let x = tl.x_of(t);
+            tl.painter.line_segment(
+                [pos2(x, tl.rect.top()), pos2(x, tl.rect.bottom())],
+                Stroke::new(2.0_f32, THEME.warn),
+            );
+        }
+    }
+}
+
 struct Playhead;
 
 impl Layer for Playhead {
@@ -502,6 +520,7 @@ pub fn window(
     for o in marks.overlays {
         o.layer.draw(&tl);
     }
+    SlipHead(marks.slip).draw(&tl);
     Playhead.draw(&tl);
 }
 

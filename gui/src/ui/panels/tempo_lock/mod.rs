@@ -201,6 +201,7 @@ impl TempoLockUi {
     }
 
     /// `t` in the original's time, in `version`'s.
+    #[allow(clippy::wrong_self_convention)] // a time from the original, by this lock
     fn from_original(&self, t: f64, version: Version) -> f64 {
         match (version, &self.straightened) {
             (Version::Straightened, Some(s)) => s.map_time(t, false),
@@ -1004,8 +1005,8 @@ impl Layer for DetectedBeats {
         let (cy, h) = (rect.center().y, rect.height());
         let i0 = beats.partition_point(|&t| t < tl.view.0);
         let i1 = beats.partition_point(|&t| t <= tl.view.1);
-        for i in i0..i1 {
-            let x = tl.x_of(beats[i]);
+        for (i, &beat) in beats.iter().enumerate().take(i1).skip(i0) {
+            let x = tl.x_of(beat);
             let (reach, width) = match downs.get(i).copied().unwrap_or(false) {
                 true => (0.32, 2.0),
                 false => (0.16, 1.5_f32),
