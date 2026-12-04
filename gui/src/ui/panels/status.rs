@@ -328,13 +328,13 @@ impl TopBar<'_> {
         }
     }
 
-    /// The output device and its format: green, or amber with a warning. Clicked,
-    /// Settings > Audio.
+    /// The output device (and headphones', if separate): green, or amber with a
+    /// warning. Its format is in Settings > Audio, where a click goes.
     fn audio_pill(&self, ui: &mut Ui, cx: &mut Cx) {
         let (audio, ok) = match self.audio {
             Ok(i) => (
                 format!(
-                    "{}{}{} · {} kHz · {} frames · {} ch",
+                    "{}{}{}",
                     if i.null || i.phones_error.is_some() {
                         "⚠ "
                     } else {
@@ -344,9 +344,6 @@ impl TopBar<'_> {
                     i.phones
                         .as_ref()
                         .map_or(String::new(), |(p, _)| format!(" · headphones: {p}")),
-                    i.sample_rate / 1000,
-                    i.buffer_frames.map_or("default".into(), |b| b.to_string()),
-                    i.channels
                 ),
                 !i.null && i.phones_error.is_none(),
             ),
