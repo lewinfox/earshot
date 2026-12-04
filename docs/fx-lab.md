@@ -64,7 +64,9 @@ The draft plays on effect unit 1 as you edit:
 
   - `dry` and `wet` go up to 200 %.
   - `out` goes up to 400 %, which is +12 dB.
-  - `trail` lets tails ring out after the effect is turned off.
+  - `trail` lets tails ring out after the effect is turned off. Only pad effects
+    use it: an FX unit's ON button always cuts the effect dead (fade it with the
+    level knob instead), and its release always rings out. The lab doesn't show it.
   - `auto_level` holds the result within `headroom` dB of the dry signal.
 - **Times in beats** are multiples of the unit's length.
 - **Each `knob` map** moves its `target` (`mix.<id>` or `<block>.<param>`) from

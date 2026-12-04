@@ -45,6 +45,9 @@ impl FxUnit {
             releasing: 0,
             garbage: None,
         };
+        // The ON button cuts the effect dead; only a release rings out.
+        u.program.set_trail(Some(false));
+        u.release.set_trail(Some(true));
         u.state.program = id;
         u.set(FxUnitState {
             program: id,
@@ -96,6 +99,7 @@ impl FxUnit {
         } else {
             range.clamp(self.state.beats)
         };
+        program.set_trail(Some(false));
         program.set_knob(self.state.level);
         program.set_on(Self::running(&self.state));
         if program.same_shape(&self.program) {
@@ -233,7 +237,7 @@ impl FxUnit {
 mod tests {
     use super::*;
     use crate::command::DeckId;
-    use crate::fx::{FxTarget, MAX_BEATS, MIN_BEATS};
+    use crate::fx::{FxTarget, MAX_BEATS, MIN_BEATS, SWITCH_SECS};
 
     const SR: f64 = 48_000.0;
 
@@ -289,20 +293,22 @@ mod tests {
         assert!(around(beat / 2) < 1e-3);
     }
 
+    /// The ON button cuts the effect: no tail rings on (the level knob is for fading
+    /// it out, a release for ringing it out).
     #[test]
-    fn echo_tail_rings_on_after_switching_off() {
-        let mut u = unit("echo", 1.0, 1.0);
-        let tone = |f: usize| (f as f32 * 0.05).sin() * 0.5;
-        // A beat of tone with the echo on, then off with the input silent.
-        run(&mut u, (SR * 0.5) as usize, tone);
-        u.apply(FxCmd::Enabled(Set::Off));
-        let tail = run(&mut u, (SR * 0.5) as usize, |_| 0.0);
-        let peak = tail.iter().fold(0f32, |m, s| m.max(s.abs()));
-        assert!(peak > 0.1, "the tail went on: {peak}");
-        assert!(u.busy());
-        // And it ends.
-        run(&mut u, (SR * 60.0) as usize, |_| 0.0);
-        assert!(!u.busy());
+    fn switching_off_cuts_the_tail() {
+        for id in factory::ids() {
+            let mut u = unit(id, 1.0, 1.0);
+            let tone = |f: usize| (f as f32 * 0.05).sin() * 0.5;
+            run(&mut u, (SR * 0.5) as usize, tone);
+            u.apply(FxCmd::Enabled(Set::Off));
+            // Faded out within the switch time, then nothing.
+            let fade = (SR * SWITCH_SECS * 20.0) as usize;
+            let tail = run(&mut u, fade + 4800, |_| 0.0);
+            let peak = tail[fade..].iter().fold(0f32, |m, s| m.max(s.abs()));
+            assert!(peak < 1e-4, "{id} stopped: {peak}");
+            assert!(!u.busy(), "{id}");
+        }
     }
 
     /// On music the repeats land on later beats and pile up; the echo turns the whole
@@ -453,24 +459,25 @@ mod tests {
         assert!(!u.busy());
     }
 
-    /// Switching from Echo to Trans, the echo's tail rings on under Trans, then the
-    /// echo's program is handed back to be freed.
+    /// Switching from Echo to Trans fades the echo out (its tail goes too), then
+    /// the echo's program is handed back to be freed.
     #[test]
-    fn a_new_effect_lets_the_old_one_ring_out() {
+    fn a_new_effect_fades_the_old_one_out() {
         let mut u = unit("echo", 1.0, 1.0);
         let tone = |f: usize| (f as f32 * 0.05).sin() * 0.5;
         run(&mut u, (SR * 0.5) as usize, tone);
         assert!(
             u.load(program("trans")).is_none(),
-            "the echo is still ringing"
+            "the echo is still fading"
         );
         assert_eq!(u.state().beats, 0.5, "Trans starts at its own length");
         u.apply(FxCmd::Enabled(Set::Off));
-        let tail = run(&mut u, (SR * 0.5) as usize, |_| 0.0);
-        assert!(tail.iter().any(|s| s.abs() > 0.1), "the echo rang on");
+        let fade = (SR * SWITCH_SECS * 20.0) as usize;
+        let tail = run(&mut u, fade + 4800, |_| 0.0);
+        assert!(tail[fade..].iter().all(|s| s.abs() < 1e-4), "the echo stopped");
         let mut freed = false;
-        for _ in 0..200 {
-            run(&mut u, (SR * 0.5) as usize, |_| 0.0);
+        for _ in 0..4 {
+            run(&mut u, 256, |_| 0.0);
             freed |= u.take_garbage().is_some();
         }
         assert!(freed && !u.busy());

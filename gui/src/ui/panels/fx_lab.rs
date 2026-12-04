@@ -901,6 +901,10 @@ fn mix_stage(ui: &mut Ui, p: &mut Patch, knob: f64) {
     egui::Grid::new("fx-lab-mix").num_columns(3).show(ui, |ui| {
         let values = p.mix_values();
         for (i, def) in MIX_PARAMS.iter().enumerate() {
+            // A unit's ON button always cuts: the trail is for pads and releases.
+            if def.id == "trail" {
+                continue;
+            }
             name(ui, def);
             let mut v = values[i];
             if param(ui, ("mix", i), def, &mut v) {
@@ -1050,6 +1054,7 @@ fn blocks(
 fn targets(p: &Patch) -> Vec<(String, String)> {
     let mut t: Vec<(String, String)> = MIX_PARAMS
         .iter()
+        .filter(|d| d.id != "trail")
         .map(|d| (format!("mix.{}", d.id), format!("Mix: {}", d.name)))
         .collect();
     for b in &p.blocks {

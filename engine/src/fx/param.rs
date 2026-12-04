@@ -220,7 +220,9 @@ pub const MIX_PARAMS: [ParamDef; 6] = [
         "Trail",
         true,
         "On: once the effect is off, what's in it (an echo's repeats, a reverb's \
-         tail) rings out on its own while the track plays on dry. Off: it stops dead.",
+         tail) rings out on its own while the track plays on dry. Off: it stops dead. \
+         Pad effects go by it; an FX unit's ON button always cuts (its release rings \
+         out).",
     ),
     ParamDef::toggle(
         "auto_level",

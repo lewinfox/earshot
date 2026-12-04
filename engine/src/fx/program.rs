@@ -11,6 +11,8 @@
 //! 3. Out = dry × input + wet × wet gain, then × output gain. While the effect is
 //!    off, dry and output go back to 100 %, and the wet goes too unless it trails.
 //!    Auto level, if on, keeps the whole within its headroom of the dry sound.
+//!    Whether it trails can be overridden ([`Program::set_trail`]): an FX unit's
+//!    effect never does (ON cuts it), its release always does.
 //!
 //! Off, and with nothing left ringing, it doesn't run at all: the sound passes
 //! untouched.
@@ -67,6 +69,8 @@ pub struct Program {
     k_knob: f64,
     /// Running: on, or something still ringing.
     running: bool,
+    /// Whether it rings on once switched off, if not as its patch's `trail` says.
+    trail: Option<bool>,
     /// Start the blocks afresh at the next block (a roll catches again).
     retrigger: bool,
     /// Frames in a row the wet has been silent with the effect off.
@@ -135,6 +139,7 @@ impl Program {
             k_switch: dsp::ease_per_sample(SWITCH_SECS, sr),
             k_knob: dsp::ease_per_sample(crate::processor::KNOB_SECS, sr),
             running: false,
+            trail: None,
             retrigger: false,
             quiet: 0,
             gains: [1.0, 0.0, 1.0],
@@ -157,6 +162,17 @@ impl Program {
     /// The unit's length range for this effect.
     pub fn beats(&self) -> BeatRange {
         self.beats
+    }
+
+    /// Override the patch's `trail`: `Some(false)` and switching off cuts it dead
+    /// (an FX unit's ON button), `Some(true)` and it always rings out (a release).
+    pub fn set_trail(&mut self, trail: Option<bool>) {
+        self.trail = trail;
+    }
+
+    /// Whether what's in it rings on once it's switched off.
+    fn trails(&self) -> bool {
+        self.trail.unwrap_or(self.mix[mix::TRAIL] >= 0.5)
     }
 
     /// Switch on or off (eased).
@@ -344,7 +360,7 @@ impl Program {
                 self.knob.next(self.k_knob);
             }
             self.eval();
-            let trail = self.mix[mix::TRAIL] >= 0.5;
+            let trail = self.trails();
             let auto = self.mix[mix::AUTO_LEVEL] >= 0.5;
             let headroom = 10f64.powf(self.mix[mix::HEADROOM] / 10.0);
             let cx = Cx {
@@ -415,7 +431,7 @@ impl Program {
         // Off, and either it doesn't trail, or its sound has been silent for as long
         // as any block can hold on to it: over.
         if self.on.target == 0.0 && self.on.current == 0.0 {
-            let trail = self.mix[mix::TRAIL] >= 0.5;
+            let trail = self.trails();
             let memory = self
                 .slots
                 .iter()
