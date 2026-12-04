@@ -1093,6 +1093,10 @@ impl EarshotApp {
 
     /// Run the effect `pick` means on effect unit `unit`.
     fn pick_effect(&mut self, unit: usize, pick: &crate::core::effects::Pick) {
+        // Stepping: show where it's got to among them all.
+        if !matches!(pick, crate::core::effects::Pick::Key(_)) {
+            crate::ui::panels::fx::flash_picker(&self.ctx, unit);
+        }
         let running = self.frame.snap.as_ref().and_then(|s| s.mixer.fx.get(unit));
         let program = running.map_or(
             earshot_engine::FxUnitState::default_for(unit).program,

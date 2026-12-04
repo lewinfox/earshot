@@ -1053,7 +1053,7 @@ fn layout_is_kept_per_mode() {
 }
 
 /// The effect unit is in Perform's top bar, mixer or not: picking an effect from its
-/// dropdown puts that effect on.
+/// picker puts that effect on, and prev/next flash the picker up.
 #[test]
 fn the_effect_unit_is_in_the_top_bar() {
     let mut h = start("fx");
@@ -1068,15 +1068,30 @@ fn the_effect_unit_is_in_the_top_bar() {
     let program = |a: &EarshotApp| a.frame.snap.as_ref().unwrap().mixer.fx[0].program;
     let name = |a: &EarshotApp| a.effects.by_program(program(a)).unwrap().patch.name.clone();
     assert_eq!(name(h.state()), "Echo");
-    // The effect's dropdown is the first (the release's is after it).
-    h.query_all_by_value("Echo").next().unwrap().click();
+    // The effect's picker: every effect, in columns.
+    h.get_by_label("Echo").click();
     steps(&mut h, 3);
+    assert!(
+        h.query_by_label("Spiral").is_some(),
+        "the picker shows them all"
+    );
     h.get_by_label("Delay").click();
     settle_until(&mut h, |a| name(a) == "Delay");
-    // A controller's next effect steps round the list.
+    steps(&mut h, 3);
+    assert!(
+        h.query_by_label("Spiral").is_none(),
+        "and closes once one's picked"
+    );
+    // A controller's next effect steps round the list, showing the picker.
     h.state_mut()
         .dispatch(Command::FxEffect(0, crate::core::effects::Pick::Prev));
     settle_until(&mut h, |a| name(a) == "Echo");
+    steps(&mut h, 3);
+    assert!(
+        h.query_by_label("Spiral").is_some(),
+        "prev shows the picker"
+    );
+    render(&mut h, "fx_picker");
     // On, then released: off, and the release echo rings.
     let unit = |a: &EarshotApp| a.frame.snap.as_ref().unwrap().mixer.fx[0];
     h.get_by_label("ON").click();
