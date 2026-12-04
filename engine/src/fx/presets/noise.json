@@ -1,0 +1,78 @@
+{
+  "name": "Noise",
+  "info": "White noise mixed into the track through a filter (Pioneer's NOISE Color FX): to the left a rumble whose filter comes down, to the right a hiss whose filter rises. A riser for a build. The middle is off.",
+  "knob_info": "Left: low noise, falling. Right: high noise, rising. Centre: off",
+  "group": "Color FX",
+  "beats": {
+    "default": 1,
+    "min": 0.0625,
+    "max": 16
+  },
+  "mix": {
+    "dry": 0,
+    "wet": 1,
+    "trail": 0
+  },
+  "blocks": [
+    {
+      "id": "low",
+      "kind": "noise",
+      "params": {
+        "mode": 0,
+        "cutoff": 4000,
+        "level": 0,
+        "resonance": 0.4
+      }
+    },
+    {
+      "id": "high",
+      "kind": "noise",
+      "params": {
+        "mode": 1,
+        "cutoff": 500,
+        "level": 0,
+        "resonance": 0.4
+      }
+    }
+  ],
+  "knob": [
+    {
+      "target": "low.level",
+      "from": 0.45,
+      "to": 0,
+      "over": [
+        0,
+        0.5
+      ]
+    },
+    {
+      "target": "low.cutoff",
+      "from": 150,
+      "to": 6000,
+      "log": true,
+      "over": [
+        0,
+        0.5
+      ]
+    },
+    {
+      "target": "high.level",
+      "from": 0,
+      "to": 0.45,
+      "over": [
+        0.5,
+        1
+      ]
+    },
+    {
+      "target": "high.cutoff",
+      "from": 400,
+      "to": 12000,
+      "log": true,
+      "over": [
+        0.5,
+        1
+      ]
+    }
+  ]
+}

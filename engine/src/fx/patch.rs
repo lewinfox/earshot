@@ -138,6 +138,9 @@ pub struct Patch {
     /// feedback").
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub knob_info: String,
+    /// Where it's listed ("Beat FX", "Color FX"): effects are grouped by it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub group: String,
     #[serde(default)]
     pub beats: BeatRange,
     /// The mix stage's parameters by id ([`MIX_PARAMS`]).
@@ -170,6 +173,7 @@ impl Patch {
             name: name.into(),
             info: String::new(),
             knob_info: String::new(),
+            group: String::new(),
             beats: BeatRange::default(),
             mix: BTreeMap::new(),
             blocks: vec![],
@@ -304,11 +308,17 @@ impl Patch {
     /// The knob's value of the parameter at `place` with the knob at `x`, if a map
     /// moves it (the last one that does).
     pub fn mapped(&self, place: Place, x: f64) -> Option<f64> {
-        self.knob
+        let on: Vec<&KnobMap> = self
+            .knob
+            .iter()
+            .filter(|m| self.place(&m.target) == Some(place))
+            .collect();
+        let m = on
             .iter()
             .rev()
-            .find(|m| self.place(&m.target) == Some(place))
-            .map(|m| self.def(place).clamp(m.at(x)))
+            .find(|m| m.covers(x))
+            .or_else(|| on.last())?;
+        Some(self.def(place).clamp(m.at(x)))
     }
 }
 
@@ -359,6 +369,7 @@ mod tests {
             to: 1.0,
             shape: Default::default(),
             log: false,
+            over: None,
         });
         p.rename_block("delay", "echo");
         assert_eq!(p.knob[0].target, "echo.feedback");

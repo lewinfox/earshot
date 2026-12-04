@@ -1,0 +1,36 @@
+{
+  "name": "Mobius Triangle",
+  "info": "A softer tone that climbs forever in time with the beat (Pioneer's MOBIUS (TRIANGLE)).",
+  "knob_info": "The tone's volume",
+  "group": "Beat FX",
+  "beats": {
+    "default": 1,
+    "min": 0.0625,
+    "max": 16
+  },
+  "mix": {
+    "dry": 0,
+    "wet": 1,
+    "trail": 0
+  },
+  "blocks": [
+    {
+      "id": "osc",
+      "kind": "oscillator",
+      "params": {
+        "wave": 1,
+        "rate": 4
+      }
+    }
+  ],
+  "knob": [
+    {
+      "target": "osc.level",
+      "from": 0,
+      "to": 0.9,
+      "shape": {
+        "in": 1.5
+      }
+    }
+  ]
+}

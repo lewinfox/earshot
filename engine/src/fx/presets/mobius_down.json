@@ -1,0 +1,37 @@
+{
+  "name": "Mobius Down",
+  "info": "The Mobius tone, falling forever (Pioneer's negative beat values).",
+  "knob_info": "The tone's volume",
+  "group": "Beat FX",
+  "beats": {
+    "default": 1,
+    "min": 0.0625,
+    "max": 16
+  },
+  "mix": {
+    "dry": 0,
+    "wet": 1,
+    "trail": 0
+  },
+  "blocks": [
+    {
+      "id": "osc",
+      "kind": "oscillator",
+      "params": {
+        "wave": 2,
+        "rate": 4,
+        "direction": 1
+      }
+    }
+  ],
+  "knob": [
+    {
+      "target": "osc.level",
+      "from": 0,
+      "to": 0.8,
+      "shape": {
+        "in": 1.5
+      }
+    }
+  ]
+}

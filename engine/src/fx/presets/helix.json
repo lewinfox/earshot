@@ -1,0 +1,53 @@
+{
+  "name": "Helix",
+  "info": "Records the sound and repeats it, laying the new sound over the old each time round (Pioneer's HELIX). At the top of the knob the loop freezes, so it plays on while the track changes underneath.",
+  "knob_info": "How much of the loop is kept each time round: at the top, frozen",
+  "group": "Beat FX",
+  "beats": {
+    "default": 1,
+    "min": 0.0625,
+    "max": 16
+  },
+  "mix": {
+    "dry": 0,
+    "wet": 1,
+    "trail": 0
+  },
+  "blocks": [
+    {
+      "id": "roll",
+      "kind": "roll",
+      "params": {
+        "mode": 2
+      }
+    }
+  ],
+  "knob": [
+    {
+      "target": "mix.dry",
+      "from": 1,
+      "to": 0,
+      "over": [
+        0,
+        0.08
+      ]
+    },
+    {
+      "target": "mix.wet",
+      "from": 0,
+      "to": 1,
+      "over": [
+        0,
+        0.08
+      ]
+    },
+    {
+      "target": "roll.hold",
+      "from": 0.4,
+      "to": 1.0,
+      "shape": {
+        "in": 0.5
+      }
+    }
+  ]
+}

@@ -1,0 +1,25 @@
+{
+  "name": "Boost",
+  "info": "Turns the whole up, past the track's own level at the top of the knob (+6 dB): for a lift into a drop. Mind the limiter.",
+  "knob_info": "The level: half way is unchanged, fully right +6 dB",
+  "group": "Earshot",
+  "beats": {
+    "default": 1,
+    "min": 0.0625,
+    "max": 16
+  },
+  "mix": {
+    "dry": 1,
+    "wet": 0,
+    "trail": 0
+  },
+  "blocks": [],
+  "knob": [
+    {
+      "target": "mix.out",
+      "from": 0.5,
+      "to": 2.0,
+      "log": true
+    }
+  ]
+}

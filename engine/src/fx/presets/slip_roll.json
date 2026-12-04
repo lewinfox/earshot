@@ -1,0 +1,37 @@
+{
+  "name": "Slip Roll",
+  "info": "A roll that catches the sound afresh whenever the length changes (Pioneer's SLIP ROLL): halve and double it for builds.",
+  "knob_info": "The balance of the track and the roll",
+  "group": "Beat FX",
+  "beats": {
+    "default": 1,
+    "min": 0.0625,
+    "max": 16
+  },
+  "mix": {
+    "dry": 0,
+    "wet": 1,
+    "trail": 0
+  },
+  "blocks": [
+    {
+      "id": "roll",
+      "kind": "roll",
+      "params": {
+        "mode": 1
+      }
+    }
+  ],
+  "knob": [
+    {
+      "target": "mix.dry",
+      "from": 1,
+      "to": 0
+    },
+    {
+      "target": "mix.wet",
+      "from": 0,
+      "to": 1
+    }
+  ]
+}

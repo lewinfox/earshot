@@ -2,11 +2,40 @@
   "name": "Trans",
   "info": "Cuts the sound in and out in time with the beat: open for the first half of each cycle, down for the second. Low on the knob it's a gentle swell and dip; at the top it chops to silence. Stops dead when switched off.",
   "knob_info": "How deep and how sharp the cuts are",
-  "beats": { "default": 0.5, "min": 0.0625, "max": 16 },
-  "mix": { "dry": 0, "wet": 1, "trail": 0 },
-  "blocks": [{ "id": "gate", "kind": "gate" }],
+  "group": "Beat FX",
+  "beats": {
+    "default": 0.5,
+    "min": 0.0625,
+    "max": 16
+  },
+  "mix": {
+    "dry": 0,
+    "wet": 1,
+    "trail": 0
+  },
+  "blocks": [
+    {
+      "id": "gate",
+      "kind": "gate"
+    }
+  ],
   "knob": [
-    { "target": "gate.depth", "from": 0, "to": 1, "shape": { "out": 3 } },
-    { "target": "gate.soft", "from": 0.7, "to": 0.01, "shape": { "in": 0.7 }, "log": true }
+    {
+      "target": "gate.depth",
+      "from": 0,
+      "to": 1,
+      "shape": {
+        "out": 3
+      }
+    },
+    {
+      "target": "gate.soft",
+      "from": 0.7,
+      "to": 0.01,
+      "shape": {
+        "in": 0.7
+      },
+      "log": true
+    }
   ]
 }

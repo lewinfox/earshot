@@ -67,6 +67,8 @@ pub struct Program {
     k_knob: f64,
     /// Running: on, or something still ringing.
     running: bool,
+    /// Start the blocks afresh at the next block (a roll catches again).
+    retrigger: bool,
     /// Frames in a row the wet has been silent with the effect off.
     quiet: usize,
     /// Last chunk's (dry, wet, output) gains, for ramping to this chunk's.
@@ -133,6 +135,7 @@ impl Program {
             k_switch: dsp::ease_per_sample(SWITCH_SECS, sr),
             k_knob: dsp::ease_per_sample(crate::processor::KNOB_SECS, sr),
             running: false,
+            retrigger: false,
             quiet: 0,
             gains: [1.0, 0.0, 1.0],
             dry_ms: 0.0,
@@ -159,6 +162,12 @@ impl Program {
     /// Switch on or off (eased).
     pub fn set_on(&mut self, on: bool) {
         self.on.target = on as u8 as f64;
+    }
+
+    /// Start again from the top at the next block, as if from silence: a roll catches
+    /// afresh, a brake starts slowing again, a "From start" sweep starts over.
+    pub fn retrigger(&mut self) {
+        self.retrigger = true;
     }
 
     pub fn is_on(&self) -> bool {
@@ -241,6 +250,7 @@ impl Program {
         self.on.current = self.on.target;
         self.knob.current = self.knob.target;
         self.eval();
+        self.gains = [self.mix[mix::DRY], self.mix[mix::WET], self.mix[mix::OUT]];
     }
 
     /// The parameters for the knob where it is now.
@@ -250,11 +260,14 @@ impl Program {
         for s in &mut self.slots {
             s.live.copy_from_slice(&s.base);
         }
-        for m in &self.maps {
-            let v = m.def.clamp(m.map.at(x));
-            match m.place {
-                Place::Mix(i) => self.mix[i] = v,
-                Place::Block(b, p) => self.slots[b].live[p] = v,
+        // Maps only holding their ends first, then the ones acting where the knob is.
+        for acting in [false, true] {
+            for m in self.maps.iter().filter(|m| m.map.covers(x) == acting) {
+                let v = m.def.clamp(m.map.at(x));
+                match m.place {
+                    Place::Mix(i) => self.mix[i] = v,
+                    Place::Block(b, p) => self.slots[b].live[p] = v,
+                }
             }
         }
     }
@@ -292,11 +305,21 @@ impl Program {
     /// beats.
     pub fn process(&mut self, buf: &mut [f32], clock: &BeatClock, length: f64) {
         let n = buf.len() / 2;
+        if self.retrigger && self.on.target > 0.0 {
+            self.retrigger = false;
+            self.running = false;
+        }
         if !self.running {
             if self.on.target == 0.0 {
-                // Off and silent: just keep the knob where it's going.
+                // Off and silent: just keep the knob where it's going (and let a
+                // block that keeps a recording hear what goes by).
                 self.on.current = 0.0;
                 self.knob.current = self.knob.target;
+                for s in &mut self.slots {
+                    if s.block.listens() {
+                        s.block.idle(buf);
+                    }
+                }
                 return;
             }
             self.running = true;
@@ -448,6 +471,7 @@ mod tests {
             to,
             shape: Shape::Linear,
             log: false,
+            over: None,
         }
     }
 

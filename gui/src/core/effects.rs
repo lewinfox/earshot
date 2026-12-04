@@ -281,7 +281,7 @@ mod tests {
         assert_eq!(e.list()[0].key, "factory/echo");
         let echo = e.list()[0].program_id();
         let next = e.pick(echo, &Pick::Next).unwrap();
-        assert_eq!(next.key, "factory/trans");
+        assert_eq!(next.key, "factory/delay");
         let last = e.list().last().unwrap().key.clone();
         assert_eq!(e.pick(echo, &Pick::Prev).unwrap().key, last);
         assert_eq!(e.by_program(echo).unwrap().patch.name, "Echo");

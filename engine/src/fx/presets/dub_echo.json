@@ -1,0 +1,77 @@
+{
+  "name": "Dub Echo",
+  "info": "An echo just behind the sound, on part of it (Pioneer's DUB ECHO Color FX): to the left on the mids, to the right on the highs. The middle is off. Rings on after it's off.",
+  "knob_info": "Left: echo on the mids. Right: on the highs. Centre: off",
+  "group": "Color FX",
+  "beats": {
+    "default": 1,
+    "min": 0.0625,
+    "max": 16
+  },
+  "mix": {
+    "dry": 1,
+    "trail": 1,
+    "auto_level": 1,
+    "headroom": 3
+  },
+  "blocks": [
+    {
+      "id": "eq",
+      "kind": "eq",
+      "params": {
+        "low": 0,
+        "mid": 1,
+        "high": 0
+      }
+    },
+    {
+      "id": "delay",
+      "kind": "delay",
+      "params": {
+        "time": 0.75,
+        "feedback": 0.65,
+        "low_cut": 200,
+        "high_cut": 10000,
+        "glide": 150
+      }
+    }
+  ],
+  "knob": [
+    {
+      "target": "mix.wet",
+      "from": 1.2,
+      "to": 0,
+      "over": [
+        0,
+        0.5
+      ]
+    },
+    {
+      "target": "mix.wet",
+      "from": 0,
+      "to": 1.2,
+      "over": [
+        0.5,
+        1
+      ]
+    },
+    {
+      "target": "eq.mid",
+      "from": 1,
+      "to": 0,
+      "over": [
+        0.5,
+        0.55
+      ]
+    },
+    {
+      "target": "eq.high",
+      "from": 0,
+      "to": 1,
+      "over": [
+        0.5,
+        0.55
+      ]
+    }
+  ]
+}

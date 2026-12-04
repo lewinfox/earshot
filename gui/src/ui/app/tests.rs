@@ -1071,8 +1071,8 @@ fn the_effect_unit_is_in_the_top_bar() {
     // The effect's dropdown is the first (the release's is after it).
     h.query_all_by_value("Echo").next().unwrap().click();
     steps(&mut h, 3);
-    h.get_by_label("Trans").click();
-    settle_until(&mut h, |a| name(a) == "Trans");
+    h.get_by_label("Delay").click();
+    settle_until(&mut h, |a| name(a) == "Delay");
     // A controller's next effect steps round the list.
     h.state_mut()
         .dispatch(Command::FxEffect(0, crate::core::effects::Pick::Prev));

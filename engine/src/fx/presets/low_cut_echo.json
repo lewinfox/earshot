@@ -1,0 +1,42 @@
+{
+  "name": "Low Cut Echo",
+  "info": "An echo with the bass taken off its repeats, so it stays clear of the next track's kick (rekordbox's LOW CUT ECHO). Rings on after it's off.",
+  "knob_info": "Echo level and feedback",
+  "group": "Beat FX",
+  "beats": {
+    "default": 1,
+    "min": 0.0625,
+    "max": 16
+  },
+  "mix": {
+    "dry": 1,
+    "trail": 1,
+    "auto_level": 1,
+    "headroom": 3
+  },
+  "blocks": [
+    {
+      "id": "delay",
+      "kind": "delay",
+      "params": {
+        "low_cut": 700,
+        "high_cut": 9000
+      }
+    }
+  ],
+  "knob": [
+    {
+      "target": "mix.wet",
+      "from": 0,
+      "to": 1.0,
+      "shape": {
+        "out": 2
+      }
+    },
+    {
+      "target": "delay.feedback",
+      "from": 0.55,
+      "to": 0.8
+    }
+  ]
+}

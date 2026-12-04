@@ -1,0 +1,34 @@
+{
+  "name": "Roll",
+  "info": "Catches the sound at the moment it's turned on, for the unit's length, and plays it over and over (Pioneer's ROLL). Stops dead when it's off.",
+  "knob_info": "The balance of the track and the roll",
+  "group": "Beat FX",
+  "beats": {
+    "default": 1,
+    "min": 0.0625,
+    "max": 16
+  },
+  "mix": {
+    "dry": 0,
+    "wet": 1,
+    "trail": 0
+  },
+  "blocks": [
+    {
+      "id": "roll",
+      "kind": "roll"
+    }
+  ],
+  "knob": [
+    {
+      "target": "mix.dry",
+      "from": 1,
+      "to": 0
+    },
+    {
+      "target": "mix.wet",
+      "from": 0,
+      "to": 1
+    }
+  ]
+}

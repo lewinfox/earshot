@@ -113,7 +113,14 @@ impl FxUnit {
         let range = self.program.beats();
         let s = &mut self.state;
         match cmd {
-            FxCmd::Enabled(set) => s.enabled = set.apply(s.enabled),
+            FxCmd::Enabled(set) => {
+                let was = s.enabled;
+                s.enabled = set.apply(s.enabled);
+                // Each time it comes on it starts afresh (a roll catches again).
+                if s.enabled && !was {
+                    self.program.retrigger();
+                }
+            }
             FxCmd::Beats(b) if b.is_finite() => s.beats = range.clamp(b),
             FxCmd::Level(l) if l.is_finite() => s.level = l.clamp(0.0, 1.0),
             FxCmd::Beats(_) | FxCmd::Level(_) => {}

@@ -1,0 +1,32 @@
+{
+  "name": "Vinyl Brake",
+  "info": "The knob is a hand on the platter: turn it up and the sound slows, to a stop at the top; back down and it speeds up and catches up with the track (Pioneer's DJM VINYL BRAKE: LEVEL/DEPTH \"sets the playback speed\").",
+  "knob_info": "The speed: fully left normal, fully right stopped",
+  "group": "Beat FX",
+  "beats": {
+    "default": 1,
+    "min": 0.0625,
+    "max": 16
+  },
+  "mix": {
+    "dry": 0,
+    "wet": 1,
+    "trail": 0
+  },
+  "blocks": [
+    {
+      "id": "tape",
+      "kind": "tape",
+      "params": {
+        "mode": 2
+      }
+    }
+  ],
+  "knob": [
+    {
+      "target": "tape.speed",
+      "from": 1,
+      "to": 0
+    }
+  ]
+}

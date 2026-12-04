@@ -2,17 +2,43 @@
   "name": "Echo",
   "info": "Repeats in time with the beat, each quieter and duller than the last, over the full track. Its repeats ring on after it's switched off, so it's the classic way out of a track: turn it on, pull the fader down, and let the echo carry the last beat. Earshot's own tuning of Pioneer's ECHO.",
   "knob_info": "Echo level and feedback: the repeats come up quickly, and go on longer towards the top",
-  "beats": { "default": 1, "min": 0.0625, "max": 16 },
-  "mix": { "dry": 1, "trail": 1, "auto_level": 1, "headroom": 3 },
+  "group": "Beat FX",
+  "beats": {
+    "default": 1,
+    "min": 0.0625,
+    "max": 16
+  },
+  "mix": {
+    "dry": 1,
+    "trail": 1,
+    "auto_level": 1,
+    "headroom": 3
+  },
   "blocks": [
     {
       "id": "delay",
       "kind": "delay",
-      "params": { "time": 1, "low_cut": 120, "high_cut": 7000, "glide": 80 }
+      "params": {
+        "time": 1,
+        "low_cut": 120,
+        "high_cut": 7000,
+        "glide": 80
+      }
     }
   ],
   "knob": [
-    { "target": "mix.wet", "from": 0, "to": 1, "shape": { "out": 2 } },
-    { "target": "delay.feedback", "from": 0.596, "to": 0.841 }
+    {
+      "target": "mix.wet",
+      "from": 0,
+      "to": 1,
+      "shape": {
+        "out": 2
+      }
+    },
+    {
+      "target": "delay.feedback",
+      "from": 0.596,
+      "to": 0.841
+    }
   ]
 }

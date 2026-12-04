@@ -280,9 +280,16 @@ impl Shape {
     }
 }
 
-/// One thing the LEVEL/DEPTH knob does: as it turns from 0 to full, it takes
-/// `target` from `from` to `to`, along `shape`. `target` is `"mix.<id>"` (one of
-/// [`MIX_PARAMS`]) or `"<block id>.<param id>"`.
+/// One thing the LEVEL/DEPTH knob does: as it turns from 0 to full (or across the
+/// part of its turn `over` says), it takes `target` from `from` to `to`, along
+/// `shape`. `target` is `"mix.<id>"` (one of [`MIX_PARAMS`]) or
+/// `"<block id>.<param id>"`.
+///
+/// With `over`, the map acts only across that part of the turn and holds its end
+/// values outside it: two maps over 0..0.5 and 0.5..1 make a knob that's off in the
+/// middle, as Pioneer's Sound Color FX are (a low-pass to the left, a high-pass to the
+/// right). Where two maps move the same parameter, one whose `over` takes in the
+/// knob's position wins over one that's only holding its end.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct KnobMap {
     pub target: String,
@@ -294,12 +301,43 @@ pub struct KnobMap {
     /// times): both must be above zero.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub log: bool,
+    /// The part of the knob's turn it acts across, from and to (0..1). `None`: all of
+    /// it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub over: Option<[f64; 2]>,
 }
 
 impl KnobMap {
+    /// A map onto `target` across the whole turn, evenly.
+    pub fn new(target: impl Into<String>, from: f64, to: f64) -> KnobMap {
+        KnobMap {
+            target: target.into(),
+            from,
+            to,
+            shape: Shape::Linear,
+            log: false,
+            over: None,
+        }
+    }
+
+    /// Whether knob position `x` is in the part of the turn it acts across.
+    pub fn covers(&self, x: f64) -> bool {
+        self.over
+            .is_none_or(|[a, b]| x >= a.min(b) && x <= a.max(b))
+    }
+
+    /// How far across its part of the turn `x` is (0..1).
+    fn turn(&self, x: f64) -> f64 {
+        match self.over {
+            Some([a, b]) if (b - a).abs() > 1e-9 => ((x - a) / (b - a)).clamp(0.0, 1.0),
+            Some([a, _]) => (x >= a) as u8 as f64,
+            None => x,
+        }
+    }
+
     /// The value at knob position `x` (0..1).
     pub fn at(&self, x: f64) -> f64 {
-        let t = self.shape.at(x);
+        let t = self.shape.at(self.turn(x));
         if self.log && self.from > 0.0 && self.to > 0.0 {
             self.from * (self.to / self.from).powf(t)
         } else {
@@ -338,6 +376,7 @@ mod tests {
             to: 10_000.0,
             shape: Shape::Linear,
             log: true,
+            over: None,
         };
         assert!((m.at(0.5) - 1000.0).abs() < 1e-9);
         assert_eq!(m.split(), Some(("mix", "wet")));

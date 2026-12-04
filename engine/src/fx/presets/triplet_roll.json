@@ -1,0 +1,37 @@
+{
+  "name": "Triplet Roll",
+  "info": "A roll a third of the unit's length long, for triplet stutters (Pioneer's TRIPLET ROLL).",
+  "knob_info": "The balance of the track and the roll",
+  "group": "Beat FX",
+  "beats": {
+    "default": 1,
+    "min": 0.0625,
+    "max": 16
+  },
+  "mix": {
+    "dry": 0,
+    "wet": 1,
+    "trail": 0
+  },
+  "blocks": [
+    {
+      "id": "roll",
+      "kind": "roll",
+      "params": {
+        "length": 0.3333333333333333
+      }
+    }
+  ],
+  "knob": [
+    {
+      "target": "mix.dry",
+      "from": 1,
+      "to": 0
+    },
+    {
+      "target": "mix.wet",
+      "from": 0,
+      "to": 1
+    }
+  ]
+}
