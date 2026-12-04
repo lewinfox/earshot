@@ -703,9 +703,10 @@ impl ExternalUi {
         let tracks = lib.tracks_in(node.as_deref());
         let ids = self.ids.get(&id).cloned();
         let ids = ids.as_ref();
+        let streams = tracks.iter().filter(|t| t.stream).count();
         let missing = tracks
             .iter()
-            .filter(|t| ids.is_none_or(|m| !m.contains_key(&t.id)))
+            .filter(|t| !t.stream && ids.is_none_or(|m| !m.contains_key(&t.id)))
             .count();
         let title = match node.as_deref().and_then(|p| lib.node(p)) {
             Some(n) => format!("{} › {}", source.name, n.name),
@@ -716,6 +717,9 @@ impl ExternalUi {
             let mut info = format!("{} tracks", tracks.len());
             if missing > 0 {
                 info += &format!(", {missing} not on this computer");
+            }
+            if streams > 0 {
+                info += &format!(", {streams} streaming");
             }
             ui.label(RichText::new(info).color(THEME.muted));
             let target = node.clone().map_or(Target::Library, Target::Node);
@@ -748,16 +752,15 @@ impl ExternalUi {
                 }
             });
         }
-        let unfound = lib.tracks.iter().filter(|t| t.file.is_none()).count();
+        let unfound = lib.tracks.iter().filter(|t| t.lost()).count();
         if unfound > 0 {
             ui.horizontal_wrapped(|ui| {
-                let s = if unfound == 1 { "" } else { "s" };
-                ui.add(
-                    Note::warning(format!(
-                        "{unfound} track{s}' files weren't found where the library says."
-                    ))
-                    .small(),
-                );
+                let text = if unfound == 1 {
+                    "1 track's file wasn't found where the library says.".to_string()
+                } else {
+                    format!("{unfound} tracks' files weren't found where the library says.")
+                };
+                ui.add(Note::warning(text).small());
                 if ui
                     .small_button("Choose folder…")
                     .on_hover_text("Pick the folder its music is in; earshot looks only there")
@@ -1022,7 +1025,7 @@ impl ExternalUi {
 
 /// "Imported 120 tracks (3 not on this computer), 4 playlists, 80 grids, 300 cues."
 fn summary(name: &str, r: &Imported) -> String {
-    if r.tracks == 0 && r.missing > 0 {
+    if r.tracks == 0 && r.missing > 0 && r.streams == 0 {
         return format!(
             "Nothing imported from {name}: none of its {} tracks' files were found on this \
              computer.",
@@ -1042,6 +1045,12 @@ fn summary(name: &str, r: &Imported) -> String {
     let mut s = format!("Imported from {name}: {}.", parts.join(", "));
     if r.missing > 0 {
         s += &format!(" {} tracks aren't on this computer.", r.missing);
+    }
+    if r.streams > 0 {
+        s += &format!(
+            " {} streaming tracks (SoundCloud, Spotify...) have no file to import.",
+            r.streams
+        );
     }
     if let Some(c) = &r.copied {
         s += &format!(" {}", sticks::copied_text(c));

@@ -2585,6 +2585,8 @@ fn outside_track_on_a_deck() {
         id: "mixxx:7".into(),
         location: file.to_string_lossy().into(),
         file: Some(file.clone()),
+        stream: false,
+        stream_ids: Default::default(),
         title: "From Mixxx".into(),
         artist: "Someone".into(),
         album: String::new(),
@@ -2603,10 +2605,10 @@ fn outside_track_on_a_deck() {
         }],
     };
     let outside = h.state().lib.store.outside.clone();
-    let id = outside.register(99, &ext, false).unwrap();
+    let id = outside.register(99, &ext, false, false).unwrap();
     assert!(id < 0);
     assert_eq!(
-        outside.register(99, &ext, false),
+        outside.register(99, &ext, false, false),
         Some(id),
         "the same id each read"
     );
@@ -2688,6 +2690,8 @@ fn library_tracks_in_the_table() {
         id: id.into(),
         location: file.to_string_lossy().into(),
         file: Some(file.clone()),
+        stream: false,
+        stream_ids: Default::default(),
         title: title.into(),
         artist: "Mixxx person".into(),
         album: String::new(),
@@ -2911,6 +2915,96 @@ fn refresh_reads_a_library_again() {
         h.state().panels.library.external.status(id),
         Some(Status::Reading(_) | Status::Failed(_))
     ));
+}
+
+/// A streaming service's track (rekordbox's SoundCloud and Spotify ones) has no
+/// file: the list counts it as streaming, not as a file that wasn't found, and
+/// shows it greyed out. It can't load; a SoundCloud one opens in SoundCloud's
+/// player in the browser. Settings can leave streaming tracks out of the lists.
+#[test]
+fn streaming_tracks_are_shown_but_not_played() {
+    use crate::core::external::{ExtLibrary, ExtTrack};
+    let mut h = start("streaming_tracks");
+    let t = |id: &str, location: &str, stream: bool| ExtTrack {
+        id: id.into(),
+        location: location.into(),
+        file: None,
+        stream,
+        stream_ids: location
+            .strip_prefix("soundcloud:tracks:")
+            .map(|n| [("soundcloud".to_string(), n.to_string())].into())
+            .unwrap_or_default(),
+        title: id.into(),
+        artist: "Melt.".into(),
+        album: String::new(),
+        genre: String::new(),
+        comment: String::new(),
+        bpm: Some(87.0),
+        key: Some("Dbm".into()),
+        rating: 0,
+        colour: None,
+        duration_s: Some(210.0),
+        cues: vec![],
+        grid: vec![],
+    };
+    let lib = ExtLibrary::for_test(
+        vec![
+            t("streamed", "soundcloud:tracks:1112985322", true),
+            t("gone", "/nowhere/gone.mp3", false),
+        ],
+        vec![],
+    );
+    mixxx_showing(&mut h, "streaming_tracks", lib);
+    h.get_by_label("2 tracks, 1 not on this computer, 1 streaming");
+    h.get_by_label("1 track's file wasn't found where the library says.");
+
+    // Listed (greyed), as an outside track with nothing to play.
+    let id = h
+        .state()
+        .index
+        .outside()
+        .find(|t| t.title == "streamed")
+        .map(|t| t.id)
+        .expect("listed");
+    h.get_by_label("streamed");
+    render(&mut h, "streaming_tracks");
+    let player = h.state().player.clone();
+    let lib = h.state().lib.clone();
+    let deck = DeckId::new(0).unwrap();
+    let ticket = player::request_load(&player, deck);
+    assert_eq!(
+        player::load_track(&player, &lib, deck, id, ticket),
+        Err("that's a SoundCloud track: it plays only in SoundCloud".into())
+    );
+
+    // Right-click: open it in SoundCloud's player, in the browser.
+    h.get_by_label("streamed").click_secondary();
+    steps(&mut h, 2);
+    h.get_by_label("Open in SoundCloud").click();
+    h.step();
+    let opened: Vec<String> = h
+        .output()
+        .platform_output
+        .commands
+        .iter()
+        .filter_map(|c| match c {
+            egui::OutputCommand::OpenUrl(u) => Some(u.url.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        opened,
+        ["https://w.soundcloud.com/player/?url=https%3A//api.soundcloud.com/tracks/1112985322"]
+    );
+
+    // Settings: not shown. The count of streaming tracks stays.
+    h.state_mut()
+        .dispatch(Command::App(crate::core::command::AppCmd::ShowStreaming(
+            false,
+        )));
+    steps(&mut h, 3);
+    assert!(h.query_by_label("streamed").is_none());
+    h.get_by_label("2 tracks, 1 not on this computer, 1 streaming");
 }
 
 /// Switching between two and four decks, or showing and hiding the mixer, changes the

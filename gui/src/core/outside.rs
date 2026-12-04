@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex};
 use earshot_engine::HOTCUES;
 use earshot_engine::loudness::Loudness;
 
-use super::external::{ExtCue, ExtTrack, Marker};
+use super::external::{ExtCue, ExtTrack, Marker, Stream};
 use super::sources::SourceId;
 use super::store::{GridSource, LibTrack, Memory, StoreCmd, StoreEvent, TrackCues};
 use super::track::TrackId;
@@ -33,7 +33,12 @@ pub struct OutsideTrack {
     /// The library it's from, and its id there.
     pub source: SourceId,
     pub external_id: String,
-    pub file: PathBuf,
+    /// Its file on this computer; `None` for a streaming service's track.
+    pub file: Option<PathBuf>,
+    /// A streaming service's track: shown, but there's nothing to play.
+    pub stream: Option<Stream>,
+    /// Where its library says it is (a streaming track's `soundcloud:tracks:…`).
+    pub location: String,
     /// On a USB stick: its waveform is kept for the session only.
     pub on_stick: bool,
     pub title: String,
@@ -61,17 +66,22 @@ pub struct OutsideTrack {
 impl OutsideTrack {
     /// As the library index lists tracks.
     pub fn lib_track(&self) -> LibTrack {
+        let title = match (&self.file, &self.stream) {
+            _ if !self.title.is_empty() => self.title.clone(),
+            (Some(file), _) => file
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            (None, Some(s)) => format!("{} track", s.name()),
+            (None, None) => String::new(),
+        };
         LibTrack {
             id: self.id,
-            path: self.file.to_string_lossy().into_owned(),
-            title: if self.title.is_empty() {
-                self.file
-                    .file_stem()
-                    .map(|s| s.to_string_lossy().into_owned())
-                    .unwrap_or_default()
-            } else {
-                self.title.clone()
+            path: match &self.file {
+                Some(f) => f.to_string_lossy().into_owned(),
+                None => self.location.clone(),
             },
+            title,
             artist: self.artist.clone(),
             duration: self.duration,
             bpm: self.bpm,
@@ -91,6 +101,7 @@ impl OutsideTrack {
             last_played: None,
             remote: None,
             downloaded: false,
+            stream: self.stream.clone(),
         }
     }
 }
@@ -123,10 +134,29 @@ pub const fn is_outside(id: TrackId) -> bool {
 
 impl Outside {
     /// A library's track, as read: its id for the session (the same one each time
-    /// it's read). `None` if its file isn't on this computer. A read with cues
-    /// replaces what was known of them; one without keeps them.
-    pub fn register(&self, source: SourceId, t: &ExtTrack, on_stick: bool) -> Option<TrackId> {
-        let file = t.file.clone()?;
+    /// it's read). `None` if its file isn't on this computer, unless it's a streaming
+    /// service's track and `streams` says to list those (they're shown, never
+    /// played). A read with cues replaces what was known of them; one without keeps
+    /// them.
+    pub fn register(
+        &self,
+        source: SourceId,
+        t: &ExtTrack,
+        on_stick: bool,
+        streams: bool,
+    ) -> Option<TrackId> {
+        let stream = t.own_stream().filter(|_| t.file.is_none());
+        if t.file.is_none() && !(streams && stream.is_some()) {
+            return None;
+        }
+        // rekordbox keeps a Spotify track's title and artist encrypted: nothing to show.
+        let plain = |s: &str| {
+            if s.starts_with("$A7:v1:") {
+                String::new()
+            } else {
+                s.into()
+            }
+        };
         let mut inner = self.0.lock().unwrap();
         let key = (source, t.id.clone());
         let id = match inner.by_origin.get(&key) {
@@ -144,10 +174,12 @@ impl Outside {
             id,
             source,
             external_id: t.id.clone(),
-            file,
+            file: t.file.clone(),
+            stream,
+            location: t.location.clone(),
             on_stick,
-            title: t.title.clone(),
-            artist: t.artist.clone(),
+            title: plain(&t.title),
+            artist: plain(&t.artist),
             album: t.album.clone(),
             genre: t.genre.clone(),
             comment: t.comment.clone(),
@@ -348,5 +380,66 @@ pub fn touches_outside(cmd: &StoreCmd) -> bool {
         // A Flow holding one couldn't be saved (its cards must be earshot's tracks).
         StoreCmd::SaveFlow { graph, .. } => graph.nodes.iter().any(|n| is_outside(n.track)),
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A track as the worker sends it: a file, or a streaming service's track.
+    fn ext(id: &str, file: Option<&str>, location: &str, title: &str) -> ExtTrack {
+        let stream = file.is_none()
+            && (location.starts_with("soundcloud:") || location.starts_with("spotify:"));
+        let ids = match location.split(':').collect::<Vec<_>>()[..] {
+            [service, _, id] if stream => serde_json::json!({ service: id }),
+            _ => serde_json::json!({}),
+        };
+        serde_json::from_value(serde_json::json!({
+            "id": id, "location": location, "file": file, "stream": stream,
+            "stream_ids": ids, "title": title, "artist": "", "album": "", "genre": "",
+            "comment": "", "bpm": null, "key": null, "rating": 0, "colour": null,
+            "duration_s": 210.0,
+        }))
+        .unwrap()
+    }
+
+    /// A streaming track is an outside track only when asked for: shown under its
+    /// service's location, with nothing to play; a track whose file is just missing
+    /// never is.
+    #[test]
+    fn streaming_tracks_register_only_when_asked() {
+        let outside = Outside::default();
+        let sc = ext("1", None, "soundcloud:tracks:1112985322", "Untouched");
+        let gone = ext("2", None, "/nowhere/gone.mp3", "Gone");
+        assert_eq!(outside.register(7, &sc, false, false), None);
+        assert_eq!(outside.register(7, &gone, false, true), None);
+        let id = outside.register(7, &sc, false, true).expect("listed");
+        let t = outside.get(id).unwrap();
+        assert_eq!(t.file, None);
+        let stream = t.stream.clone().unwrap();
+        assert_eq!(
+            (stream.service.as_str(), stream.id.as_str()),
+            ("soundcloud", "1112985322")
+        );
+        let row = t.lib_track();
+        assert_eq!(row.path, "soundcloud:tracks:1112985322");
+        assert_eq!(row.title, "Untouched");
+        assert_eq!(row.stream, Some(stream));
+    }
+
+    /// rekordbox keeps a Spotify track's title encrypted: it's shown as "Spotify
+    /// track", not as the cipher text.
+    #[test]
+    fn an_encrypted_title_is_left_out() {
+        let outside = Outside::default();
+        let t = ext(
+            "3",
+            None,
+            "spotify:track:1jRIILpPBwSVssnrXGV5hS",
+            "$A7:v1:xPgRbz==:gx",
+        );
+        let id = outside.register(7, &t, false, true).unwrap();
+        assert_eq!(outside.get(id).unwrap().lib_track().title, "Spotify track");
     }
 }

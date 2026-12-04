@@ -997,8 +997,13 @@ impl TrackTable<'_> {
                             // and the tracks on the decks have their own marks).
                             row.set_hovered(false);
                             let loaded_on = v.loaded.iter().find(|l| l.0 == tid).map(|l| l.1);
+                            // A streaming service's track: shown, greyed, as it can't play.
+                            let stream = t.stream.is_some();
                             for &(c, _) in &shown {
                                 row.col(|ui| {
+                                    if stream {
+                                        ui.multiply_opacity(STREAM_OPACITY);
+                                    }
                                     let mut cell = Cell {
                                         t,
                                         v: *v,
@@ -1028,13 +1033,13 @@ impl TrackTable<'_> {
                                     },
                                 ));
                             }
-                            if resp.double_clicked() {
+                            if resp.double_clicked() && !stream {
                                 out.push(LibraryCmd::Load(tid).into());
                             }
                             if resp.secondary_clicked() {
                                 acts.push(RowAct::RightClick(tid));
                             }
-                            if resp.drag_started() {
+                            if resp.drag_started() && !stream {
                                 acts.push(RowAct::Drag(tid));
                             }
                             if resp.dragged() {
@@ -1442,6 +1447,9 @@ pub fn auto_widths(
 /// A copy in no source's folder (imported from another program's library, say)
 /// shows its folder instead.
 fn source_text(t: &Track, sources: &[Source]) -> String {
+    if let Some(stream) = &t.stream {
+        return stream.name().to_string();
+    }
     let named = |path: &str| {
         sources
             .iter()
@@ -1473,6 +1481,9 @@ fn source_text(t: &Track, sources: &[Source]) -> String {
     }
     parts.join(" + ")
 }
+
+/// How visible a streaming track's row is: greyed, as earshot can't play it.
+const STREAM_OPACITY: f32 = 0.4;
 
 /// A grey cell, cut short to fit.
 fn muted_cell(ui: &mut Ui, s: &str) {

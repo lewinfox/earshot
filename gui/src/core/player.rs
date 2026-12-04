@@ -344,7 +344,7 @@ pub fn preview(player: &Player, store: &Store, id: i64, start: f64) -> Result<()
         Some(a) => a,
         None => {
             let at = match store.outside.get(id) {
-                Some(t) => Location::File(t.file),
+                Some(t) => Location::File(t.file.ok_or_else(|| streaming(&t.stream))?),
                 None => store.reader.track_location(id).map_err(|e| e.to_string())?,
             };
             Arc::new(decode::decode(&at)?.0)
@@ -699,6 +699,15 @@ pub fn instant_double(player: &Player, from: DeckId, to: DeckId) -> Result<u64, 
     Ok(ticket)
 }
 
+/// Why an outside track with no file can't play: a streaming service's, which only
+/// its service plays.
+fn streaming(stream: &Option<super::external::Stream>) -> String {
+    match stream {
+        Some(s) => format!("that's a {} track: it plays only in {}", s.name(), s.name()),
+        None => "that track's file isn't on this computer".into(),
+    }
+}
+
 /// An outside track (`core::outside`): its file, with the grid and cues its library
 /// gave. Its waveform and loudness are worked out once and kept (a stick's for the
 /// session only); nothing else about it is saved, and it isn't analysed.
@@ -713,9 +722,10 @@ fn load_outside(
     let t = outside
         .get(id)
         .ok_or("that track isn't known any more (its library was closed)")?;
-    let at = Location::File(t.file.clone());
+    let file = t.file.clone().ok_or_else(|| streaming(&t.stream))?;
+    let at = Location::File(file.clone());
     let (audio, tags) = decode::decode(&at)?;
-    let key = file_key(&t.file);
+    let key = file_key(&file);
     let cached = match &key {
         Some(k) if t.on_stick => outside.wave(k),
         Some(k) => lib
@@ -776,8 +786,7 @@ fn load_outside(
             cues,
             level,
             title: if t.title.is_empty() {
-                t.file
-                    .file_stem()
+                file.file_stem()
                     .map(|s| s.to_string_lossy().into_owned())
                     .unwrap_or_default()
             } else {

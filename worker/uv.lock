@@ -314,8 +314,8 @@ wheels = [
 
 [[package]]
 name = "cratelib"
-version = "0.3.0"
-source = { git = "https://github.com/lewinfox/cratelib?rev=a152b3794b2081aca50615d955aed8246019d8c7#a152b3794b2081aca50615d955aed8246019d8c7" }
+version = "0.4.0"
+source = { git = "https://github.com/lewinfox/cratelib?rev=af7642fb973be42f419a3587ba30ca76004c6937#af7642fb973be42f419a3587ba30ca76004c6937" }
 dependencies = [
     { name = "mutagen" },
     { name = "psutil" },
@@ -424,7 +424,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "beat-this", specifier = ">=1.1" },
-    { name = "cratelib", git = "https://github.com/lewinfox/cratelib?rev=a152b3794b2081aca50615d955aed8246019d8c7" },
+    { name = "cratelib", git = "https://github.com/lewinfox/cratelib?rev=af7642fb973be42f419a3587ba30ca76004c6937" },
     { name = "demucs", specifier = ">=4.0.1" },
     { name = "librosa", specifier = ">=0.10" },
     { name = "numpy" },
@@ -544,7 +544,7 @@ dependencies = [
     { name = "click" },
     { name = "filelock" },
     { name = "fsspec" },
-    { name = "hf-xet", marker = "platform_machine == 'AMD64' or platform_machine == 'ARM64' or platform_machine == 'aarch64' or platform_machine == 'amd64' or platform_machine == 'arm64' or (platform_machine == 'x86_64' and sys_platform != 'darwin')" },
+    { name = "hf-xet", marker = "platform_machine == 'AMD64' or platform_machine == 'ARM64' or platform_machine == 'amd64' or platform_machine == 'arm64' or (platform_machine == 'aarch64' or platform_machine == 'x86_64') and sys_platform != 'darwin'" },
     { name = "httpx2" },
     { name = "packaging" },
     { name = "pyyaml" },

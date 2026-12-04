@@ -18,7 +18,7 @@
 //! The worker hands cues and grids over on our own decoder's timeline (it applies
 //! cratelib's decoder offsets: an MP3 starts earlier for us than for Rekordbox).
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -83,6 +83,14 @@ pub struct ExtTrack {
     pub location: String,
     /// The file on this machine, if it was found.
     pub file: Option<PathBuf>,
+    /// A streaming service's track (SoundCloud, Spotify...): there's no file to
+    /// find, only the service's.
+    #[serde(default)]
+    pub stream: bool,
+    /// The track's id on each service it's on, by service: `{"soundcloud":
+    /// "1112985322"}`. A streaming track's own, and a downloaded copy's.
+    #[serde(default)]
+    pub stream_ids: BTreeMap<String, String>,
     pub title: String,
     pub artist: String,
     pub album: String,
@@ -162,7 +170,59 @@ pub fn grid_of(markers: &[Marker], duration: f64) -> Option<Beatgrid> {
     }
 }
 
+/// A streaming service's track (rekordbox keeps SoundCloud's and Spotify's): no
+/// file, only the service's id for it. earshot can't play one; it can only show it.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Stream {
+    /// "soundcloud", "spotify", ...: as the library names it.
+    pub service: String,
+    pub id: String,
+}
+
+impl Stream {
+    /// The service's name, for showing.
+    pub fn name(&self) -> &str {
+        match self.service.as_str() {
+            "soundcloud" => "SoundCloud",
+            "spotify" => "Spotify",
+            "beatport" => "Beatport",
+            "tidal" => "TIDAL",
+            other => other,
+        }
+    }
+
+    /// A page in the browser that plays it, from its id alone: SoundCloud's embed
+    /// player (its own page has a link to the track's). `None` for a service
+    /// without one.
+    pub fn web_url(&self) -> Option<String> {
+        match self.service.as_str() {
+            "soundcloud" if self.id.bytes().all(|b| b.is_ascii_digit()) => Some(format!(
+                "https://w.soundcloud.com/player/?url=https%3A//api.soundcloud.com/tracks/{}",
+                self.id
+            )),
+            _ => None,
+        }
+    }
+}
+
 impl ExtTrack {
+    /// It's a streaming service's track: the service, and its id there (the one
+    /// its location gives: `soundcloud:tracks:1112985322`).
+    pub fn own_stream(&self) -> Option<Stream> {
+        if !self.stream {
+            return None;
+        }
+        let service = self.location.split(':').next()?.to_lowercase();
+        let id = self.stream_ids.get(&service)?.clone();
+        Some(Stream { service, id })
+    }
+
+    /// It should be a file on this machine, but isn't: not found where the library
+    /// says (a streaming track has no file to find).
+    pub fn lost(&self) -> bool {
+        self.file.is_none() && !self.stream
+    }
+
     /// What it would put in `track_meta`, by field (empty values left out).
     pub fn meta(&self) -> Vec<(&'static str, String)> {
         let bpm = self.bpm.map(|b| format!("{b}"));
@@ -526,6 +586,15 @@ impl ImportSave {
     }
 }
 
+/// The tracks an import leaves out, as [`plan`] finds them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Left {
+    /// Their files aren't on this machine.
+    pub missing: usize,
+    /// Streaming services' tracks: no file to import.
+    pub streams: usize,
+}
+
 /// What an import did.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Imported {
@@ -533,6 +602,8 @@ pub struct Imported {
     pub tracks: usize,
     /// Tracks left out: their files aren't on this machine.
     pub missing: usize,
+    /// Tracks left out: streaming services' tracks, which have no file.
+    pub streams: usize,
     /// Playlists and crates made or updated.
     pub collections: usize,
     /// Grids made active.
@@ -570,14 +641,17 @@ pub fn plan(
     lib: &ExtLibrary,
     target: &Target,
     options: ImportOptions,
-) -> (ImportSave, usize) {
+) -> (ImportSave, Left) {
     let library = source.id;
     let tracks_in = match target {
         Target::Library => lib.tracks_in(None),
         Target::Node(path) => lib.tracks_in(Some(path)),
         Target::Tracks(ids) => ids.iter().filter_map(|id| lib.track(id)).collect(),
     };
-    let missing = tracks_in.iter().filter(|t| t.file.is_none()).count();
+    let left = Left {
+        missing: tracks_in.iter().filter(|t| t.lost()).count(),
+        streams: tracks_in.iter().filter(|t| t.stream).count(),
+    };
     let memory = options.memory_cues && source.kind.has_memory_cues();
     let tracks = tracks_in
         .iter()
@@ -650,7 +724,7 @@ pub fn plan(
         tracks,
         roots,
     };
-    (save, missing)
+    (save, left)
 }
 
 /// Crates go in Crates; playlists, and folders with any playlist in them, in
@@ -815,6 +889,8 @@ mod tests {
             id: id.into(),
             location: format!("C:/Music/{id}.mp3"),
             file: file.map(PathBuf::from),
+            stream: false,
+            stream_ids: BTreeMap::new(),
             title: format!("T{id}"),
             artist: String::new(),
             album: String::new(),
@@ -947,15 +1023,60 @@ mod tests {
         );
     }
 
+    /// A SoundCloud track opens in SoundCloud's embed player, built from its id;
+    /// other services have no page to open (yet).
+    #[test]
+    fn a_soundcloud_track_has_a_page_to_open() {
+        let s = |service: &str, id: &str| Stream {
+            service: service.into(),
+            id: id.into(),
+        };
+        assert_eq!(
+            s("soundcloud", "1112985322").web_url().as_deref(),
+            Some(
+                "https://w.soundcloud.com/player/?url=https%3A//api.soundcloud.com/tracks/1112985322"
+            )
+        );
+        assert_eq!(s("soundcloud", "12&x=1").web_url(), None, "only an id");
+        assert_eq!(s("spotify", "1jRIILpPBwSVssnrXGV5hS").web_url(), None);
+        assert_eq!(s("spotify", "x").name(), "Spotify");
+    }
+
+    /// A streaming service's track has no file: it's left out of an import as one,
+    /// not as a file that wasn't found, and it was sent as one.
+    #[test]
+    fn a_streaming_track_is_left_out_but_not_lost() {
+        let json = r#"{"id":"rbdb:9","location":"soundcloud:tracks:1112985322","file":null,
+            "stream":true,"stream_ids":{"soundcloud":"1112985322"},"title":"Streamed",
+            "artist":"","album":"","genre":"","comment":"","bpm":null,"key":null,
+            "rating":0,"colour":null,"duration_s":210}"#;
+        let stream: ExtTrack = serde_json::from_str(json).unwrap();
+        assert!(stream.stream && !stream.lost());
+        assert_eq!(stream.stream_ids["soundcloud"], "1112985322");
+        assert!(track("2", None).lost() && !track("1", Some("/m/1.mp3")).lost());
+        let mut lib = library();
+        lib.tracks.push(stream);
+        let lib = lib.index();
+        let (save, left) = plan(&source(), &lib, &Target::Library, ImportOptions::default());
+        assert_eq!(
+            left,
+            Left {
+                missing: 1,
+                streams: 1
+            }
+        );
+        assert_eq!(save.tracks.len(), 2);
+    }
+
     #[test]
     fn importing_everything_splits_playlists_and_crates() {
-        let (save, missing) = plan(
+        let (save, left) = plan(
             &source(),
             &library(),
             &Target::Library,
             ImportOptions::default(),
         );
-        assert_eq!(missing, 1, "track 2 has no file here");
+        assert_eq!(left.missing, 1, "track 2 has no file here");
         let ids: Vec<_> = save.tracks.iter().map(|t| t.external_id.as_str()).collect();
         assert_eq!(ids, ["1", "3"]);
         assert_eq!(save.roots.len(), 2);
@@ -1034,26 +1155,26 @@ mod tests {
 
     #[test]
     fn importing_a_track_makes_no_playlist() {
-        let (save, missing) = plan(
+        let (save, left) = plan(
             &source(),
             &library(),
             &Target::Tracks(vec!["3".into()]),
             ImportOptions::default(),
         );
-        assert_eq!(missing, 0);
+        assert_eq!(left.missing, 0);
         assert_eq!(save.tracks.len(), 1);
         assert!(save.roots.is_empty());
     }
 
     #[test]
     fn importing_one_playlist_brings_its_folders() {
-        let (save, missing) = plan(
+        let (save, left) = plan(
             &source(),
             &library(),
             &Target::Node(vec![0, 1]),
             ImportOptions::default(),
         );
-        assert_eq!(missing, 1);
+        assert_eq!(left.missing, 1);
         assert!(save.tracks.is_empty());
         let [(Section::Playlists, root)] = &save.roots[..] else {
             panic!("{:?}", save.roots)

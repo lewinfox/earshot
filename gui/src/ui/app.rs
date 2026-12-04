@@ -1187,6 +1187,22 @@ impl EarshotApp {
                     .store
                     .send(settings::save(settings::QUICK_ANALYSE_NEW, &on));
             }
+            Command::App(AppCmd::ShowStreaming(on)) => {
+                self.settings.show_streaming = on;
+                self.lib
+                    .store
+                    .send(settings::save(settings::SHOW_STREAMING, &on));
+                // The libraries read already are listed again, with or without them.
+                let ids: Vec<_> = self.sources.iter().map(|s| s.id).collect();
+                for id in ids {
+                    if let Some(super::panels::library::external::Status::Ready(lib)) =
+                        self.panels.library.external.status(id)
+                    {
+                        let lib = lib.clone();
+                        self.list_outside(id, &lib);
+                    }
+                }
+            }
             Command::App(AppCmd::ScanAtStart(on)) => {
                 self.settings.scan_at_start = on;
                 self.lib
@@ -1710,6 +1726,7 @@ impl EarshotApp {
             analysis: AnalysisEnv {
                 quick_new: self.settings.quick_analyse_new,
                 scan_at_start: self.settings.scan_at_start,
+                show_streaming: self.settings.show_streaming,
                 on_remove: self.settings.on_remove,
                 workers: self.background_workers,
                 cores: analysis::cores(),

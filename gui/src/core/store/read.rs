@@ -57,6 +57,8 @@ pub struct LibTrack {
     /// That object has been downloaded (`files.cached_size`): it plays without a
     /// connection.
     pub downloaded: bool,
+    /// A streaming service's track, from another library: shown, never played.
+    pub stream: Option<crate::core::external::Stream>,
 }
 
 /// (track id, waveform thumbnail)
@@ -265,6 +267,7 @@ pub fn tracks(c: &Connection, ids: Option<&[i64]>) -> Result<Vec<LibTrack>> {
                     plays: played.get(&id).map_or(0, |p| p.0),
                     last_played: played.get(&id).map(|p| p.1),
                     downloaded: remote.get(&id).is_some_and(|r| r.1),
+                    stream: None,
                     remote: remote.remove(&id).map(|r| r.0),
                     path: path.to_string_lossy().into_owned(),
                 }
