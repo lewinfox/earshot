@@ -80,7 +80,9 @@ impl Role {
             Role::Balance => {
                 "A crossfade: as the knob turns the original goes down and the effect \
                  comes up, with only the effect at the top. Like a dry/wet knob on a \
-                 pedal. (Replaces the knob's maps onto the mix stage.)"
+                 pedal. Equal power, so it's as loud in the middle as at the ends (for \
+                 a filtered copy of the same sound, set both curves to Linear). \
+                 (Replaces the knob's maps onto the mix stage.)"
             }
             Role::Depth => {
                 "Only the effect is heard, at full, and the knob moves the effect's own \
@@ -1081,6 +1083,9 @@ fn share(def: &ParamDef, v: f64) -> f64 {
 }
 
 /// Make the knob play `role`.
+/// The knob maps' curves, as the lab names them.
+const SHAPES: [&str; 5] = ["Linear", "In", "Out", "S", "Equal power"];
+
 fn set_role(p: &mut Patch, role: Role) {
     let mix_map = |m: &KnobMap| m.target == "mix.dry" || m.target == "mix.wet";
     match role {
@@ -1099,8 +1104,15 @@ fn set_role(p: &mut Patch, role: Role) {
         Role::Balance => {
             p.knob.retain(|m| !mix_map(m));
             p.mix.insert("wet".into(), 1.0);
-            p.knob.insert(0, KnobMap::new("mix.dry", 1.0, 0.0));
-            p.knob.insert(1, KnobMap::new("mix.wet", 0.0, 1.0));
+            // Equal power, so the middle isn't quieter than the ends.
+            for (i, (target, from, to)) in [("mix.dry", 1.0, 0.0), ("mix.wet", 0.0, 1.0)]
+                .into_iter()
+                .enumerate()
+            {
+                let mut m = KnobMap::new(target, from, to);
+                m.shape = Shape::EqualPower;
+                p.knob.insert(i, m);
+            }
         }
         Role::Depth => {
             p.knob.retain(|m| !mix_map(m));
@@ -1175,7 +1187,10 @@ fn knob_maps(ui: &mut Ui, p: &mut Patch, knob: f64, cx: &mut Cx) {
                         ui.end_row();
                         ui.label("Curve").on_hover_text(
                             "How it moves as the knob turns: evenly; slowly at first (In); \
-                         quickly at first (Out); or slowly at both ends (S)",
+                         quickly at first (Out); slowly at both ends (S); or as an \
+                         equal-power fade (a quarter sine going up, a cosine going \
+                         down), so a sound fading in and another fading out keep \
+                         their loudness across a crossfade",
                         );
                         ui.horizontal(|ui| {
                             let mut kind = match m.shape {
@@ -1183,16 +1198,17 @@ fn knob_maps(ui: &mut Ui, p: &mut Patch, knob: f64, cx: &mut Cx) {
                                 Shape::In(_) => 1,
                                 Shape::Out(_) => 2,
                                 Shape::S => 3,
+                                Shape::EqualPower => 4,
                             };
                             let mut power = match m.shape {
                                 Shape::In(p) | Shape::Out(p) => p,
                                 _ => 2.0,
                             };
                             egui::ComboBox::from_id_salt(("fx-lab-shape", i))
-                                .selected_text(["Linear", "In", "Out", "S"][kind])
-                                .width(60.0)
+                                .selected_text(SHAPES[kind])
+                                .width(90.0)
                                 .show_ui(ui, |ui| {
-                                    for (n, s) in ["Linear", "In", "Out", "S"].iter().enumerate() {
+                                    for (n, s) in SHAPES.iter().enumerate() {
                                         ui.selectable_value(&mut kind, n, *s);
                                     }
                                 });
@@ -1210,6 +1226,7 @@ fn knob_maps(ui: &mut Ui, p: &mut Patch, knob: f64, cx: &mut Cx) {
                                 1 => Shape::In(power),
                                 2 => Shape::Out(power),
                                 3 => Shape::S,
+                                4 => Shape::EqualPower,
                                 _ => Shape::Linear,
                             };
                             ui.checkbox(&mut m.log, "log").on_hover_text(
@@ -1458,6 +1475,8 @@ mod tests {
         );
         assert_eq!(p.mapped(Place::Mix(0), 1.0), Some(0.0), "none at the right");
         assert_eq!(p.mapped(Place::Mix(1), 1.0), Some(1.0));
+        let half = p.mapped(Place::Mix(0), 0.5).unwrap();
+        assert!((half - 0.5f64.sqrt()).abs() < 1e-9, "equal power: {half}");
         set_role(&mut p, Role::Boost);
         assert_eq!(p.mapped(Place::Mix(2), 0.5), Some(1.0), "no boost half way");
         assert_eq!(p.mapped(Place::Mix(2), 1.0), Some(2.0), "+6 dB at the top");

@@ -26,8 +26,9 @@ use crate::dsp::{self, Smoothed};
 /// Frames worked through with the same parameters.
 pub const CHUNK: usize = 32;
 
-/// Auto level: the dry and the whole are measured over about this long (seconds),
-/// and the whole turned down when it's louder than the headroom allows. Down
+/// Auto level: the input, the dry part of the output and the wet are measured over
+/// about this long (seconds), and the wet turned down when the whole would be louder
+/// than the headroom allows. Never the dry: the track itself keeps its level. Down
 /// quickly, back up slowly.
 const MATCH_SECS: f64 = 0.4;
 const DUCK_SECS: f64 = 0.05;
@@ -77,9 +78,13 @@ pub struct Program {
     quiet: usize,
     /// Last chunk's (dry, wet, output) gains, for ramping to this chunk's.
     gains: [f64; 3],
-    /// Auto level: mean squares of the dry and of the whole, and the gain.
+    /// Auto level: mean squares of the input, of the dry part of the output (kept)
+    /// and of the wet, the mean of kept × wet (how much they go together), and the
+    /// wet's gain.
     dry_ms: f64,
-    out_ms: f64,
+    kept_ms: f64,
+    wet_ms: f64,
+    cross_ms: f64,
     level: f64,
     k_match: f64,
     k_duck: f64,
@@ -144,7 +149,9 @@ impl Program {
             quiet: 0,
             gains: [1.0, 0.0, 1.0],
             dry_ms: 0.0,
-            out_ms: 0.0,
+            kept_ms: 0.0,
+            wet_ms: 0.0,
+            cross_ms: 0.0,
             level: 1.0,
             k_match: dsp::ease_per_sample(MATCH_SECS, sr),
             k_duck: dsp::ease_per_sample(DUCK_SECS, sr),
@@ -247,7 +254,9 @@ impl Program {
         self.quiet = old.quiet;
         self.gains = old.gains;
         self.dry_ms = old.dry_ms;
-        self.out_ms = old.out_ms;
+        self.kept_ms = old.kept_ms;
+        self.wet_ms = old.wet_ms;
+        self.cross_ms = old.cross_ms;
         self.level = old.level;
         old.running = false;
         old.on = Smoothed::new(0.0);
@@ -312,7 +321,9 @@ impl Program {
         }
         // Off and silent, the output was the input: start the next one level.
         self.dry_ms = 0.0;
-        self.out_ms = 0.0;
+        self.kept_ms = 0.0;
+        self.wet_ms = 0.0;
+        self.cross_ms = 0.0;
         self.level = 1.0;
         self.gains = [1.0, 0.0, 1.0];
     }
@@ -393,24 +404,35 @@ impl Program {
                 let dry = 1.0 + (g(0) - 1.0) * on;
                 let wet_g = g(1) * if trail { 1.0 } else { on };
                 let out = 1.0 + (g(2) - 1.0) * on;
-                let mut mixed = [0.0; 2];
-                let (mut dry_sq, mut out_sq) = (0.0, 0.0);
+                let mut kept = [0.0; 2];
+                let mut w = [0.0; 2];
+                let (mut dry_sq, mut kept_sq, mut wet_sq, mut cross) = (0.0, 0.0, 0.0, 0.0);
                 for ch in 0..2 {
                     let x = chunk[2 * f + ch] as f64;
-                    let w = wet[2 * f + ch] as f64 * wet_g;
-                    peak = peak.max(w.abs() as f32);
-                    mixed[ch] = x * dry + w;
+                    w[ch] = wet[2 * f + ch] as f64 * wet_g;
+                    peak = peak.max(w[ch].abs() as f32);
+                    kept[ch] = x * dry;
                     dry_sq += x * x;
-                    out_sq += mixed[ch] * mixed[ch];
+                    kept_sq += kept[ch] * kept[ch];
+                    wet_sq += w[ch] * w[ch];
+                    cross += kept[ch] * w[ch];
                 }
                 if auto {
                     // Repeats land on later beats and pile up: keep the whole from
-                    // getting much louder than the dry input (while there is one).
+                    // getting much louder than the dry input (while there is one), by
+                    // turning the wet down, never the track. With the wet at gain l the
+                    // whole's power is kept + 2·l·cross + l²·wet (repeats on the beat
+                    // add to the track's own hits): the most l can be is where that
+                    // meets the headroom.
                     self.dry_ms += (dry_sq - self.dry_ms) * self.k_match;
-                    self.out_ms += (out_sq - self.out_ms) * self.k_match;
+                    self.kept_ms += (kept_sq - self.kept_ms) * self.k_match;
+                    self.wet_ms += (wet_sq - self.wet_ms) * self.k_match;
+                    self.cross_ms += (cross - self.cross_ms) * self.k_match;
                     let most = self.dry_ms * headroom;
-                    let target = if self.dry_ms > DRY_FLOOR && self.out_ms > most {
-                        (most / self.out_ms).sqrt()
+                    let (k, c, w) = (self.kept_ms, self.cross_ms, self.wet_ms);
+                    let target = if self.dry_ms > DRY_FLOOR && w > 1e-12 && k + 2.0 * c + w > most {
+                        let room = (c * c + w * (most - k)).max(0.0);
+                        ((room.sqrt() - c) / w).clamp(0.0, 1.0)
                     } else {
                         1.0
                     };
@@ -423,9 +445,8 @@ impl Program {
                 } else {
                     self.level = 1.0;
                 }
-                let g = self.level * out;
-                chunk[2 * f] = (mixed[0] * g) as f32;
-                chunk[2 * f + 1] = (mixed[1] * g) as f32;
+                chunk[2 * f] = ((kept[0] + w[0] * self.level) * out) as f32;
+                chunk[2 * f + 1] = ((kept[1] + w[1] * self.level) * out) as f32;
             }
         }
         // Off, and either it doesn't trail, or its sound has been silent for as long
@@ -519,6 +540,37 @@ mod tests {
         let mut p = Program::new(&patch, SR, &Limits::default(), 1, 0.5).unwrap();
         let (mix, _) = p.values_at(0.5);
         assert_eq!((mix[mix::DRY], mix[mix::WET]), (0.5, 0.5));
+    }
+
+    /// Auto level holds a loud wet down to the headroom by turning the wet down: the
+    /// track itself plays on at its own level.
+    #[test]
+    fn auto_level_turns_down_the_wet_not_the_track() {
+        let mut patch = Patch::new("Loud");
+        // The wet: the input taken out, a loud tone of its own put in.
+        let mut eq = BlockSpec::new("eq", BlockKind::Eq);
+        for band in ["low", "mid", "high"] {
+            eq.params.insert(band.into(), 0.0);
+        }
+        let mut osc = BlockSpec::new("osc", BlockKind::Oscillator);
+        osc.params.insert("level".into(), 1.0);
+        patch.blocks.extend([eq, osc]);
+        patch.mix.insert("wet".into(), 2.0);
+        patch.mix.insert("auto_level".into(), 1.0);
+        let mut p = Program::new(&patch, SR, &Limits::default(), 1, 1.0).unwrap();
+        p.set_on(true);
+        let track = |f: usize| (f as f32 * 0.07).sin() * 0.5;
+        let n = (SR * 3.0) as usize;
+        let out = run(&mut p, n, track);
+        // Over the last second: how much of the track is in the output (projected
+        // onto it), and how loud the whole is next to the track.
+        let last = n - SR as usize..n;
+        let tt: f32 = last.clone().map(|f| track(f) * track(f)).sum();
+        let ot: f32 = last.clone().map(|f| out[f] * track(f)).sum();
+        let oo: f32 = last.clone().map(|f| out[f] * out[f]).sum();
+        assert!((ot / tt - 1.0).abs() < 0.03, "the track at {}", ot / tt);
+        let louder = 10.0 * (oo / tt).log10();
+        assert!(louder < 3.3 && louder > 2.0, "{louder} dB over the track");
     }
 
     /// An edit to the same chain takes over what's ringing.

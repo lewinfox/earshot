@@ -27,7 +27,8 @@
       "over": [
         0,
         0.08
-      ]
+      ],
+      "shape": "equal_power"
     },
     {
       "target": "mix.wet",
@@ -36,7 +37,8 @@
       "over": [
         0,
         0.08
-      ]
+      ],
+      "shape": "equal_power"
     },
     {
       "target": "pitch.semitones",

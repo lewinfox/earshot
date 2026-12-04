@@ -67,11 +67,17 @@ The draft plays on effect unit 1 as you edit:
   - `trail` lets tails ring out after the effect is turned off. Only pad effects
     use it: an FX unit's ON button always cuts the effect dead (fade it with the
     level knob instead), and its release always rings out. The lab doesn't show it.
-  - `auto_level` holds the result within `headroom` dB of the dry signal.
+  - `auto_level` holds the result within `headroom` dB of the dry signal by
+    turning the wet down. The dry part is never touched.
 - **Times in beats** are multiples of the unit's length.
 - **Each `knob` map** moves its `target` (`mix.<id>` or `<block>.<param>`) from
   `from` to `to` as the knob turns:
-  - `shape` is the curve: `linear`, `{"in": p}`, `{"out": p}` or `s`.
+  - `shape` is the curve: `linear`, `{"in": p}`, `{"out": p}`, `s` or
+    `equal_power`. Equal power follows a quarter sine going up and a quarter
+    cosine going down. A crossfade between two different sounds (a roll and the
+    track) then stays equally loud all the way across. Straight lines dip by 3 dB
+    in the middle. A filtered copy of the same sound adds up correctly with
+    straight lines.
   - `log: true` moves in equal ratios rather than equal steps.
   - `over: [a, b]` limits the map to that part of the turn. Two maps over halves
     of the turn give a Color FX knob that does nothing in the middle.

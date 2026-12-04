@@ -474,7 +474,10 @@ mod tests {
         u.apply(FxCmd::Enabled(Set::Off));
         let fade = (SR * SWITCH_SECS * 20.0) as usize;
         let tail = run(&mut u, fade + 4800, |_| 0.0);
-        assert!(tail[fade..].iter().all(|s| s.abs() < 1e-4), "the echo stopped");
+        assert!(
+            tail[fade..].iter().all(|s| s.abs() < 1e-4),
+            "the echo stopped"
+        );
         let mut freed = false;
         for _ in 0..4 {
             run(&mut u, 256, |_| 0.0);

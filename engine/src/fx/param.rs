@@ -229,7 +229,7 @@ pub const MIX_PARAMS: [ParamDef; 6] = [
         "Auto level",
         false,
         "Keep the whole from getting more than Headroom louder than the dry sound, \
-         turning it down when repeats pile up. Off a quiet passage it lets go, so \
+         turning the effect down (never the track) when repeats pile up. Off a quiet passage it lets go, so \
          tails ring out as they are.",
     ),
     ParamDef::new(
@@ -267,6 +267,13 @@ pub enum Shape {
     Out(f64),
     /// Slow at both ends, quick in the middle.
     S,
+    /// An equal-power fade: a map going up follows a quarter sine, one going down a
+    /// quarter cosine, so a sound coming up and another going down (dry and wet)
+    /// keep the same loudness all the way across, where straight lines dip 3 dB in
+    /// the middle. Each is at 71 % half way. For sounds that are different from each
+    /// other (a roll and the track moving on); the same sound filtered adds up right
+    /// with straight lines.
+    EqualPower,
 }
 
 impl Shape {
@@ -278,6 +285,7 @@ impl Shape {
             Shape::In(p) => x.powf(p.max(0.01)),
             Shape::Out(p) => 1.0 - (1.0 - x).powf(p.max(0.01)),
             Shape::S => x * x * (3.0 - 2.0 * x),
+            Shape::EqualPower => (x * std::f64::consts::FRAC_PI_2).sin(),
         }
     }
 }
@@ -339,7 +347,15 @@ impl KnobMap {
 
     /// The value at knob position `x` (0..1).
     pub fn at(&self, x: f64) -> f64 {
-        let t = self.shape.at(self.turn(x));
+        let turn = self.turn(x);
+        let t = match self.shape {
+            // Going down, the gain is the cosine of the turn: its way along is 1 − cos.
+            Shape::EqualPower if self.to < self.from && turn >= 1.0 => 1.0,
+            Shape::EqualPower if self.to < self.from => {
+                1.0 - (turn.max(0.0) * std::f64::consts::FRAC_PI_2).cos()
+            }
+            shape => shape.at(turn),
+        };
         if self.log && self.from > 0.0 && self.to > 0.0 {
             self.from * (self.to / self.from).powf(t)
         } else {
@@ -363,7 +379,26 @@ mod tests {
         assert_eq!(Shape::In(2.0).at(0.5), 0.25);
         assert_eq!(Shape::Out(2.0).at(0.5), 0.75);
         assert_eq!(Shape::S.at(0.5), 0.5);
-        for s in [Shape::Linear, Shape::In(3.0), Shape::Out(3.0), Shape::S] {
+        // Equal power: down and up, each at 71 % half way, their powers summing to 1.
+        let mut down = KnobMap::new("mix.dry", 1.0, 0.0);
+        let mut up = KnobMap::new("mix.wet", 0.0, 1.0);
+        down.shape = Shape::EqualPower;
+        up.shape = Shape::EqualPower;
+        for i in 0..=10 {
+            let x = i as f64 / 10.0;
+            let (d, w) = (down.at(x), up.at(x));
+            assert!((d * d + w * w - 1.0).abs() < 1e-9, "{x}: {d} {w}");
+        }
+        assert!((down.at(0.5) - 0.5f64.sqrt()).abs() < 1e-9);
+        assert_eq!((down.at(0.0), down.at(1.0)), (1.0, 0.0));
+        assert_eq!(Shape::EqualPower.at(0.0), 0.0);
+        for s in [
+            Shape::Linear,
+            Shape::In(3.0),
+            Shape::Out(3.0),
+            Shape::S,
+            Shape::EqualPower,
+        ] {
             assert_eq!(s.at(0.0), 0.0, "{s:?}");
             assert_eq!(s.at(1.0), 1.0, "{s:?}");
             assert_eq!(s.at(2.0), 1.0, "{s:?} clamps");
