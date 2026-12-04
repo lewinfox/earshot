@@ -459,8 +459,7 @@ impl ExternalUi {
         r.context_menu(|ui| {
             self.import_item(ui, source, Target::Library);
             if ui.button("Read again").clicked() {
-                self.status.remove(&source.id);
-                self.read(source, out);
+                self.refresh(source, out);
                 ui.close();
             }
             if ui
@@ -615,6 +614,12 @@ impl ExternalUi {
         }
     }
 
+    /// Read a library again from scratch: what its program or stick holds now.
+    fn refresh(&mut self, source: &Source, out: &mut Vec<Command>) {
+        self.status.remove(&source.id);
+        self.read(source, out);
+    }
+
     fn read(&mut self, source: &Source, out: &mut Vec<Command>) {
         out.push(self.read_again(source).into());
     }
@@ -716,6 +721,13 @@ impl ExternalUi {
             let target = node.clone().map_or(Target::Library, Target::Node);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 self.import_button(ui, &source, target);
+                if ui
+                    .button("Refresh")
+                    .on_hover_text("Read the library again, for what's changed in it since")
+                    .clicked()
+                {
+                    self.refresh(&source, out);
+                }
             });
         });
         if !lib.warnings.is_empty() {

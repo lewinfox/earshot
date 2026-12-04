@@ -2847,6 +2847,72 @@ fn library_tracks_in_the_table() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A Mixxx library (in a scratch folder, with no database: a real read fails)
+/// read as `lib`, its pane open on All tracks. Returns its source id.
+fn mixxx_showing(
+    h: &mut H,
+    name: &str,
+    lib: crate::core::external::ExtLibrary,
+) -> crate::core::sources::SourceId {
+    use std::sync::Arc;
+
+    use crate::core::external::ExternalEvent;
+    use crate::core::sources::{NewSource, SourceConfig, SourceKind};
+    let dir = scratch_dir(name);
+    std::fs::create_dir_all(&dir).unwrap();
+    h.state()
+        .lib
+        .store
+        .send(crate::core::store::StoreCmd::AddSource(NewSource {
+            kind: SourceKind::Mixxx,
+            name: "Mixxx".into(),
+            location: Some(dir),
+            config: SourceConfig::default(),
+        }));
+    settle_until(h, |a| a.sources.iter().any(|s| s.kind == SourceKind::Mixxx));
+    let id = h
+        .state()
+        .sources
+        .iter()
+        .find(|s| s.kind == SourceKind::Mixxx)
+        .unwrap()
+        .id;
+    let n = lib.tracks.len();
+    h.state_mut().external_event(ExternalEvent::Read {
+        source: id,
+        result: Ok(Arc::new(lib)),
+    });
+    h.state_mut().dispatch(
+        ViewCmd::Source(Some(crate::core::view::Source::Program(SourceKind::Mixxx))).into(),
+    );
+    steps(h, 3);
+    h.get_by_label(&format!("All tracks ({n})")).click();
+    steps(h, 3);
+    id
+}
+
+/// An outside library's list has Refresh, which reads the library again: what's
+/// changed in its program since.
+#[test]
+fn refresh_reads_a_library_again() {
+    use crate::core::external::ExtLibrary;
+    use crate::ui::panels::library::external::Status;
+    let mut h = start("refresh_library");
+    let id = mixxx_showing(
+        &mut h,
+        "refresh_library",
+        ExtLibrary::for_test(vec![], vec![]),
+    );
+    h.get_by_label("Refresh").click();
+    steps(&mut h, 2);
+    // Read again: the test's folder has no Mixxx database, so the new read fails,
+    // at once or soon.
+    assert!(matches!(
+        h.state().panels.library.external.status(id),
+        Some(Status::Reading(_) | Status::Failed(_))
+    ));
+}
+
 /// Switching between two and four decks, or showing and hiding the mixer, changes the
 /// layout in one frame: where things are after the first frame is where they stay.
 #[test]
