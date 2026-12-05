@@ -291,8 +291,15 @@ pub const COLUMNS: [ColumnDef; 23] = [
         160.0,
         false,
         |ui, c| {
+            // The name, and the whole path on hover (the Duplicates view's copies
+            // often share a name).
             let name = c.t.path.rsplit('/').next().unwrap_or(&c.t.path);
-            muted_cell(ui, name)
+            ui.add(
+                egui::Label::new(RichText::new(name).color(THEME.muted))
+                    .truncate()
+                    .selectable(false),
+            )
+            .on_hover_text(&c.t.path);
         },
     ),
     col(
@@ -529,7 +536,7 @@ impl TableView {
             TableView::Playlist | TableView::Flow | TableView::History => {
                 &[Index, Status, Wave, Title, Artist, Bpm, Key, Time]
             }
-            TableView::Duplicates => &[Status, Title, Artist, Bpm, Time, Source, File],
+            TableView::Duplicates => &[Status, Title, Artist, Bpm, Time, Source],
             TableView::Bucket => &[Status, Download, Wave, Title, Artist, Genre, Bpm, Key, Time],
             _ => &[Status, Wave, Title, Artist, Bpm, Key, Time],
         };
@@ -541,7 +548,7 @@ impl TableView {
             fitted: 0,
             download_offered: false,
             // A new table starts with the columns it should have.
-            source_offered: true,
+            source_for_file: true,
         }
     }
 }
@@ -664,8 +671,12 @@ pub struct TableState {
     /// The download column was put in once, when the library first had bucket
     /// tracks ([`TableState::offer_download`]): taken out since, it stays out.
     pub download_offered: bool,
-    /// The source column was put in once ([`TableState::offer_source`]).
-    pub source_offered: bool,
+    /// The source column took the file name's place once
+    /// ([`TableState::offer_source`]). False when missing from a kept table (not
+    /// [`TableState::default`]'s, which is a new table's), so one kept from before
+    /// is offered it.
+    #[serde(default)]
+    pub source_for_file: bool,
 }
 
 impl Default for TableState {
@@ -675,20 +686,25 @@ impl Default for TableState {
 }
 
 impl TableState {
-    /// The duplicates: show which source each copy is in, by putting the source
-    /// column in (before the file name, or last) if it isn't there. Once, for a
-    /// table kept from before there was one: the user may take it out again.
+    /// The duplicates: show which source each copy is in (its path on hover), in
+    /// place of the file name. Once, for a table kept from before: the user may
+    /// change it back.
     pub fn offer_source(&mut self) {
-        if std::mem::replace(&mut self.source_offered, true) || self.shows(ColumnId::Source) {
+        if std::mem::replace(&mut self.source_for_file, true) {
             return;
         }
-        let at = self
-            .columns
-            .iter()
-            .position(|c| c.0 == ColumnId::File)
-            .unwrap_or(self.columns.len());
-        self.columns
-            .insert(at, (ColumnId::Source, def(ColumnId::Source).width));
+        let file = self.columns.iter().position(|c| c.0 == ColumnId::File);
+        if self.shows(ColumnId::Source) {
+            if let Some(at) = file {
+                self.columns.remove(at);
+            }
+            return;
+        }
+        let source = (ColumnId::Source, def(ColumnId::Source).width);
+        match file {
+            Some(at) => self.columns[at] = source,
+            None => self.columns.push(source),
+        }
     }
 
     /// The library has bucket tracks: show which are downloaded, by putting the
@@ -1892,20 +1908,30 @@ mod tests {
     }
 
     #[test]
-    fn a_kept_duplicates_table_gets_the_source_column_once() {
-        let mut s = TableView::Duplicates.default_state();
-        assert!(s.shows(ColumnId::Source));
-        // As kept from before there was one.
-        s.columns.retain(|c| c.0 != ColumnId::Source);
-        s.source_offered = false;
+    fn a_kept_duplicates_table_gets_the_source_for_the_file_name_once() {
+        let ids = |s: &TableState| s.columns.iter().map(|c| c.0).collect::<Vec<_>>();
+        let new = TableView::Duplicates.default_state();
+        assert!(new.shows(ColumnId::Source) && !new.shows(ColumnId::File));
+        // As kept from before there was one: the flag missing from what was saved.
+        let mut s: TableState =
+            serde_json::from_str(r#"{"columns":[["Title",200.0],["File",160.0],["Time",44.0]]}"#)
+                .unwrap();
+        assert!(!s.source_for_file);
         s.offer_source();
-        let ids: Vec<_> = s.columns.iter().map(|c| c.0).collect();
-        let at = ids.iter().position(|&c| c == ColumnId::Source).unwrap();
-        assert_eq!(ids[at + 1], ColumnId::File);
-        // Taken out again, it stays out.
-        s.toggle_column(ColumnId::Source);
+        use ColumnId::*;
+        assert_eq!(ids(&s), [Title, Source, Time]);
+        // Changed back, it stays.
+        s.toggle_column(Source);
+        s.toggle_column(File);
         s.offer_source();
-        assert!(!s.shows(ColumnId::Source));
+        assert!(s.shows(File) && !s.shows(Source));
+        // Kept with both: the file name goes.
+        let mut s: TableState = serde_json::from_str(
+            r#"{"columns":[["Source",140.0],["File",160.0]],"source_offered":true}"#,
+        )
+        .unwrap();
+        s.offer_source();
+        assert_eq!(ids(&s), [Source]);
     }
 
     #[test]
