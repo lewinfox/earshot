@@ -1654,8 +1654,17 @@ mod tests {
             Some(Command::Deck(d, DeckCmd::ToggleActiveLoop)) if d == deck(1)
         ));
         assert_eq!(fx([0x94, 0x4A, 0x7F]), Some(FxCmd::BeatsStep(-1)));
-        assert_eq!(fx([0x94, 0x63, 0x7F]), Some(FxCmd::NextKind));
-        assert_eq!(fx([0x94, 0x64, 0x7F]), Some(FxCmd::PrevKind));
+        // Next and previous effect go to the UI, which has the list of effects.
+        use crate::core::effects::Pick;
+        assert!(matches!(
+            cmd([0x94, 0x63, 0x7F]),
+            Some(Command::FxEffect(0, Pick::Next))
+        ));
+        assert!(matches!(
+            cmd([0x94, 0x64, 0x7F]),
+            Some(Command::FxEffect(0, Pick::Prev))
+        ));
+        assert!(command::direct(cmd([0x94, 0x63, 0x7F]).unwrap()).is_err());
         assert!(
             matches!(cmd14(0xB4, 0x02, 0x7F, 0x7F), Some(Command::Fx(0, FxCmd::Level(l))) if l == 1.0)
         );

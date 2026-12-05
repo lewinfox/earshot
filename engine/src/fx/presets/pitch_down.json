@@ -1,0 +1,49 @@
+{
+  "name": "Pitch Down",
+  "info": "Lowers the pitch without changing the tempo, down to an octave at the top of the knob.",
+  "knob_info": "How far down: fully left the original, fully right an octave",
+  "group": "Beat FX",
+  "beats": {
+    "default": 1,
+    "min": 0.0625,
+    "max": 16
+  },
+  "mix": {
+    "dry": 0,
+    "wet": 1,
+    "trail": 0
+  },
+  "blocks": [
+    {
+      "id": "pitch",
+      "kind": "pitch"
+    }
+  ],
+  "knob": [
+    {
+      "target": "mix.dry",
+      "from": 1,
+      "to": 0,
+      "over": [
+        0,
+        0.08
+      ],
+      "shape": "equal_power"
+    },
+    {
+      "target": "mix.wet",
+      "from": 0,
+      "to": 1,
+      "over": [
+        0,
+        0.08
+      ],
+      "shape": "equal_power"
+    },
+    {
+      "target": "pitch.semitones",
+      "from": 0,
+      "to": -12
+    }
+  ]
+}

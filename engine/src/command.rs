@@ -492,6 +492,13 @@ pub enum Command {
         unit: usize,
         cmd: FxCmd,
     },
+    /// Run this effect on a unit from now on: built by the app from a
+    /// [`crate::Patch`] (building allocates; running doesn't). An edit of the effect
+    /// already running keeps what's ringing.
+    FxProgram {
+        unit: usize,
+        program: Box<crate::fx::Program>,
+    },
     /// The sampler ([`crate::sampler`]).
     Sampler(SamplerCmd),
     /// Put every deck and the mixer back as they were (after an audio restart).

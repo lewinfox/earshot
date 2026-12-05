@@ -1,0 +1,43 @@
+{
+  "name": "Spiral",
+  "info": "Long, swirling repeats that pile up like a reverb; change the length while it rings and the repeats bend in pitch as they stretch (Pioneer's SPIRAL: \"when the delay time is changed, the pitch changes simultaneously\").",
+  "knob_info": "Level and feedback: towards the top the repeats go on and on",
+  "group": "Beat FX",
+  "beats": {
+    "default": 0.5,
+    "min": 0.0625,
+    "max": 16
+  },
+  "mix": {
+    "dry": 1,
+    "trail": 1,
+    "auto_level": 1,
+    "headroom": 4
+  },
+  "blocks": [
+    {
+      "id": "delay",
+      "kind": "delay",
+      "params": {
+        "glide": 600,
+        "low_cut": 200,
+        "high_cut": 5000
+      }
+    }
+  ],
+  "knob": [
+    {
+      "target": "mix.wet",
+      "from": 0,
+      "to": 1.0,
+      "shape": {
+        "out": 2
+      }
+    },
+    {
+      "target": "delay.feedback",
+      "from": 0.6,
+      "to": 0.92
+    }
+  ]
+}

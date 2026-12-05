@@ -18,6 +18,7 @@ pub mod debug;
 pub mod delete;
 pub mod drives;
 pub mod edit;
+pub mod effects;
 #[allow(dead_code)] // searched by the Vibe suggestion feature to come; tests use it
 pub mod embeddings;
 pub mod export;

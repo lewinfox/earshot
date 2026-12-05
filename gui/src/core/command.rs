@@ -32,6 +32,13 @@ pub enum Command {
     Param(ParamId, f64),
     /// An effect unit (0-based).
     Fx(usize, FxCmd),
+    /// Which effect an effect unit runs (the UI builds it and hands it to the engine).
+    FxEffect(usize, super::effects::Pick),
+    /// Run this effect on an effect unit, numbered so (the lab's draft, as it's
+    /// edited).
+    FxPatch(usize, u32, Box<earshot_engine::Patch>),
+    /// Save, delete or re-read the user's effects.
+    Effects(super::effects::EffectsCmd),
     Mixer(MixerCmd),
     Audio(AudioCmd),
     /// The headphone preview of a library track.

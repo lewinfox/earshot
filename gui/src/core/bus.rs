@@ -23,6 +23,7 @@ use earshot_engine::{
 };
 
 use super::command::{AppCmd, Command, DeckCmd, MixerCmd, ViewCmd};
+use super::effects::Pick;
 use super::player::GridOp;
 use super::sampler::SamplerCmd;
 use super::view::PadMode;
@@ -445,6 +446,8 @@ impl UiControl {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum FxControl {
     On,
+    /// FX CUE: hear the effect in the headphones (only there while it's off).
+    Cue,
     Level,
     /// Halve or double the effect's length in beats.
     BeatsDown,
@@ -467,8 +470,9 @@ pub enum FxControl {
 }
 
 impl FxControl {
-    pub const ALL: [FxControl; 15] = [
+    pub const ALL: [FxControl; 16] = [
         FxControl::On,
+        FxControl::Cue,
         FxControl::Release,
         FxControl::Level,
         FxControl::BeatsDown,
@@ -489,6 +493,7 @@ impl FxControl {
         use FxControl::*;
         match self {
             On => spec("on", "effect on / off", Kind::Toggle),
+            Cue => spec("cue", "effect in the headphones (FX CUE)", Kind::Toggle),
             Level => spec("level", "effect level", Kind::Continuous(FX_LEVEL)),
             BeatsDown => spec("beats_halve", "halve the effect's length", Kind::Button),
             BeatsUp => spec("beats_double", "double the effect's length", Kind::Button),
@@ -525,10 +530,11 @@ impl FxControl {
             FxControl::Level => fx(FxCmd::Level(value)),
             _ if !pressed => None,
             FxControl::On => fx(FxCmd::Enabled(Set::Toggle)),
+            FxControl::Cue => fx(FxCmd::Cue(Set::Toggle)),
             FxControl::BeatsDown => fx(FxCmd::BeatsStep(-1)),
             FxControl::BeatsUp => fx(FxCmd::BeatsStep(1)),
-            FxControl::Next => fx(FxCmd::NextKind),
-            FxControl::Prev => fx(FxCmd::PrevKind),
+            FxControl::Next => Some(Command::FxEffect(unit, Pick::Next)),
+            FxControl::Prev => Some(Command::FxEffect(unit, Pick::Prev)),
             FxControl::Target => fx(FxCmd::NextTarget),
             FxControl::TargetDeck(d) => fx(FxCmd::Target(FxTarget::Deck(DeckId::new(d as usize)?))),
             FxControl::TargetMaster => fx(FxCmd::Target(FxTarget::Master)),
@@ -548,6 +554,8 @@ impl FxControl {
     fn mixxx(self) -> &'static str {
         match self {
             FxControl::On => "enabled",
+            // Mixxx has no effect cue; earshot's own.
+            FxControl::Cue => "cue",
             FxControl::Level => "mix",
             FxControl::Next => "next_chain",
             FxControl::Prev => "prev_chain",
@@ -1363,6 +1371,7 @@ impl Control {
                 let s = m.fx.get(u)?;
                 match c {
                     FxControl::On => Some(s.enabled as u8 as f64),
+                    FxControl::Cue => Some(s.cue as u8 as f64),
                     FxControl::Level => Some(s.level),
                     _ => None,
                 }

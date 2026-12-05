@@ -1,0 +1,39 @@
+{
+  "name": "Reverse Roll",
+  "info": "Catches the sound for the unit's length, then plays it backwards, over and over.",
+  "knob_info": "The balance of the track and the roll",
+  "group": "Beat FX",
+  "beats": {
+    "default": 1,
+    "min": 0.0625,
+    "max": 16
+  },
+  "mix": {
+    "dry": 0,
+    "wet": 1,
+    "trail": 0
+  },
+  "blocks": [
+    {
+      "id": "roll",
+      "kind": "roll",
+      "params": {
+        "reverse": 1
+      }
+    }
+  ],
+  "knob": [
+    {
+      "target": "mix.dry",
+      "from": 1,
+      "to": 0,
+      "shape": "equal_power"
+    },
+    {
+      "target": "mix.wet",
+      "from": 0,
+      "to": 1,
+      "shape": "equal_power"
+    }
+  ]
+}

@@ -1,0 +1,52 @@
+{
+  "name": "Tape Echo",
+  "info": "A warm, wobbly echo: dull repeats, gently saturated, that bend in pitch when the length changes. Rings on after it's off.",
+  "knob_info": "Echo level and feedback",
+  "group": "Earshot",
+  "beats": {
+    "default": 0.75,
+    "min": 0.0625,
+    "max": 16
+  },
+  "mix": {
+    "dry": 1,
+    "trail": 1,
+    "auto_level": 1,
+    "headroom": 3
+  },
+  "blocks": [
+    {
+      "id": "delay",
+      "kind": "delay",
+      "params": {
+        "glide": 300,
+        "low_cut": 200,
+        "high_cut": 3500
+      }
+    },
+    {
+      "id": "drive",
+      "kind": "drive",
+      "params": {
+        "drive": 8,
+        "curve": 0,
+        "tone": 6000
+      }
+    }
+  ],
+  "knob": [
+    {
+      "target": "mix.wet",
+      "from": 0,
+      "to": 1.0,
+      "shape": {
+        "out": 2
+      }
+    },
+    {
+      "target": "delay.feedback",
+      "from": 0.5,
+      "to": 0.85
+    }
+  ]
+}

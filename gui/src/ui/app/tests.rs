@@ -1053,7 +1053,7 @@ fn layout_is_kept_per_mode() {
 }
 
 /// The effect unit is in Perform's top bar, mixer or not: picking an effect from its
-/// dropdown puts that effect on.
+/// picker puts that effect on, and prev/next flash the picker up.
 #[test]
 fn the_effect_unit_is_in_the_top_bar() {
     let mut h = start("fx");
@@ -1065,19 +1065,33 @@ fn the_effect_unit_is_in_the_top_bar() {
     h.state_mut().dispatch(ViewCmd::ShowMixer(false).into());
     steps(&mut h, 3);
     assert!(fx(&h), "not with the mixer");
-    let kind = |a: &EarshotApp| a.frame.snap.as_ref().unwrap().mixer.fx[0].kind;
-    let next = earshot_engine::FxKind::ALL
-        .into_iter()
-        .find(|k| *k != kind(h.state()))
-        .unwrap();
-    // The effect's dropdown is the first (the release's is after it).
-    h.query_all_by_value(kind(h.state()).name())
-        .next()
-        .unwrap()
-        .click();
+    let program = |a: &EarshotApp| a.frame.snap.as_ref().unwrap().mixer.fx[0].program;
+    let name = |a: &EarshotApp| a.effects.by_program(program(a)).unwrap().patch.name.clone();
+    assert_eq!(name(h.state()), "Echo");
+    // The effect's picker: every effect, in columns.
+    h.get_by_label("Echo").click();
     steps(&mut h, 3);
-    h.get_by_label(next.name()).click();
-    settle_until(&mut h, |a| kind(a) == next);
+    assert!(
+        h.query_by_label("Spiral").is_some(),
+        "the picker shows them all"
+    );
+    h.get_by_label("Delay").click();
+    settle_until(&mut h, |a| name(a) == "Delay");
+    steps(&mut h, 3);
+    assert!(
+        h.query_by_label("Spiral").is_none(),
+        "and closes once one's picked"
+    );
+    // A controller's next effect steps round the list, showing the picker.
+    h.state_mut()
+        .dispatch(Command::FxEffect(0, crate::core::effects::Pick::Prev));
+    settle_until(&mut h, |a| name(a) == "Echo");
+    steps(&mut h, 3);
+    assert!(
+        h.query_by_label("Spiral").is_some(),
+        "prev shows the picker"
+    );
+    render(&mut h, "fx_picker");
     // On, then released: off, and the release echo rings.
     let unit = |a: &EarshotApp| a.frame.snap.as_ref().unwrap().mixer.fx[0];
     h.get_by_label("ON").click();
@@ -3853,6 +3867,64 @@ fn folders_are_in_the_librarys_storage() {
     assert_eq!(*browser.scope(), Scope::Folder(music));
     assert_eq!(browser.shown().len(), all);
     render(&mut h, "storage");
+}
+
+/// FX Lab: it opens on the unit's effect; a copy with a block added plays on the
+/// unit as it's edited, and Save writes it as JSON and lists it.
+#[test]
+fn the_fx_lab_builds_plays_and_saves_an_effect() {
+    let mut h = start("fx_lab");
+    h.state_mut().dispatch(ViewCmd::SetMode(Mode::FxLab).into());
+    steps(&mut h, 3);
+    assert!(h.query_by_label("Save as new…").is_some(), "the lab's bar");
+    assert!(h.query_by_label("Add block").is_some(), "the editor");
+    let program = |a: &EarshotApp| a.frame.snap.as_ref().unwrap().mixer.fx[0].program;
+    h.get_by_label("Duplicate").click();
+    steps(&mut h, 2);
+    let blocks = |a: &EarshotApp| a.panels.fx_lab.draft().map_or(0, |d| d.blocks.len());
+    assert_eq!(blocks(h.state()), 1);
+    // It's at the foot of the chain: scrolled to first.
+    h.get_by_label("Add block").scroll_to_me();
+    steps(&mut h, 3);
+    h.get_by_label("Add block").click();
+    settle_until(&mut h, |a| blocks(a) == 2);
+    let draft = earshot_engine::factory::program_id("lab/draft");
+    settle_until(&mut h, |a| program(a) == draft);
+    h.get_by_label("Save").click();
+    let saved = earshot_engine::factory::program_id("user/echo-copy");
+    settle_until(&mut h, |a| program(a) == saved);
+    steps(&mut h, 3);
+    render(&mut h, "fx_lab");
+    let app = h.state();
+    let e = app.effects.get("user/echo-copy").expect("listed");
+    assert_eq!(e.patch.name, "Echo copy");
+    assert_eq!(e.patch.blocks.len(), 2, "the delay added");
+    let file = app.effects.dir().unwrap().join("echo-copy.json");
+    let back = earshot_engine::Patch::from_json(&std::fs::read_to_string(file).unwrap()).unwrap();
+    assert_eq!(back, e.patch);
+    // Headphones: FX CUE, from the lab's strip (scrolled back to the top).
+    let unit = |a: &EarshotApp| a.frame.snap.as_ref().unwrap().mixer.fx[0];
+    h.get_by_label("Headphones").scroll_to_me();
+    steps(&mut h, 3);
+    h.get_by_label("Headphones").click();
+    settle_until(&mut h, |a| unit(a).cue && !unit(a).enabled);
+    // And the FX CUE control (the top bar's CUE, a controller's button).
+    let cmd = crate::core::bus::Control::Fx(0, crate::core::bus::FxControl::Cue).command(1.0);
+    h.state_mut().dispatch(cmd.unwrap());
+    settle_until(&mut h, |a| !unit(a).cue);
+    // The Library tab: the songs, to load and try effects on; the editor's gone.
+    let title = h.state().index.tracks()[0].title.clone();
+    h.get_by_label("Library").click();
+    steps(&mut h, 3);
+    assert!(h.query_by_label("Add block").is_none());
+    render(&mut h, "fx_lab_library");
+    assert!(
+        h.query_all_by_label_contains(&title).count() > 0,
+        "{title} listed"
+    );
+    h.get_by_label("Lab").click();
+    steps(&mut h, 3);
+    assert!(h.query_by_label("Add block").is_some());
 }
 
 /// The Camelot pane: the playing track's key in the middle of the wheel. A click on a

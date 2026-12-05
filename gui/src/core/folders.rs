@@ -4,7 +4,7 @@
 //! | | Linux (default) | What's in it |
 //! |---|---|---|
 //! | data | `~/.local/share/earshot` | the library database (settings too) |
-//! | config | `~/.config/earshot` | the keymap, the user's controller mappings |
+//! | config | `~/.config/earshot` | the keymap, the user's controller mappings, effects |
 //! | cache | `~/.cache/earshot` | stems, tempo lock's working files, numba's cache |
 //! | state | `~/.local/state/earshot` | logs, debug exports, the window's size and place |
 //!
@@ -40,6 +40,11 @@ impl Folders {
             cache: cache_folder(),
             state: state_folder(),
         }
+    }
+
+    /// The user's effects (`core::effects`).
+    pub fn effects(&self) -> PathBuf {
+        self.config.join("effects")
     }
 
     /// All four in one folder (tests).

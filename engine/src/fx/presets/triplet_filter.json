@@ -1,0 +1,42 @@
+{
+  "name": "Triplet Filter",
+  "info": "The Filter sweep in threes: a cycle every third of the unit's length (Pioneer's TRIPLET FILTER).",
+  "knob_info": "How much of the effect",
+  "group": "Beat FX",
+  "beats": {
+    "default": 2,
+    "min": 0.0625,
+    "max": 16
+  },
+  "mix": {
+    "dry": 0,
+    "wet": 1,
+    "trail": 0
+  },
+  "blocks": [
+    {
+      "id": "filter",
+      "kind": "filter",
+      "params": {
+        "mode": 0,
+        "cutoff": 250,
+        "resonance": 0.6,
+        "depth": 6,
+        "rate": 0.3333333333333333,
+        "shape": 1
+      }
+    }
+  ],
+  "knob": [
+    {
+      "target": "mix.dry",
+      "from": 1,
+      "to": 0
+    },
+    {
+      "target": "mix.wet",
+      "from": 0,
+      "to": 1
+    }
+  ]
+}

@@ -1,0 +1,33 @@
+{
+  "name": "Auto Pan",
+  "info": "Swings the sound left and right in time with the beat.",
+  "knob_info": "How far it swings",
+  "group": "Earshot",
+  "beats": {
+    "default": 2,
+    "min": 0.0625,
+    "max": 16
+  },
+  "mix": {
+    "dry": 0,
+    "wet": 1,
+    "trail": 0
+  },
+  "blocks": [
+    {
+      "id": "pan",
+      "kind": "pan",
+      "params": {
+        "rate": 1,
+        "shape": 0
+      }
+    }
+  ],
+  "knob": [
+    {
+      "target": "pan.depth",
+      "from": 0,
+      "to": 1
+    }
+  ]
+}

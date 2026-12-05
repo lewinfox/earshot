@@ -1,0 +1,78 @@
+{
+  "name": "Sweep",
+  "info": "A notch that widens to the left, a band-pass that narrows to the right, off in the middle (Pioneer's SWEEP on the DJM-A9).",
+  "knob_info": "Left: a widening notch. Right: a narrowing band-pass. Centre: off",
+  "group": "Color FX",
+  "beats": {
+    "default": 1,
+    "min": 0.0625,
+    "max": 16
+  },
+  "mix": {
+    "dry": 0,
+    "wet": 1,
+    "trail": 0
+  },
+  "blocks": [
+    {
+      "id": "notch",
+      "kind": "filter",
+      "params": {
+        "mode": 3,
+        "cutoff": 1000,
+        "resonance": 0.99
+      }
+    },
+    {
+      "id": "band",
+      "kind": "filter",
+      "params": {
+        "mode": 0,
+        "cutoff": 20000,
+        "resonance": 0
+      }
+    }
+  ],
+  "knob": [
+    {
+      "target": "notch.resonance",
+      "from": 0.0,
+      "to": 0.99,
+      "shape": {
+        "in": 0.5
+      },
+      "over": [
+        0,
+        0.5
+      ]
+    },
+    {
+      "target": "band.mode",
+      "from": 0,
+      "to": 2,
+      "over": [
+        0.5,
+        0.52
+      ]
+    },
+    {
+      "target": "band.cutoff",
+      "from": 20000,
+      "to": 1200,
+      "log": true,
+      "over": [
+        0.5,
+        0.52
+      ]
+    },
+    {
+      "target": "band.resonance",
+      "from": 0.0,
+      "to": 0.9,
+      "over": [
+        0.52,
+        1
+      ]
+    }
+  ]
+}

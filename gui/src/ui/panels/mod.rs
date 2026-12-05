@@ -10,6 +10,7 @@ pub mod deck;
 pub mod export;
 pub mod flow;
 pub mod fx;
+pub mod fx_lab;
 pub mod library;
 pub mod mixer;
 pub mod status;
@@ -45,6 +46,8 @@ pub struct Cx<'a> {
     pub theme: &'a Theme,
     /// The UI's preferences (mode, layout, zoom), to read; change them by command.
     pub prefs: &'a UiPrefs,
+    /// The effects the units can run (factory and the user's).
+    pub effects: &'a crate::core::effects::Effects,
     /// How the window is divided this frame (`ui::layout`): the sizes the views give
     /// their rows. (The top bar, drawn before it's worked out, sees last frame's.)
     pub shell: crate::ui::layout::Shell,

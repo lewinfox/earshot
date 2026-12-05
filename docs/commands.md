@@ -89,6 +89,7 @@ A name goes from the general to the particular: where, what, which part, what to
 | Command | Number | What it does |
 |---|---|---|
 | `fx_N_on` | — | effect on / off |
+| `fx_N_cue` | — | effect in the headphones (FX CUE) |
 | `fx_N_release` | pressed (1) or let go (0) | effect off, with the release effect |
 | `fx_N_level` | 0 to 1 | effect level |
 | `fx_N_beats_halve` | pressed (1) or let go (0) | halve the effect's length |

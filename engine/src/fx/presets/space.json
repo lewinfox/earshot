@@ -1,0 +1,70 @@
+{
+  "name": "Space",
+  "info": "Reverb from the centre of the knob out: to the left on the lows and mids, to the right on the mids and highs (Pioneer's SPACE Color FX). The middle is off.",
+  "knob_info": "Left: reverb on the lows and mids. Right: on the mids and highs. Centre: off",
+  "group": "Color FX",
+  "beats": {
+    "default": 1,
+    "min": 0.0625,
+    "max": 16
+  },
+  "mix": {
+    "dry": 1,
+    "trail": 1,
+    "auto_level": 1,
+    "headroom": 3
+  },
+  "blocks": [
+    {
+      "id": "eq",
+      "kind": "eq"
+    },
+    {
+      "id": "reverb",
+      "kind": "reverb",
+      "params": {
+        "decay": 3000,
+        "damping": 0.25,
+        "pre_delay": 10
+      }
+    }
+  ],
+  "knob": [
+    {
+      "target": "mix.wet",
+      "from": 1.3,
+      "to": 0,
+      "over": [
+        0,
+        0.5
+      ]
+    },
+    {
+      "target": "mix.wet",
+      "from": 0,
+      "to": 1.3,
+      "over": [
+        0.5,
+        1
+      ]
+    },
+    {
+      "target": "eq.high",
+      "from": 0,
+      "to": 1,
+      "over": [
+        0,
+        0.5
+      ]
+    },
+    {
+      "target": "eq.low",
+      "from": 1,
+      "to": 0,
+      "over": [
+        0.5,
+        1
+      ]
+    }
+  ]
+}

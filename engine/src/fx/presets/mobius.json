@@ -1,0 +1,36 @@
+{
+  "name": "Mobius Saw",
+  "info": "A buzzy tone that climbs forever in time with the beat, an octave per four lengths, over the track (Pioneer's MOBIUS (SAW)). It sounds even with nothing playing.",
+  "knob_info": "The tone's volume",
+  "group": "Beat FX",
+  "beats": {
+    "default": 1,
+    "min": 0.0625,
+    "max": 16
+  },
+  "mix": {
+    "dry": 0,
+    "wet": 1,
+    "trail": 0
+  },
+  "blocks": [
+    {
+      "id": "osc",
+      "kind": "oscillator",
+      "params": {
+        "wave": 2,
+        "rate": 4
+      }
+    }
+  ],
+  "knob": [
+    {
+      "target": "osc.level",
+      "from": 0,
+      "to": 0.8,
+      "shape": {
+        "in": 1.5
+      }
+    }
+  ]
+}

@@ -299,6 +299,7 @@ impl TopBar<'_> {
                     Mode::Perform => "Perform",
                     Mode::Controller => "Controller",
                     Mode::Debug => "Debug",
+                    Mode::FxLab => "FX Lab",
                 })
                 .width(90.0)
                 .show_ui(ui, |ui| {
@@ -308,6 +309,11 @@ impl TopBar<'_> {
                         .on_hover_text("Two or four decks and the mixer");
                     ui.selectable_value(&mut mode, Mode::Controller, "Controller")
                         .on_hover_text("Perform's decks, with a MIDI controller's mapping to test");
+                    ui.selectable_value(&mut mode, Mode::FxLab, "FX Lab")
+                        .on_hover_text(
+                            "Perform's decks over the effects lab: build effects, tune them on the \
+                         music, and save them",
+                        );
                     if cfg!(debug_assertions) {
                         ui.selectable_value(&mut mode, Mode::Debug, "Debug").on_hover_text(
                             "The log, a spectrogram of the output, and an export for reporting a \
@@ -656,7 +662,7 @@ fn centred_fx(ui: &mut Ui, centre: f32, width: f32, cx: &mut Cx) -> f32 {
     let at = (centre - width / 2.0).min(room.max - width).max(room.min);
     ui.add_space(at - ui.cursor().min.x);
     let start = ui.cursor().min.x;
-    super::fx::show(ui, cx.engine.snap.as_ref(), cx.out);
+    super::fx::show(ui, cx.engine.snap.as_ref(), cx.effects, cx.out);
     ui.cursor().min.x - start
 }
 
