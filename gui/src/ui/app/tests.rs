@@ -1976,12 +1976,69 @@ fn a_new_playlist_from_the_track_menu_opens_in_playlists() {
     assert_eq!(a.prefs.layout().source, Some(Source::Playlists));
     assert_eq!(a.panels.library.browser.scope(), &Scope::Collection(id));
     assert_eq!(a.collections.get(id).unwrap().tracks, vec![ids[1]]);
-    // Its name, in the tree, is a field with the focus.
-    assert!(
-        h.ctx.memory(|m| m.focused()).is_some(),
-        "the new playlist's name is ready to type"
-    );
+    name_ready_to_type(&h, "New playlist");
     render(&mut h, "new-playlist-from-menu");
+}
+
+/// The focus is on a field holding `name`, all of it selected to type over.
+fn name_ready_to_type(h: &H, name: &str) {
+    let focused = h
+        .ctx
+        .memory(|m| m.focused())
+        .expect("a field has the focus");
+    let state = egui::TextEdit::load_state(&h.ctx, focused).expect("it's a text field");
+    let range = state.cursor.char_range().expect("with a selection");
+    let (a, b) = (range.primary.index, range.secondary.index);
+    assert_eq!(
+        (a.min(b), a.max(b)),
+        (0, name.chars().count()),
+        "all of {name:?} selected"
+    );
+}
+
+/// Add to Playlist ⏵ New playlist from a deck's menu, in the FX lab's Lab tab: the
+/// lab goes to its Library tab, with the new playlist holding the deck's track open,
+/// and its name selected to type over.
+#[test]
+fn a_new_playlist_from_a_deck_menu_shows_the_library() {
+    use crate::ui::panels::fx_lab::LabTab;
+    use crate::ui::panels::library::browser::Scope;
+    let mut h = start("new-playlist-from-deck");
+    let track = ids(&h)[1];
+    let deck = DeckId::new(0).unwrap();
+    h.state_mut()
+        .dispatch(Command::Deck(deck, DeckCmd::Load(track)));
+    let on = |a: &EarshotApp| a.player.lock().unwrap().session(deck).track_id;
+    settle_until(&mut h, |a| on(a) == Some(track));
+    h.state_mut().dispatch(ViewCmd::SetMode(Mode::FxLab).into());
+    steps(&mut h, 2);
+    assert_eq!(h.state().panels.fx_lab.tab, LabTab::Lab);
+    // The deck's title (drawn before the library's rows).
+    h.get_all_by_label(&title(&h, track))
+        .next()
+        .unwrap()
+        .click_secondary();
+    steps(&mut h, 2);
+    h.get_by_label("Add to Playlist ⏵").click();
+    steps(&mut h, 2);
+    h.get_by_label("New playlist").click();
+    let made = |a: &EarshotApp| {
+        a.collections
+            .children_in(Section::Playlists, None)
+            .into_iter()
+            .find(|c| c.kind == CollectionKind::Playlist)
+            .map(|c| c.id)
+    };
+    settle_until(&mut h, |a| made(a).is_some());
+    steps(&mut h, 3);
+    let id = made(h.state()).unwrap();
+    let a = h.state();
+    assert_eq!(a.panels.fx_lab.tab, LabTab::Library);
+    assert_eq!(a.prefs.layout().source, Some(Source::Playlists));
+    assert_eq!(a.panels.library.browser.scope(), &Scope::Collection(id));
+    assert_eq!(a.collections.get(id).unwrap().tracks, vec![track]);
+    name_ready_to_type(&h, "New playlist");
+    render(&mut h, "new-playlist-from-deck");
 }
 
 /// In Prepare, the suggestions' Master is the deck that plays, as in Perform. Then the
@@ -2387,8 +2444,9 @@ fn usb_stick() {
     use egui_kittest::kittest::Queryable;
     let stick = scratch_dir("STICK");
     let _ = std::fs::remove_dir_all(&stick);
-    std::fs::create_dir_all(stick.join("Contents/Artist")).unwrap();
-    std::fs::write(stick.join("Contents/Artist/a.mp3"), b"not audio").unwrap();
+    let artist = stick.join("Contents").join("Artist");
+    std::fs::create_dir_all(&artist).unwrap();
+    std::fs::write(artist.join("a.mp3"), b"not audio").unwrap();
     std::fs::write(stick.join("notes.txt"), b"").unwrap();
     let drive = crate::core::drives::Drive {
         path: stick.clone(),
@@ -3847,7 +3905,11 @@ fn folders_are_in_the_librarys_storage() {
     let mut h = start("storage");
     let all = h.state().index.tracks().len();
     let music = h.state().panels.library.browser.folders[0].clone();
-    let name = music.rsplit('/').next().unwrap().to_string();
+    let name = std::path::Path::new(&music)
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
 
     h.state_mut()
         .dispatch(ViewCmd::Source(Some(Source::Manage)).into());

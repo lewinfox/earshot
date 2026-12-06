@@ -374,15 +374,12 @@ impl Writer {
             [],
         )?;
         for root in roots {
-            let mut prefix = path_bytes(root);
-            if !prefix.ends_with(b"/") {
-                prefix.push(b'/');
-            }
+            let [slash, native] = read::inside_prefixes(&path_bytes(root));
             tx.execute(
                 "UPDATE files SET missing_since = ?1
-                 WHERE missing_since IS NULL AND substr(path, 1, ?2) = ?3
+                 WHERE missing_since IS NULL AND substr(path, 1, ?2) IN (?3, ?4)
                    AND path NOT IN (SELECT path FROM seen)",
-                params![t, prefix.len() as i64, prefix],
+                params![t, slash.len() as i64, slash, native],
             )?;
         }
         for f in changed {

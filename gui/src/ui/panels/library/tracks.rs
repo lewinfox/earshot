@@ -365,9 +365,6 @@ fn load_items(ui: &mut Ui, id: TrackId, decks: usize, out: &mut Vec<Command>) {
     }
 }
 
-/// "Add to Playlist ▸", "Add to Crate ▸", "Add to Flow ▸": each lists that tree, its
-/// folders as submenus, with "New …" at the top. Added to a Flow, tracks are new
-/// cards not linked to any other.
 /// For tracks that are in a bucket: download them now, or remove their downloads.
 fn bucket_items(ui: &mut Ui, sel: &[TrackId], v: &CoreView, out: &mut Vec<Command>) {
     use crate::core::bucket::BucketCmd;
@@ -412,48 +409,90 @@ fn downloads(n: usize) -> String {
     }
 }
 
+/// "Add to Playlist ▸", "Add to Crate ▸", "Add to Flow ▸": each lists that tree, its
+/// folders as submenus, with "New …" at the top. Added to a Flow, tracks are new
+/// cards not linked to any other.
 pub fn add_to_menus(ui: &mut Ui, sel: &[TrackId], v: &CoreView, out: &mut Vec<Command>) {
-    let n = sel.len();
-    for (section, kind) in [
-        (Section::Playlists, CollectionKind::Playlist),
-        (Section::Crates, CollectionKind::Crate),
-        (Section::Flows, CollectionKind::Flow),
+    for kind in [
+        CollectionKind::Playlist,
+        CollectionKind::Crate,
+        CollectionKind::Flow,
     ] {
-        let title = format!("{} to {}", count("Add", n), title_case(kind.label()));
-        ui.menu_button(title, |ui| {
-            if ui.button(format!("New {}", kind.label())).clicked() {
-                out.push(
-                    CollectionCmd::Create {
-                        kind,
-                        parent: None,
-                        tracks: sel.to_vec(),
-                        query: None,
-                    }
-                    .into(),
-                );
-                ui.close();
-            }
-            if kind == CollectionKind::Flow && ui.button("The canvas").clicked() {
-                // Whatever is on the canvas, opening it (a new Flow if it's empty).
-                out.push(FlowCmd::AddTracks(sel.to_vec()).into());
-                ui.close();
-            }
-            let any = v
-                .collections
-                .children_in(section, None)
-                .iter()
-                .any(|c| c.kind == kind || c.kind == CollectionKind::Folder);
-            if any {
-                ui.separator();
-            }
-            add_to_tree(ui, section, kind, None, sel, v, out);
-        });
+        add_to_menu(ui, kind, sel, v, out);
     }
+}
+
+/// One of the "Add to …" menus: "Add to Playlist ▸" for `CollectionKind::Playlist`.
+pub fn add_to_menu(
+    ui: &mut Ui,
+    kind: CollectionKind,
+    sel: &[TrackId],
+    v: &CoreView,
+    out: &mut Vec<Command>,
+) {
+    let section = match kind {
+        CollectionKind::Crate => Section::Crates,
+        CollectionKind::Flow => Section::Flows,
+        _ => Section::Playlists,
+    };
+    let title = format!(
+        "{} to {}",
+        count("Add", sel.len()),
+        title_case(kind.label())
+    );
+    ui.menu_button(title, |ui| {
+        if ui.button(format!("New {}", kind.label())).clicked() {
+            out.push(
+                CollectionCmd::Create {
+                    kind,
+                    parent: None,
+                    tracks: sel.to_vec(),
+                    query: None,
+                }
+                .into(),
+            );
+            ui.close();
+        }
+        if kind == CollectionKind::Flow && ui.button("The canvas").clicked() {
+            // Whatever is on the canvas, opening it (a new Flow if it's empty).
+            out.push(FlowCmd::AddTracks(sel.to_vec()).into());
+            ui.close();
+        }
+        let any = v
+            .collections
+            .children_in(section, None)
+            .iter()
+            .any(|c| c.kind == kind || c.kind == CollectionKind::Folder);
+        if any {
+            ui.separator();
+        }
+        add_to_tree(ui, section, kind, None, sel, v, out);
+    });
 }
 
 /// One folder's level of an "Add to" menu: subfolders as submenus, then `kind`'s
 /// collections.
 fn add_to_tree(
+    ui: &mut Ui,
+    section: Section,
+    kind: CollectionKind,
+    folder: Option<CollectionId>,
+    sel: &[TrackId],
+    v: &CoreView,
+    out: &mut Vec<Command>,
+) {
+    // A long list scrolls, rather than running off the screen.
+    let most = (ui.ctx().content_rect().height() * 0.6).max(120.0);
+    egui::ScrollArea::vertical()
+        .id_salt(("add-to", section, folder))
+        .max_height(most)
+        .show(ui, |ui| {
+            add_to_items(ui, section, kind, folder, sel, v, out)
+        });
+}
+
+/// The items of one level of an "Add to" menu ([`add_to_tree`]).
+fn add_to_items(
     ui: &mut Ui,
     section: Section,
     kind: CollectionKind,

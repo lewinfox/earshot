@@ -44,6 +44,7 @@ use crate::core::store::TrackCues;
 use crate::core::track::Track;
 use crate::core::view::PadMode;
 use crate::ui::flex::{self, Flex, Tui, TuiBuilderLogic, col, leaf, row};
+use crate::ui::panels::CoreView;
 use crate::ui::panels::library::drag;
 use crate::ui::theme::THEME;
 use crate::ui::util::{self, Camelot};
@@ -411,8 +412,14 @@ impl DeckUi {
         }
     }
 
-    /// Right-click `r` for "Show in library", once a track is on the player.
-    pub(super) fn library_menu(&self, r: &egui::Response, out: &mut Vec<Command>) {
+    /// Right-click `r` for "Show in library" and "Add to Playlist ▸", once a track
+    /// is on the player. (`v`: the library, for the playlists; `None` in tests.)
+    pub(super) fn library_menu(
+        &self,
+        r: &egui::Response,
+        v: Option<&CoreView>,
+        out: &mut Vec<Command>,
+    ) {
         if self.pending.is_some() || self.state.duration <= 0.0 {
             return;
         }
@@ -424,6 +431,20 @@ impl DeckUi {
             {
                 out.push(ViewCmd::ShowInLibrary(self.id).into());
                 ui.close();
+            }
+            let track = v.and_then(|v| {
+                let (id, _) = v.loaded.iter().find(|(_, d)| *d == self.id)?;
+                Some((v, *id))
+            });
+            if let Some((v, id)) = track {
+                ui.separator();
+                crate::ui::panels::library::tracks::add_to_menu(
+                    ui,
+                    crate::core::collections::CollectionKind::Playlist,
+                    &[id],
+                    v,
+                    out,
+                );
             }
         });
     }
@@ -557,6 +578,7 @@ impl DeckUi {
         t: &mut Tui,
         layout: DeckLayout,
         info: &DeckInfo,
+        v: Option<&CoreView>,
         out: &mut Vec<Command>,
     ) {
         let DeckLayout {
@@ -587,13 +609,13 @@ impl DeckUi {
                     // mixer beside it is), and the overview takes the rest.
                     t.style(col().grow().gap(COL_GAP)).add(|t| {
                         self.header_h = flex::fit(t, leaf(), |ui| {
-                            self.header(ui, info, out, !tempo_fader);
+                            self.header(ui, info, v, out, !tempo_fader);
                             ui.min_rect().height()
                         });
                         let overview = leaf().grow().min_h(OVERVIEW_MIN_H);
                         flex::pane(t, overview, |ui| {
                             let h = ui.max_rect().height();
-                            self.overview(ui, info, out, h)
+                            self.overview(ui, info, v, out, h)
                         });
                         let max_h = self.controls_h(height);
                         self.controls(t, info, out, max_h);
@@ -631,7 +653,14 @@ impl DeckUi {
 
     /// The deck number, title and times; with `buttons`, also SYNC, ★, Q and KEY (when
     /// there's no tempo fader to sit over). Right-click the title: "Show in library".
-    fn header(&mut self, ui: &mut Ui, info: &DeckInfo, out: &mut Vec<Command>, buttons: bool) {
+    fn header(
+        &mut self,
+        ui: &mut Ui,
+        info: &DeckInfo,
+        v: Option<&CoreView>,
+        out: &mut Vec<Command>,
+        buttons: bool,
+    ) {
         let s = self.state;
         // While loading: the new track's length, from the top.
         let (position, duration) = match &self.pending {
@@ -671,7 +700,7 @@ impl DeckUi {
                             .truncate()
                             .sense(Sense::click()),
                     );
-                    self.library_menu(&r, out);
+                    self.library_menu(&r, v, out);
                 });
                 ui.horizontal(|ui| {
                     if let Some(b) = info.tag_bpm {
@@ -1024,7 +1053,7 @@ mod tests {
             .build_ui_state(
                 move |ui, deck: &mut DeckUi| {
                     flex::root(ui, "deck-test", col(), |t| {
-                        deck.show(t, layout, &info, &mut vec![])
+                        deck.show(t, layout, &info, None, &mut vec![])
                     });
                 },
                 deck,

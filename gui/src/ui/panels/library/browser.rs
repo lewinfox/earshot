@@ -457,7 +457,11 @@ impl LibraryUi {
             muted(ui, "No music folders yet: + (below) adds one.");
         }
         for root in self.folders.clone() {
-            let name = root.rsplit('/').next().unwrap_or(&root).to_string();
+            let name = root
+                .rsplit(std::path::is_separator)
+                .next()
+                .unwrap_or(&root)
+                .to_string();
             // No folders inside it: nothing to open, so no arrow.
             let has_children = !self
                 .subdirs
@@ -686,7 +690,7 @@ impl LibraryUi {
             // A bucket goes by the name the user gave it, not its bucket's or prefix's.
             Scope::Folder(f) => match self.buckets.iter().find(|(url, _)| url == f) {
                 Some((_, name)) => name.clone(),
-                None => f.rsplit('/').next().unwrap_or(f).into(),
+                None => f.rsplit(std::path::is_separator).next().unwrap_or(f).into(),
             },
             Scope::Collection(id) => v
                 .collections

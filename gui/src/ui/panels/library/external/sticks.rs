@@ -184,8 +184,8 @@ impl ExternalUi {
         });
     }
 
-    /// How the format in the window went, once it's done (for tests).
-    #[cfg(test)]
+    /// How the format in the window went, once it's done (for the Linux-only test).
+    #[cfg(all(test, target_os = "linux"))]
     pub fn format_result(&self) -> Option<&Result<PathBuf, String>> {
         self.stick.format.as_ref()?.result.as_ref()
     }

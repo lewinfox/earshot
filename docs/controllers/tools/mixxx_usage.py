@@ -261,8 +261,8 @@ def js_usage(src, names):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--dts", default=os.path.expanduser("~/git/mixxx/res/controllers/mixxx-controls.d.ts"))
-    ap.add_argument("--mappings", default="/usr/share/mixxx/controllers")
+    ap.add_argument("--dts", default=os.path.join(os.path.expanduser("~"), "git", "mixxx", "res", "controllers", "mixxx-controls.d.ts"))
+    ap.add_argument("--mappings", default=os.path.join(os.sep, "usr", "share", "mixxx", "controllers"))
     ap.add_argument("--out", default="usage.json")
     a = ap.parse_args()
 

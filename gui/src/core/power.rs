@@ -80,7 +80,7 @@ impl Reading {
             let s = std::fs::read_to_string(p).ok()?;
             Some(s.trim().to_string()).filter(|s| !s.is_empty())
         };
-        let cpu = sys.join("devices/system/cpu");
+        let cpu = sys.join("devices").join("system").join("cpu");
         let mut cpus = vec![];
         if let Ok(entries) = std::fs::read_dir(cpu.join("cpufreq")) {
             for dir in entries.flatten().map(|e| e.path()) {
@@ -92,9 +92,10 @@ impl Reading {
         }
         cpus.sort_unstable();
         Reading {
-            profile: text(&sys.join("firmware/acpi/platform_profile")),
+            profile: text(&sys.join("firmware").join("acpi").join("platform_profile")),
             cpus,
-            max_perf_pct: text(&cpu.join("intel_pstate/max_perf_pct")).and_then(|s| s.parse().ok()),
+            max_perf_pct: text(&cpu.join("intel_pstate").join("max_perf_pct"))
+                .and_then(|s| s.parse().ok()),
         }
     }
 
@@ -311,26 +312,29 @@ mod tests {
     fn reads_the_profile_and_the_limits_from_sys() {
         let sys = std::env::temp_dir().join(format!("earshot-power-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&sys);
-        let write = |path: &str, text: &str| {
-            let p = sys.join(path);
+        // A file at `parts` under `sys`.
+        let write = |parts: &[&str], text: &str| {
+            let p = parts.iter().fold(sys.clone(), |p, part| p.join(part));
             std::fs::create_dir_all(p.parent().unwrap()).unwrap();
             std::fs::write(p, text).unwrap();
         };
+        let write_freq = |policy: &str, file: &str, text: &str| {
+            write(&["devices", "system", "cpu", "cpufreq", policy, file], text);
+        };
         assert_eq!(Reading::read(&sys), Reading::default(), "nothing there");
-        write("firmware/acpi/platform_profile", "low-power\n");
+        write(&["firmware", "acpi", "platform_profile"], "low-power\n");
         for (policy, now) in [("policy0", "1100000\n"), ("policy4", "900000\n")] {
-            let dir = format!("devices/system/cpu/cpufreq/{policy}");
-            write(&format!("{dir}/scaling_max_freq"), now);
-            write(&format!("{dir}/cpuinfo_max_freq"), "4900000\n");
+            write_freq(policy, "scaling_max_freq", now);
+            write_freq(policy, "cpuinfo_max_freq", "4900000\n");
         }
         // One without a top speed, and one that isn't a number: left out.
-        write("devices/system/cpu/cpufreq/policy8/scaling_max_freq", "1\n");
-        write("devices/system/cpu/cpufreq/policy9/scaling_max_freq", "?\n");
+        write_freq("policy8", "scaling_max_freq", "1\n");
+        write_freq("policy9", "scaling_max_freq", "?\n");
+        write_freq("policy9", "cpuinfo_max_freq", "4900000\n");
         write(
-            "devices/system/cpu/cpufreq/policy9/cpuinfo_max_freq",
-            "4900000\n",
+            &["devices", "system", "cpu", "intel_pstate", "max_perf_pct"],
+            "22\n",
         );
-        write("devices/system/cpu/intel_pstate/max_perf_pct", "22\n");
         let r = Reading::read(&sys);
         assert_eq!(
             r,
