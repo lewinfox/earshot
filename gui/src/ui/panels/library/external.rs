@@ -18,6 +18,7 @@ use std::sync::Arc;
 use egui::{RichText, Ui};
 
 use super::filters::Filters;
+use super::rows::{self, From};
 use crate::core::collections::{CollectionCmd, Section};
 use crate::core::command::{Command, ViewCmd};
 use crate::core::drives::Drive;
@@ -26,7 +27,7 @@ use crate::core::external::{
     Target,
 };
 use crate::core::index::LibraryCmd;
-use crate::core::query::{Expr, Query, Sort};
+use crate::core::query::{Expr, Sort};
 use crate::core::selection::Selection;
 use crate::core::sources::{Source, SourceId, SourceKind};
 use crate::core::track::TrackId;
@@ -784,11 +785,8 @@ impl ExternalUi {
                 .iter()
                 .filter_map(|t| ids.and_then(|m| m.get(&t.id)).copied())
                 .collect();
-            let q = Query {
-                expr: filter.clone().unwrap_or(Expr::ALL),
-                sort: sort.clone(),
-            };
-            let rows = v.lib.query(&q, v.collections, Some(&within));
+            let expr = filter.clone().unwrap_or(Expr::ALL);
+            let rows = rows::rows(v, From::Tracks(&within), &expr, &table.order());
             self.sel.retain(&rows);
             self.rows = Some((key, rows));
         }

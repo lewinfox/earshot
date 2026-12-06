@@ -732,6 +732,12 @@ impl TableState {
             .insert(at, (ColumnId::Download, def(ColumnId::Download).width));
     }
 
+    /// Its sort as a list's order ([`rows::Order`]): a score column's, or its
+    /// field's.
+    pub fn order(&self) -> super::rows::Order {
+        super::rows::Order::of(self.sort, self.sort())
+    }
+
     /// The sort for `core::query` (empty: the list's own order).
     pub fn sort(&self) -> Sort {
         match self.sort {

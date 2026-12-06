@@ -12,13 +12,14 @@ use egui::{Align, RichText, Ui};
 
 use super::drag::Origin;
 use super::filters::Filters;
-use super::table::{ColumnId, TableState, TableView, TrackTable};
+use super::rows::{self, From};
+use super::table::{TableState, TableView, TrackTable};
 use super::tracks::{Media, MenuAt};
 use crate::core::bus::deck_letter;
 use crate::core::command::Command;
 use crate::core::history::{DeckNow, RefSource, RefTrack};
 use crate::core::keys::{Camelot, key_name};
-use crate::core::query::{self, Dir, Expr, Sort};
+use crate::core::query::Expr;
 use crate::core::selection::Selection;
 use crate::core::suggest::{Direction, Scored};
 use crate::core::track::TrackId;
@@ -155,48 +156,7 @@ impl SuggestUi {
     /// (or by score).
     fn rows(&self, v: &CoreView, table: &TableState) -> Vec<TrackId> {
         let filter = table.filter().unwrap_or(Expr::ALL);
-        let cx = v.lib.context(v.collections);
-        let mut rows: Vec<&Scored> = self
-            .list
-            .iter()
-            .filter(|s| {
-                v.lib
-                    .get(s.id)
-                    .is_some_and(|t| query::eval(&filter, t, &cx))
-            })
-            .collect();
-        match table.sort {
-            Some((ColumnId::Score, dir)) => {
-                rows.sort_by(|a, b| a.total.total_cmp(&b.total));
-                if dir == Dir::Desc {
-                    rows.reverse();
-                }
-            }
-            Some((ColumnId::Mix, dir)) => {
-                let mix = |s: &Scored| s.mix.map_or(-1.0, |m| m.score());
-                rows.sort_by(|a, b| mix(a).total_cmp(&mix(b)));
-                if dir == Dir::Desc {
-                    rows.reverse();
-                }
-            }
-            Some((ColumnId::Change, dir)) => {
-                let ch = |s: &Scored| s.tempo_change.map_or(f64::MAX, f64::abs);
-                rows.sort_by(|a, b| ch(a).total_cmp(&ch(b)));
-                if dir == Dir::Desc {
-                    rows.reverse();
-                }
-            }
-            _ => {
-                let sort: Sort = table.sort();
-                if !sort.0.is_empty() {
-                    rows.sort_by(|a, b| match (v.lib.get(a.id), v.lib.get(b.id)) {
-                        (Some(x), Some(y)) => query::compare(&sort, x, y, &cx),
-                        _ => std::cmp::Ordering::Equal,
-                    });
-                }
-            }
-        }
-        rows.into_iter().map(|s| s.id).collect()
+        rows::rows(v, From::Ranked(&self.list), &filter, &table.order())
     }
 
     /// Returns true when the pane was clicked (so it takes keyboard focus).

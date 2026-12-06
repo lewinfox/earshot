@@ -33,6 +33,7 @@ pub mod collections;
 pub mod drag;
 pub mod external;
 pub mod filters;
+pub mod rows;
 pub mod suggest;
 pub mod table;
 pub mod tracks;

@@ -3,15 +3,17 @@
 //! what it's given that meets its filters, in the order given; a click on a card is
 //! the caller's (the "+" suggestions add it after their card).
 
+use std::collections::HashMap;
+
 use egui::{RichText, Sense, Ui, vec2};
 
 use super::cards::TrackCard;
 use super::{NODE_H, NODE_W};
 use crate::core::command::Command;
-use crate::core::query;
 use crate::core::suggest::Scored;
 use crate::core::track::TrackId;
 use crate::ui::panels::library::filters::Filters;
+use crate::ui::panels::library::rows::{From, Order, rows};
 use crate::ui::panels::library::tracks::Media;
 use crate::ui::panels::{CoreView, PreviewState};
 use crate::ui::theme::THEME;
@@ -50,12 +52,11 @@ impl CardGrid<'_> {
             page,
             preview,
         } = self;
-        let filter = filters.expr();
-        let cx = v.lib.context(v.collections);
-        let shown: Vec<(&Scored, &crate::core::track::Track)> = tracks
+        let ids = rows(v, From::Ranked(tracks), &filters.expr(), &Order::Given);
+        let score: HashMap<TrackId, &Scored> = tracks.iter().map(|s| (s.id, s)).collect();
+        let shown: Vec<(&Scored, &crate::core::track::Track)> = ids
             .iter()
-            .filter_map(|s| Some((s, v.lib.get(s.id)?)))
-            .filter(|(_, t)| query::eval(&filter, t, &cx))
+            .filter_map(|id| Some((*score.get(id)?, v.lib.get(*id)?)))
             .collect();
         let pages = shown.len().div_ceil(PAGE).max(1);
         *page = (*page).min(pages - 1);

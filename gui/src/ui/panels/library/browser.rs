@@ -11,6 +11,7 @@ use egui::{Align, RichText, Ui};
 
 use super::drag::Origin;
 use super::filters::Filters;
+use super::rows::{self, From, Order};
 use super::table::{ColumnId, Filter, TableState, TableView, TrackTable};
 use super::tracks::{Media, MenuAt};
 use crate::core::collections::{CollectionCmd, CollectionId, CollectionKind};
@@ -411,7 +412,12 @@ impl LibraryUi {
                 Some(c) => Some(c.tracks.clone()),
             },
         };
-        self.shown = v.lib.query(&q, v.collections, within.as_deref());
+        let from = within.as_deref().map_or(From::Library, From::Tracks);
+        let order = match q.sort.0.is_empty() {
+            true => Order::Given,
+            false => Order::Fields(q.sort),
+        };
+        self.shown = rows::rows(v, from, &q.expr, &order);
         if self.scope == Scope::Duplicates {
             self.shown =
                 keep_groups_together(&self.shown, self.duplicates.as_deref().unwrap_or(&[]));
