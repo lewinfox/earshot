@@ -73,8 +73,10 @@ pub fn shell(ctx: &egui::Context, panels: &Panels, cx: &Cx) -> layout::Shell {
         size: room.size(),
         decks: prefs.deck_total(),
         mixer: prefs.mixer_shown(),
-        // The waveforms make way for a bigger library (the decks stay).
-        waves: !planning && !prefs.library_maximized,
+        // The waveforms make way for a bigger library (the decks stay): in Perform
+        // only, where its key is. Elsewhere Space is taken (play, in Prepare), so it
+        // couldn't be undone there.
+        waves: !planning && !(prefs.library_maximized && prefs.mode == Mode::Perform),
         decks_row: !planning,
         tab_bar: !matches!(prefs.mode, Mode::Perform)
             && (cfg!(debug_assertions) || prefs.mode != Mode::Debug),
