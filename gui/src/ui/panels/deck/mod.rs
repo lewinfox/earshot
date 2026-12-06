@@ -154,8 +154,8 @@ impl PendingLoad {
 const TEMPO_W: f32 = 76.0;
 /// Between the tempo fader and the rest of the deck.
 const FADER_GAP: f32 = 8.0;
-/// SYNC, ★, Q and KEYLOCK over the key shift, in the header (without a tempo fader):
-/// two lines, no taller than the title and details beside them.
+/// SYNC, ★, Q and KEYLOCK over the key shift, in the header: two lines, no taller
+/// than the title and details beside them.
 const BUTTONS_W: f32 = 2.0 * TEMPO_W + 4.0 + 6.0;
 
 /// The controls row's scale: its height (as the layout gave it) over its design
@@ -594,13 +594,13 @@ impl DeckUi {
         style.flex_basis = flex::taffy::style_helpers::length(height);
         let rect = flex::framed(t, style, THEME.panel_frame(), |t, rect| {
             t.egui_style_mut().spacing.item_spacing = vec2(4.0, 5.0);
-            // The tempo fader on the outside edge (its buttons in the header without it).
+            // The tempo fader on the outside edge (its buttons are in the header).
             t.style(row().grow().gap(FADER_GAP).reverse(side == Side::Right))
                 .add(|t| {
                     if tempo_fader {
                         flex::pane(t, leaf().w(TEMPO_W), |ui| {
                             let h = ui.max_rect().height();
-                            self.tempo(ui, info, out, h)
+                            self.tempo(ui, out, h)
                         });
                     }
                     // The header, then the overview and the controls sharing the
@@ -609,7 +609,7 @@ impl DeckUi {
                     // mixer beside it is), and the overview takes the rest.
                     t.style(col().grow().gap(COL_GAP)).add(|t| {
                         self.header_h = flex::fit(t, leaf(), |ui| {
-                            self.header(ui, info, v, out, !tempo_fader);
+                            self.header(ui, info, v, out);
                             ui.min_rect().height()
                         });
                         let overview = leaf().grow().min_h(OVERVIEW_MIN_H);
@@ -651,15 +651,14 @@ impl DeckUi {
         }
     }
 
-    /// The deck number, title and times; with `buttons`, also SYNC, ★, Q and KEY (when
-    /// there's no tempo fader to sit over). Right-click the title: "Show in library".
+    /// The deck number, title and times, and SYNC, ★, Q and KEY (in the same place
+    /// with or without the tempo fader). Right-click the title: "Show in library".
     fn header(
         &mut self,
         ui: &mut Ui,
         info: &DeckInfo,
         v: Option<&CoreView>,
         out: &mut Vec<Command>,
-        buttons: bool,
     ) {
         let s = self.state;
         // While loading: the new track's length, from the top.
@@ -668,8 +667,8 @@ impl DeckUi {
             None => (s.position, s.duration),
         };
         ui.horizontal(|ui| {
-            // Title and details on the left, as wide as the times (and buttons) allow.
-            let right = 90.0 + if buttons { BUTTONS_W } else { 0.0 };
+            // Title and details on the left, as wide as the times and buttons allow.
+            let right = 90.0 + BUTTONS_W;
             let left = (ui.available_width() - right).max(60.0);
             ui.allocate_ui_with_layout(vec2(left, HEADER_H), Layout::top_down(Align::Min), |ui| {
                 ui.set_width(left);
@@ -715,16 +714,14 @@ impl DeckUi {
                     }
                 });
             });
-            if buttons {
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing = vec2(4.0, 3.0);
-                    ui.horizontal(|ui| {
-                        self.sync_buttons(ui, info, out, 16.0);
-                        self.mode_buttons(ui, out, 16.0);
-                    });
-                    self.key_shift_buttons(ui, out, 2.0 * TEMPO_W + 4.0, 16.0);
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing = vec2(4.0, 3.0);
+                ui.horizontal(|ui| {
+                    self.sync_buttons(ui, info, out, 16.0);
+                    self.mode_buttons(ui, out, 16.0);
                 });
-            }
+                self.key_shift_buttons(ui, out, 2.0 * TEMPO_W + 4.0, 16.0);
+            });
             ui.with_layout(Layout::top_down(Align::Max), |ui| {
                 let ending = s.playing && self.pending.is_none() && duration - position < 30.0;
                 let remain = if duration > 0.0 {
@@ -911,7 +908,7 @@ pub struct DeckLayout {
     /// Which side of the mixer it's on.
     pub side: Side,
     /// The tempo fader on its outer edge (off while the mixer's controls are hidden:
-    /// a controller has its own); without it SYNC, Q and KEY go in the header.
+    /// a controller has its own). SYNC, Q and KEY are in the header either way.
     pub tempo_fader: bool,
     /// The least it is tall (it stretches if its column is taller).
     pub height: f32,

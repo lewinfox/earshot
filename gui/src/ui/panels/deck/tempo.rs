@@ -1,5 +1,5 @@
-//! The tempo column on a deck's outside edge: SYNC (right-click to lead), Q,
-//! KEYLOCK and the key shift over the tempo fader, its nudge buttons and its range.
+//! The tempo column on a deck's outside edge (the tempo fader, its nudge buttons and
+//! its range), and SYNC, ★, Q, KEYLOCK and the key shift, which sit in the header.
 
 use earshot_engine::{DeckCmd as EngineCmd, TempoRange};
 use egui::{Ui, vec2};
@@ -40,11 +40,10 @@ fn tempo_fader(range: TempoRange) -> (&'static Range, &'static [(f64, &'static s
 }
 
 impl DeckUi {
-    /// SYNC, Q and KEY over the tempo fader, `height` tall in all.
+    /// The tempo fader, its nudge buttons and its range, `height` tall in all.
     pub(super) fn tempo(
         &mut self,
         ui: &mut Ui,
-        info: &DeckInfo,
         out: &mut Vec<Command>,
         height: f32,
     ) {
@@ -52,11 +51,8 @@ impl DeckUi {
         ui.vertical(|ui| {
             ui.set_width(TEMPO_W);
             ui.spacing_mut().item_spacing = vec2(3.0, 3.0);
-            self.sync_buttons(ui, info, out, 20.0);
-            self.mode_buttons(ui, out, 18.0);
-            self.key_shift_buttons(ui, out, TEMPO_W, 18.0);
-            // The fader gets exactly what's left, so it never stretches the deck.
-            let h = (height - ui.min_rect().height() - ui.spacing().item_spacing.y).max(0.0);
+            // The fader gets the height exactly, so it never stretches the deck.
+            let h = height.max(0.0);
             ui.horizontal_top(|ui| {
                 ui.add_space(16.0); // the fader's range markings
                 let (fader, marks) = tempo_fader(s.range);
