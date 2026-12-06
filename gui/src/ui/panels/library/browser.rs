@@ -398,6 +398,10 @@ impl LibraryUi {
             },
         };
         self.shown = v.lib.query(&q, v.collections, within.as_deref());
+        if self.scope == Scope::Duplicates {
+            self.shown =
+                keep_groups_together(&self.shown, self.duplicates.as_deref().unwrap_or(&[]));
+        }
         self.sel.retain(&self.shown);
         self.unanalysed = self
             .shown
@@ -996,5 +1000,51 @@ fn folder_menu(ui: &mut Ui, path: &str, root: bool, v: &CoreView, out: &mut Vec<
             out.push(LibraryCmd::RemoveRoot(path.to_string()).into());
             ui.close();
         }
+    }
+}
+
+/// The rows of the Duplicates view with each group's copies next to each other: the
+/// groups in the order their first copy comes in `shown` (so a sort orders the groups
+/// by their best-placed copy), and the copies of a group in their order there too.
+fn keep_groups_together(shown: &[TrackId], groups: &[Vec<TrackId>]) -> Vec<TrackId> {
+    let group_of: HashMap<TrackId, usize> = groups
+        .iter()
+        .enumerate()
+        .flat_map(|(g, ids)| ids.iter().map(move |id| (*id, g)))
+        .collect();
+    let mut order: Vec<usize> = Vec::new();
+    let mut members: HashMap<usize, Vec<TrackId>> = HashMap::new();
+    for id in shown {
+        // (A track in no group, which can't happen, is a group of its own.)
+        let g = group_of
+            .get(id)
+            .copied()
+            .unwrap_or(usize::MAX - order.len());
+        let m = members.entry(g).or_default();
+        if m.is_empty() {
+            order.push(g);
+        }
+        m.push(*id);
+    }
+    order
+        .into_iter()
+        .flat_map(|g| members.remove(&g).unwrap_or_default())
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::keep_groups_together;
+
+    #[test]
+    fn a_sort_keeps_each_groups_copies_together() {
+        let groups = vec![vec![1, 2], vec![3, 4, 5]];
+        // Sorted so the groups interleave: 3 first, then 1, 5, 2, 4.
+        assert_eq!(
+            keep_groups_together(&[3, 1, 5, 2, 4], &groups),
+            vec![3, 5, 4, 1, 2]
+        );
+        // A filter that leaves out some copies keeps the rest together.
+        assert_eq!(keep_groups_together(&[4, 1, 3], &groups), vec![4, 3, 1]);
     }
 }
