@@ -279,6 +279,32 @@ fn card_text_is_laid_out_for_the_zoom() {
     assert!(k > 1.3, "laid out at {k}× when zoomed in");
 }
 
+/// Which of "Pick 00".."Pick {n-1}" the "+" popup shows: those on the canvas, right
+/// of its left edge (the left pane's list may show them too).
+fn in_popup(h: &H, n: usize) -> Vec<String> {
+    let name = CollectionKind::Flow.untitled();
+    let title = |n: &egui_kittest::kittest::AccessKitNode<'_>| {
+        n.role() == egui::accesskit::Role::TextInput && n.value().as_deref() == Some(name)
+    };
+    let left = h.get_by(title).rect().left();
+    (0..n)
+        .map(|i| format!("Pick {i:02}"))
+        .filter(|t| h.query_all_by_label(t).any(|n| n.rect().left() > left))
+        .collect()
+}
+
+/// The card titled `title` in the "+" popup (not its row in the left pane's list).
+fn popup_card<'h>(h: &'h H, title: &'h str) -> egui_kittest::Node<'h> {
+    let name = CollectionKind::Flow.untitled();
+    let field = |n: &egui_kittest::kittest::AccessKitNode<'_>| {
+        n.role() == egui::accesskit::Role::TextInput && n.value().as_deref() == Some(name)
+    };
+    let left = h.get_by(field).rect().left();
+    h.query_all_by_label(title)
+        .find(|n| n.rect().left() > left)
+        .unwrap_or_else(|| panic!("{title} isn't in the popup"))
+}
+
 /// The "+" suggestions come nine at a time: › pages on to the next nine, ‹ back.
 #[test]
 fn the_plus_suggestions_page_through_nine_at_a_time() {
@@ -299,12 +325,7 @@ fn the_plus_suggestions_page_through_nine_at_a_time() {
     h.state_mut().index.replace(tracks);
     h.state_mut().flow().open_first_suggestions();
     steps(&mut h, 3);
-    let shown = |h: &H| -> Vec<String> {
-        (0..25)
-            .map(|i| format!("Pick {i:02}"))
-            .filter(|t| h.query_by_label(t).is_some())
-            .collect()
-    };
+    let shown = |h: &H| in_popup(h, 25);
 
     render(&mut h, "flow-pages");
     let first = shown(&h);
@@ -329,7 +350,7 @@ fn the_plus_suggestions_page_through_nine_at_a_time() {
     // Each is a track card: the track menu on right-click, and a click adds it after
     // the card.
     let pick = second[0].clone();
-    h.get_by_label(&pick).click_secondary();
+    popup_card(&h, &pick).click_secondary();
     steps(&mut h, 3);
     assert!(
         h.query_all_by_label_contains("Load to deck").count() > 0,
@@ -341,10 +362,81 @@ fn the_plus_suggestions_page_through_nine_at_a_time() {
     h.state_mut().flow().open_first_suggestions();
     steps(&mut h, 3);
     let pick = first[0].clone();
-    h.get_by_label(&pick).click();
+    popup_card(&h, &pick).click();
     steps(&mut h, 5);
     let g = h.state().panels.flow.graph();
     assert_eq!(g.nodes.len(), 2, "added after the card");
     let added = h.state().index.get(g.nodes[1].track).unwrap().title.clone();
     assert_eq!(added, pick);
+}
+
+/// "Use" in the "+" grid: its own suggestions, or what the Suggestions or Camelot
+/// pane lists now (tracks already in the Flow left out).
+#[test]
+fn the_plus_grid_uses_another_panes_list() {
+    use crate::ui::panels::library::table::{ColumnId, TableView};
+    let mut h = flow_tab("flow-grid-use");
+    with_cards(&mut h, 1);
+    // The card's track (8A), five picks in 9A and five in 8A.
+    let start = h.state().panels.flow.graph().nodes[0].track;
+    let track = |id: i64, title: &str, key: &str| {
+        let mut t = crate::core::track::lib_track(id, title, "x");
+        t.key = Some(key.into());
+        t.tag_bpm = Some(124.0);
+        t
+    };
+    let picks = (0..10).map(|i| {
+        let key = if i < 5 { "9A" } else { "8A" };
+        track(1000 + i, &format!("Pick {i:02}"), key)
+    });
+    let tracks = std::iter::once(track(start, "Start", "8A"))
+        .chain(picks)
+        .collect();
+    h.state_mut().index.replace(tracks);
+    h.state_mut().flow().open_first_suggestions();
+    steps(&mut h, 3);
+    let shown = |h: &H| in_popup(h, 10);
+    assert_eq!(shown(&h).len(), 9, "its own: a page of all ten");
+
+    // The Camelot pane's list: the library through the wheel's keys. (The popup's
+    // "Camelot" is drawn after the left pane's tab of that name.)
+    let k9a = crate::core::keys::parse_key("9A").unwrap();
+    h.state_mut().panels.library.camelot.keys = [k9a].into();
+    h.query_all_by_label("Camelot").last().unwrap().click();
+    steps(&mut h, 3);
+    let nine_a: Vec<String> = (0..5).map(|i| format!("Pick {i:02}")).collect();
+    assert_eq!(shown(&h), nine_a);
+
+    // The Suggestions pane's: its rows, through its own table's filters.
+    let suggest = h
+        .state_mut()
+        .panels
+        .library
+        .tables
+        .get_mut(TableView::Suggest);
+    *suggest.filter_mut(ColumnId::Title) =
+        crate::ui::panels::library::table::Filter::Text("Pick 0".into());
+    h.get_by_label("Suggested").click();
+    steps(&mut h, 3);
+    let listed: Vec<String> = {
+        let a = h.state();
+        let titles = a.panels.library.suggest.list.iter();
+        titles
+            .filter_map(|s| a.index.get(s.id).map(|t| t.title.clone()))
+            .filter(|t| t.starts_with("Pick 0"))
+            .collect()
+    };
+    render(&mut h, "flow-grid-use");
+    let suggested = shown(&h);
+    assert!(!suggested.is_empty(), "the pane lists the picks");
+    assert_eq!(suggested.len(), listed.len().min(9));
+    assert!(
+        suggested.iter().all(|t| listed.contains(t)),
+        "{suggested:?} {listed:?}"
+    );
+
+    // Back to its own.
+    h.get_by_label("None").click();
+    steps(&mut h, 3);
+    assert_eq!(shown(&h).len(), 9);
 }

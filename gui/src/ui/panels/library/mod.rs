@@ -47,7 +47,7 @@ use self::filters::Filters;
 use self::suggest::SuggestUi;
 use self::table::{TableView, Tables};
 use self::tracks::Media;
-use super::flow::FlowUi;
+use super::flow::{FlowUi, GridFilter, GridList};
 use super::{Cx, Panel, RightPanes, drag_to_resize};
 use crate::core::collections::{CollectionCmd, CollectionId, CollectionKind, Collections, Section};
 use crate::core::command::{Command, ViewCmd};
@@ -754,6 +754,38 @@ impl LibraryPane {
         ui.separator();
         let filters = self.camelot.filters();
         self.middle(ui, cx, &filters);
+    }
+
+    /// What a pane lists now, for the Flow's "+" grid: the Suggestions pane's rows
+    /// (with their scores), or the Camelot pane's (the library's list through the
+    /// wheel's filters).
+    pub fn grid_list(&self, from: GridFilter, cx: &Cx) -> GridList {
+        let v = &cx.core;
+        // (A table not made yet: as a new one is.)
+        let table = |view: TableView| {
+            self.tables
+                .0
+                .get(&view)
+                .cloned()
+                .unwrap_or_else(|| view.default_state())
+        };
+        match from {
+            GridFilter::None => GridList::default(),
+            GridFilter::Suggested => {
+                let table = table(TableView::Suggest);
+                GridList {
+                    tracks: self.suggest.rows(v, &table),
+                    scores: self.suggest.list.iter().map(|s| (s.id, s.total)).collect(),
+                }
+            }
+            GridFilter::Camelot => {
+                let table = table(self.browser.view(v));
+                GridList {
+                    tracks: self.browser.rows_for(v, &table, &self.camelot.filters()),
+                    scores: Default::default(),
+                }
+            }
+        }
     }
 
     /// A pane on the right, opened from its icon stack.

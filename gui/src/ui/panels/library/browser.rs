@@ -361,14 +361,28 @@ impl LibraryUi {
         {
             return;
         }
+        self.built_for = Some((stamp, sort, filter));
+        self.shown = self.rows_for(v, table, extra);
+        self.sel.retain(&self.shown);
+        self.unanalysed = self
+            .shown
+            .iter()
+            .copied()
+            .filter(|id| v.lib.get(*id).is_some_and(|t| !t.has_grid()))
+            .collect();
+    }
+
+    /// The rows the list shows with `extra` (a pane's filters) on it, worked out
+    /// afresh: its scope and search, the table's sort and filters, and `extra`. (The
+    /// Flow's "+" grid takes the Camelot pane's list from here.)
+    pub fn rows_for(&self, v: &CoreView, table: &TableState, extra: &Filters) -> Vec<TrackId> {
         let mut q = self.query.clone();
-        if let Ok(f) = &filter {
-            q.expr = Expr::And(vec![q.expr, f.clone()]);
+        if let Ok(f) = table.filter() {
+            q.expr = Expr::And(vec![q.expr, f, extra.expr()]);
         }
         if q.sort.0.is_empty() {
-            q.sort = sort.clone();
+            q.sort = table.sort();
         }
-        self.built_for = Some((stamp, sort, filter));
         let within: Option<Vec<TrackId>> = match &self.scope {
             Scope::All => None,
             // A group at a time, in the order found (unless sorted).
@@ -417,18 +431,13 @@ impl LibraryUi {
             true => Order::Given,
             false => Order::Fields(q.sort),
         };
-        self.shown = rows::rows(v, from, &q.expr, &order);
-        if self.scope == Scope::Duplicates {
-            self.shown =
-                keep_groups_together(&self.shown, self.duplicates.as_deref().unwrap_or(&[]));
+        let shown = rows::rows(v, from, &q.expr, &order);
+        match self.scope {
+            Scope::Duplicates => {
+                keep_groups_together(&shown, self.duplicates.as_deref().unwrap_or(&[]))
+            }
+            _ => shown,
         }
-        self.sel.retain(&self.shown);
-        self.unanalysed = self
-            .shown
-            .iter()
-            .copied()
-            .filter(|id| v.lib.get(*id).is_some_and(|t| !t.has_grid()))
-            .collect();
     }
 
     /// The list is a playlist in its own order, so its rows are its entries and can

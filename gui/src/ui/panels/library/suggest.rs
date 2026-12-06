@@ -153,8 +153,8 @@ impl SuggestUi {
     }
 
     /// The list as the table shows it: filtered by its columns, sorted by its sort
-    /// (or by score).
-    fn rows(&self, v: &CoreView, table: &TableState) -> Vec<TrackId> {
+    /// (or by score). (The Flow's "+" grid takes its list from here too.)
+    pub fn rows(&self, v: &CoreView, table: &TableState) -> Vec<TrackId> {
         let filter = table.filter().unwrap_or(Expr::ALL);
         rows::rows(v, From::Ranked(&self.list), &filter, &table.order())
     }

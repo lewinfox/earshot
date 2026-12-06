@@ -5,7 +5,7 @@ use egui::emath::TSTransform;
 use egui::{Align2, FontId, Pos2, Rect, Response, Ui};
 
 use super::cards::{CardAction, GraphNode, TrackCard};
-use super::{FlowUi, Moving, Pop, Port, ZOOM, camera};
+use super::{FlowUi, GridList, Moving, Pop, Port, ZOOM, camera};
 use crate::core::collections::FlowCmd;
 use crate::core::collections::GraphOp;
 use crate::core::command::{Command, PreviewCmd};
@@ -26,6 +26,7 @@ impl FlowUi {
         v: &CoreView,
         media: &mut Media,
         preview: Option<PreviewState>,
+        list: Option<&GridList>,
         out: &mut Vec<Command>,
     ) {
         // To stop the preview if its card goes (removed, or Reset).
@@ -120,7 +121,7 @@ impl FlowUi {
         self.act(ui, canvas, acts, out);
 
         self.minimap(ui, canvas, preview);
-        self.popups(ui, canvas, v, media, preview, out);
+        self.popups(ui, canvas, v, media, preview, list, out);
 
         if had_preview
             && let Some(p) = preview
@@ -245,6 +246,9 @@ impl FlowUi {
                     self.edit(op);
                 }
                 CardAction::Plus(id) => {
+                    // Its card is selected too: the Suggestions pane follows it (and
+                    // so the grid's "Suggested").
+                    self.selected = Some(id);
                     self.pop = match self.pop {
                         Some(Pop::Suggest(p)) if p == id => None,
                         _ => Some(Pop::Suggest(id)),

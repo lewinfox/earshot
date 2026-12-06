@@ -109,8 +109,14 @@ impl Panel for FlowTab<'_> {
                 flex::boxed(ui, frame, |ui| {
                     let preview = cx.engine.preview;
                     let area = ui.available_rect_before_wrap();
+                    // The "+" grid's tracks from another pane, if it wants them.
+                    let list = self
+                        .flow
+                        .grid_wants()
+                        .map(|f| self.library.grid_list(f, cx));
                     let media = &mut self.library.media;
-                    self.flow.show(ui, &cx.core, media, preview, cx.out);
+                    self.flow
+                        .show(ui, &cx.core, media, preview, list.as_ref(), cx.out);
                     // A click on the canvas gives it focus (its selected card is what
                     // "load selected" loads).
                     if ui.input(|i| i.pointer.any_pressed())

@@ -1,23 +1,26 @@
-//! The canvas's popup: the "+" suggestions beside a card (a [`CardGrid`] of what
-//! could follow it, with Drop / Hold / Build).
+//! The canvas's popup: the "+" suggestions beside a card, a [`CardGrid`] of what
+//! could follow it: its own suggestions (Drop / Hold / Build), or ("Use") what the
+//! Suggestions or Camelot pane lists now. Tracks already in the Flow are left out.
+
+use std::collections::HashMap;
 
 use egui::{Align, Align2, Pos2, Rect, RichText, Ui, vec2};
 
 use super::grid::{CardGrid, GRID_W};
-use super::{FlowUi, PickStamp, Pop};
+use super::{FlowUi, GridFilter, GridList, PickStamp, Pop};
 use crate::core::collections::{GraphOp, NodeId};
 use crate::core::command::Command;
 use crate::core::history::RefTrack;
 use crate::core::track::TrackId;
-use crate::ui::panels::library::filters::Filters;
 use crate::ui::panels::library::suggest::directions;
 use crate::ui::panels::library::tracks::Media;
 use crate::ui::panels::{CoreView, PreviewState};
 use crate::ui::theme::THEME;
-use crate::ui::widgets::{Button, segmented};
+use crate::ui::widgets::{Button, Seg, segmented};
 
 impl FlowUi {
     /// The open popup, if any.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn popups(
         &mut self,
         ui: &Ui,
@@ -25,6 +28,7 @@ impl FlowUi {
         v: &CoreView,
         media: &mut Media,
         preview: Option<PreviewState>,
+        list: Option<&GridList>,
         out: &mut Vec<Command>,
     ) {
         match self.pop {
@@ -42,7 +46,7 @@ impl FlowUi {
                     (left, Align2::RIGHT_CENTER)
                 };
                 let (track, node) = (n.track, n.id);
-                self.suggest_pop(ui, canvas, at, node, track, v, media, preview, out);
+                self.suggest_pop(ui, canvas, at, node, track, v, media, preview, list, out);
             }
             None => self.page = None,
         }
@@ -61,6 +65,7 @@ impl FlowUi {
         v: &CoreView,
         media: &mut Media,
         preview: Option<PreviewState>,
+        list: Option<&GridList>,
         out: &mut Vec<Command>,
     ) {
         let Some(t) = v.lib.get(track) else { return };
@@ -90,6 +95,22 @@ impl FlowUi {
             );
             self.picks_for = Some(stamp);
         }
+        // Its own suggestions, or another pane's list; not what's in the Flow already.
+        let in_flow = &self.picks_for.as_ref().map(|s| &s.exclude);
+        let (tracks, scores): (Vec<TrackId>, HashMap<TrackId, f64>) = match list {
+            Some(l) if self.grid_filter != GridFilter::None => (
+                l.tracks
+                    .iter()
+                    .copied()
+                    .filter(|id| in_flow.is_none_or(|x| !x.contains(id)))
+                    .collect(),
+                l.scores.clone(),
+            ),
+            _ => (
+                self.picks.iter().map(|s| s.id).collect(),
+                self.picks.iter().map(|s| (s.id, s.total)).collect(),
+            ),
+        };
         let mut picked = None;
         let mut close = false;
         egui::Area::new(ui.id().with("flow-suggest"))
@@ -101,8 +122,17 @@ impl FlowUi {
                 egui::Frame::popup(ui.style()).show(ui, |ui| {
                     ui.set_width(GRID_W);
                     ui.horizontal(|ui| {
-                        if let Some(d) = segmented(ui, self.direction, &directions()) {
-                            self.direction = d;
+                        // Drop / Hold / Build: its own suggestions' direction.
+                        ui.add_enabled_ui(self.grid_filter == GridFilter::None, |ui| {
+                            if let Some(d) = segmented(ui, self.direction, &directions()) {
+                                self.direction = d;
+                                page = 0;
+                            }
+                        });
+                        ui.add_space(12.0);
+                        ui.label(RichText::new("Use").color(THEME.muted));
+                        if let Some(f) = segmented(ui, self.grid_filter, &grid_filters()) {
+                            self.grid_filter = f;
                             page = 0;
                         }
                         ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
@@ -112,17 +142,23 @@ impl FlowUi {
                         });
                     });
                     ui.add_space(4.0);
-                    if self.picks.is_empty() {
-                        ui.label(
-                            RichText::new(
-                                "No suggestions: the library needs more tracks with BPM and key.",
-                            )
-                            .color(THEME.muted),
-                        );
+                    if tracks.is_empty() {
+                        let why = match self.grid_filter {
+                            GridFilter::None => {
+                                "No suggestions: the library needs more tracks with BPM and key."
+                            }
+                            GridFilter::Suggested => {
+                                "The Suggestions pane lists nothing (that isn't in the Flow)."
+                            }
+                            GridFilter::Camelot => {
+                                "The Camelot pane's list has nothing (that isn't in the Flow)."
+                            }
+                        };
+                        ui.label(RichText::new(why).color(THEME.muted));
                     }
                     picked = CardGrid {
-                        tracks: &self.picks,
-                        filters: &Filters::NONE,
+                        tracks: &tracks,
+                        scores: &scores,
                         page: &mut page,
                         preview,
                     }
@@ -141,4 +177,16 @@ impl FlowUi {
             self.pop = None;
         }
     }
+}
+
+/// None / Suggested / Camelot: where the "+" grid's tracks come from.
+fn grid_filters() -> [Seg<'static, GridFilter>; 3] {
+    [
+        Seg::new(GridFilter::None, "None")
+            .tip("Its own suggestions for this card (Drop / Hold / Build)"),
+        Seg::new(GridFilter::Suggested, "Suggested").tip("What the Suggestions pane lists now"),
+        Seg::new(GridFilter::Camelot, "Camelot").tip(
+            "What the Camelot pane's list shows now (the library through the wheel's keys and BPM)",
+        ),
+    ]
 }
