@@ -78,7 +78,7 @@ impl Track {
     pub fn in_folder(&self, folder: &str) -> bool {
         let inside = |path: &str| {
             path.strip_prefix(folder)
-                .is_some_and(|rest| rest.starts_with('/'))
+                .is_some_and(|rest| rest.starts_with(std::path::is_separator))
         };
         inside(&self.path) || self.remote.as_deref().is_some_and(inside)
     }
@@ -89,11 +89,18 @@ impl Track {
         [Some(self.path.as_str()), self.remote.as_deref()]
             .into_iter()
             .flatten()
-            .find_map(|p| p.strip_prefix(folder)?.strip_prefix('/'))
+            .find_map(|p| {
+                p.strip_prefix(folder)?
+                    .strip_prefix(std::path::is_separator)
+            })
     }
 
     pub fn new(l: LibTrack) -> Track {
-        let file = l.path.rsplit('/').next().unwrap_or(&l.path);
+        let file = l
+            .path
+            .rsplit(std::path::is_separator)
+            .next()
+            .unwrap_or(&l.path);
         let search_text = [
             l.title.as_str(),
             &l.artist,
@@ -276,7 +283,10 @@ impl Status {
 pub(crate) fn lib_track(id: TrackId, title: &str, artist: &str) -> LibTrack {
     LibTrack {
         id,
-        path: format!("/music/{title}.mp3"),
+        path: std::path::Path::new("music")
+            .join(format!("{title}.mp3"))
+            .to_string_lossy()
+            .into_owned(),
         title: title.into(),
         artist: artist.into(),
         album: String::new(),

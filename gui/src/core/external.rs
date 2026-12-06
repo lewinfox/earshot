@@ -884,11 +884,13 @@ pub enum ExternalEvent {
 mod tests {
     use super::*;
 
+    /// Track `id`, as its program writes its location; its file (`file`, made up) in
+    /// the folder `m`.
     fn track(id: &str, file: Option<&str>) -> ExtTrack {
         ExtTrack {
             id: id.into(),
             location: format!("C:/Music/{id}.mp3"),
-            file: file.map(PathBuf::from),
+            file: file.map(|f| Path::new("m").join(f)),
             stream: false,
             stream_ids: BTreeMap::new(),
             title: format!("T{id}"),
@@ -939,9 +941,9 @@ mod tests {
         ExtLibrary {
             source: "test".into(),
             tracks: vec![
-                track("1", Some("/m/1.mp3")),
+                track("1", Some("1.mp3")),
                 track("2", None),
-                track("3", Some("/m/3.mp3")),
+                track("3", Some("3.mp3")),
             ],
             playlists: vec![
                 Node {
@@ -967,7 +969,7 @@ mod tests {
             id: 7,
             kind: SourceKind::RekordboxXml,
             name: "Rekordbox XML (rb.xml)".into(),
-            location: Some("/x/rb.xml".into()),
+            location: Some(Path::new("x").join("rb.xml")),
             config: SourceConfig::default(),
             enabled: true,
         }
@@ -976,7 +978,7 @@ mod tests {
     #[test]
     fn parses_what_the_worker_sends() {
         let line = r#"{"library": {"source": "s", "warnings": [],
-            "tracks": [{"id": "rb:1", "location": "C:/a.mp3", "file": "/m/a.mp3", "title": "A",
+            "tracks": [{"id": "rb:1", "location": "C:/a.mp3", "file": "a.mp3", "title": "A",
               "artist": "X", "album": "", "genre": "", "comment": "", "bpm": 124.0, "key": "Am",
               "rating": 3, "colour": 16711680, "duration_s": null}],
             "playlists": [{"name": "Sets", "kind": "folder", "children": [
@@ -989,7 +991,7 @@ mod tests {
         assert_eq!(lib.node(&[1]).unwrap().kind, NodeKind::Crate);
         assert!(lib.node(&[0, 1]).is_none());
         let found: Line = serde_json::from_str(
-            r#"{"libraries": [{"format": "serato", "path": "/m/_Serato_", "volume_root": "C:/", "name": "Serato"}]}"#,
+            r#"{"libraries": [{"format": "serato", "path": "_Serato_", "volume_root": "C:/", "name": "Serato"}]}"#,
         )
         .unwrap();
         let s = found.libraries.unwrap()[0].to_source().unwrap();
@@ -1053,7 +1055,7 @@ mod tests {
         let stream: ExtTrack = serde_json::from_str(json).unwrap();
         assert!(stream.stream && !stream.lost());
         assert_eq!(stream.stream_ids["soundcloud"], "1112985322");
-        assert!(track("2", None).lost() && !track("1", Some("/m/1.mp3")).lost());
+        assert!(track("2", None).lost() && !track("1", Some("1.mp3")).lost());
         let mut lib = library();
         lib.tracks.push(stream);
         let lib = lib.index();

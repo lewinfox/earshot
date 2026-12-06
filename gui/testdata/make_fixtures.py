@@ -11,7 +11,7 @@ import random
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path.home() / "git/cratelib/src"))
+sys.path.insert(0, str(Path.home() / "git" / "cratelib" / "src"))
 from mutagen.id3 import APIC, ID3, TIT2, TXXX  # noqa: E402
 
 from cratelib.audiofile import audio_sha256, stamp_audio_hash  # noqa: E402

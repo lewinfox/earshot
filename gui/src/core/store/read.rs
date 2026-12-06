@@ -279,7 +279,31 @@ pub fn tracks(c: &Connection, ids: Option<&[i64]>) -> Result<Vec<LibTrack>> {
 /// `path` is `root` or inside it.
 pub(super) fn under(path: &[u8], root: &[u8]) -> bool {
     let root = root.strip_suffix(b"/").unwrap_or(root);
-    path.starts_with(root) && (path.len() == root.len() || path[root.len()] == b'/')
+    let root = root
+        .strip_suffix(b"\\")
+        .filter(|_| cfg!(windows))
+        .unwrap_or(root);
+    path.starts_with(root) && (path.len() == root.len() || is_separator(path[root.len()]))
+}
+
+/// A byte that separates a stored path's folders: `/`, and on Windows `\` too.
+pub(super) fn is_separator(b: u8) -> bool {
+    b == b'/' || (cfg!(windows) && b == b'\\')
+}
+
+/// What the paths inside the folder `root` start with: `root/`, and on Windows
+/// `root\` too (for a `LIKE`-free prefix match in SQL, by `substr`).
+pub(super) fn inside_prefixes(root: &[u8]) -> [Vec<u8>; 2] {
+    let mut root = root.to_vec();
+    while root.last().is_some_and(|&b| is_separator(b)) {
+        root.pop();
+    }
+    let with = |sep: u8| {
+        let mut p = root.clone();
+        p.push(sep);
+        p
+    };
+    [with(b'/'), with(if cfg!(windows) { b'\\' } else { b'/' })]
 }
 
 /// Every source, folders first (by path), then libraries.

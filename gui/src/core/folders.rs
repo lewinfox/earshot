@@ -240,17 +240,26 @@ mod tests {
     fn the_old_folder_is_shared_out_and_removed() {
         let root = scratch("adopt");
         let old = root.join("old");
-        for d in ["stems/ab", "logs", "controllers", "tempo-lock/7", "debug"] {
-            fs::create_dir_all(old.join(d)).unwrap();
+        // `base`, then `parts`, one folder at a time.
+        let at =
+            |base: &Path, parts: &[&str]| parts.iter().fold(base.to_path_buf(), |p, d| p.join(d));
+        for d in [
+            &["stems", "ab"][..],
+            &["logs"],
+            &["controllers"],
+            &["tempo-lock", "7"],
+            &["debug"],
+        ] {
+            fs::create_dir_all(at(&old, d)).unwrap();
         }
         for f in [
-            "library.db",
-            "library.db-wal",
-            "keymap.txt",
-            "stems/ab/x.f32",
-            "logs/a.log",
+            &["library.db"][..],
+            &["library.db-wal"],
+            &["keymap.txt"],
+            &["stems", "ab", "x.f32"],
+            &["logs", "a.log"],
         ] {
-            fs::write(old.join(f), f).unwrap();
+            fs::write(at(&old, f), f.join(" ")).unwrap();
         }
         let to = Folders {
             data: root.join("data"),
@@ -261,21 +270,21 @@ mod tests {
         adopt_from(&old, &to, &mut vec![]);
 
         for f in [
-            "data/library.db",
-            "data/library.db-wal",
-            "config/keymap.txt",
+            at(&root, &["data", "library.db"]),
+            at(&root, &["data", "library.db-wal"]),
+            at(&root, &["config", "keymap.txt"]),
         ] {
-            assert!(root.join(f).is_file(), "{f}");
+            assert!(f.is_file(), "{}", f.display());
         }
-        assert!(root.join("config/controllers").is_dir());
+        assert!(at(&root, &["config", "controllers"]).is_dir());
         assert_eq!(
-            fs::read_to_string(root.join("cache/stems/ab/x.f32")).unwrap(),
-            "stems/ab/x.f32"
+            fs::read_to_string(at(&root, &["cache", "stems", "ab", "x.f32"])).unwrap(),
+            "stems ab x.f32"
         );
-        assert!(root.join("state/logs/a.log").is_file());
-        assert!(root.join("state/debug").is_dir());
+        assert!(at(&root, &["state", "logs", "a.log"]).is_file());
+        assert!(at(&root, &["state", "debug"]).is_dir());
         assert!(
-            !root.join("cache/tempo-lock").exists(),
+            !at(&root, &["cache", "tempo-lock"]).exists(),
             "leftovers aren't kept"
         );
         assert!(!old.exists(), "the old folder is gone");

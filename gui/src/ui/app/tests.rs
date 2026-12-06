@@ -2387,8 +2387,9 @@ fn usb_stick() {
     use egui_kittest::kittest::Queryable;
     let stick = scratch_dir("STICK");
     let _ = std::fs::remove_dir_all(&stick);
-    std::fs::create_dir_all(stick.join("Contents/Artist")).unwrap();
-    std::fs::write(stick.join("Contents/Artist/a.mp3"), b"not audio").unwrap();
+    let artist = stick.join("Contents").join("Artist");
+    std::fs::create_dir_all(&artist).unwrap();
+    std::fs::write(artist.join("a.mp3"), b"not audio").unwrap();
     std::fs::write(stick.join("notes.txt"), b"").unwrap();
     let drive = crate::core::drives::Drive {
         path: stick.clone(),
@@ -3847,7 +3848,11 @@ fn folders_are_in_the_librarys_storage() {
     let mut h = start("storage");
     let all = h.state().index.tracks().len();
     let music = h.state().panels.library.browser.folders[0].clone();
-    let name = music.rsplit('/').next().unwrap().to_string();
+    let name = std::path::Path::new(&music)
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
 
     h.state_mut()
         .dispatch(ViewCmd::Source(Some(Source::Manage)).into());

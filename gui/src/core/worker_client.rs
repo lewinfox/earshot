@@ -1143,6 +1143,24 @@ fn wrong_versions(expect: &[(String, u32)], analysers: &BTreeMap<String, u32>) -
 pub(crate) mod testing {
     use super::*;
 
+    /// The Python the stand-in workers run on: the first on the PATH (`python.exe` on
+    /// Windows, skipping the Store's stand-in in `WindowsApps`; `python3` elsewhere),
+    /// as a whole path: the worker isn't started if its program isn't there.
+    pub fn python() -> PathBuf {
+        let name = if cfg!(windows) {
+            "python.exe"
+        } else {
+            "python3"
+        };
+        std::env::var_os("PATH")
+            .iter()
+            .flat_map(std::env::split_paths)
+            .filter(|dir| !dir.ends_with("WindowsApps"))
+            .map(|dir| dir.join(name))
+            .find(|p| p.is_file())
+            .unwrap_or_else(|| panic!("the tests need {name} on the PATH"))
+    }
+
     /// A stand-in worker: answers hello (with protocol argv[1]), then runs jobs one at
     /// a time. A job whose wav is "hang" starts and never finishes; "fail" fails its
     /// grid analyser; "die" makes the process exit. With argv[2] = "beat", it sends
@@ -1267,7 +1285,7 @@ for line in sys.stdin:
             args.push("beat".into());
         }
         WorkerConfig {
-            program: PathBuf::from("/usr/bin/python3"),
+            program: python(),
             missing: String::new(),
             args,
             dir: std::env::temp_dir(),
@@ -1615,7 +1633,7 @@ mod tests {
     #[test]
     fn missing_worker_says_how_to_set_it_up() {
         let mut config = fake(PROTOCOL, false);
-        config.program = PathBuf::from("/nonexistent/python");
+        config.program = PathBuf::from("nonexistent").join("python");
         config.missing = "run setup.sh".into();
         let e = WorkerClient::start(config)
             .analyse(&req("x", 5000), &mut |_| {})

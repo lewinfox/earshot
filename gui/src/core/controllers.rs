@@ -623,9 +623,10 @@ mod tests {
             )
             .unwrap();
         assert_eq!(id.key(), "mine:pioneer/my-ddj");
-        assert!(dir.join("pioneer/controllers/my-ddj.json").exists());
+        let pioneer = dir.join("pioneer");
+        assert!(pioneer.join("controllers").join("my-ddj.json").exists());
         assert!(
-            !dir.join("pioneer/pioneer.json").exists(),
+            !pioneer.join("pioneer.json").exists(),
             "Pioneer has a file already"
         );
         let mine = s.get(&id).unwrap();

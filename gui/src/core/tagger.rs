@@ -229,7 +229,10 @@ pub fn write(path: &Path, wanted: &Wanted) -> Result<(), String> {
         if wanted.stamp.is_some_and(|stamp| stamp != before) {
             return Err("the hash to stamp isn't its audio's; left as it was".to_string());
         }
-        File::open(&copy)
+        // (Writable: Windows won't flush a file opened only to read.)
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&copy)
             .and_then(|f| f.sync_all())
             .map_err(|e| e.to_string())?;
         std::fs::rename(&copy, path).map_err(|e| e.to_string())
