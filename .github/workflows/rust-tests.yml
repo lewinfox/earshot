@@ -55,10 +55,13 @@ jobs:
         with:
           save-cache: ${{ inputs.warm-cache }}
 
-      # Every target, as itself as well as under test: the tests alone don't see code
-      # only the tests use (dead in the app itself).
-      - name: Check for warnings
-        run: cargo check --workspace --all-targets --locked
+      # Every target in one build: the libraries as themselves as well as the tests,
+      # so code only the tests use warns. All targets at once means the features the
+      # test-only dependencies turn on are on here too, so the test step finds every
+      # crate already built and compiles nothing again (`cargo check`, or a build of
+      # the libraries alone, would leave it a second copy of much of the tree).
+      - name: Build
+        run: cargo build --workspace --all-targets --locked
 
       - name: Test
         if: ${{ !inputs.warm-cache }}
