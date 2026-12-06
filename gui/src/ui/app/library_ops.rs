@@ -183,6 +183,8 @@ impl EarshotApp {
                 } else {
                     // Shown where it lives (the Playlists or Crates tab), picked in
                     // its tree, its name ready to type over (`pending_rename`).
+                    self.library_on_screen();
+                    let lib = &mut self.panels.library;
                     lib.browser.set_scope(Scope::Collection(id));
                     let tab = match kind.section() {
                         Some(Section::Crates) => Some(Source::Crates),
@@ -300,6 +302,21 @@ impl EarshotApp {
     }
 
     /// Prepare's Flow tab.
+    /// Bring the library on screen, to show something in it: its tab, in a mode
+    /// that has one; Perform's, from one that has none.
+    pub(super) fn library_on_screen(&mut self) {
+        match self.prefs.mode {
+            Mode::Perform | Mode::Prepare => {}
+            Mode::Controller => {
+                self.panels.controller.tab = crate::ui::panels::controller::ControllerTab::Library;
+            }
+            Mode::FxLab => self.panels.fx_lab.tab = crate::ui::panels::fx_lab::LabTab::Library,
+            Mode::Debug => {
+                self.set_mode(Mode::Perform);
+            }
+        }
+    }
+
     pub(super) fn show_flow_tab(&mut self) {
         self.set_mode(Mode::Prepare);
         self.prefs.prepare.tool = Tool::Flow;

@@ -1445,6 +1445,7 @@ impl EarshotApp {
                     .clone()
                     .filter(|(t, f)| *t == track && !gone(f))
                     .map(|(_, f)| f);
+                self.library_on_screen();
                 let mut source = self.prefs.layout().source;
                 let mut out = vec![];
                 let note = self
