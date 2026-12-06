@@ -308,4 +308,6 @@ pub enum Region {
     FlowLibrary,
     /// The cue list beside the library, in Prepare's Cues tab (its width).
     Cues,
+    /// The Camelot wheel over the track list, in the Flow tab (its height).
+    CamelotWheel,
 }

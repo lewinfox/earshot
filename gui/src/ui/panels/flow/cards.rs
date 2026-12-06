@@ -362,13 +362,26 @@ fn seek_bar(
     } else {
         THEME.thumb_idle
     };
-    if let Some(tex) = thumb {
-        p.image(
-            tex,
-            bar,
-            Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
-            tint,
-        );
+    match thumb {
+        Some(tex) => {
+            p.image(
+                tex,
+                bar,
+                Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                tint,
+            );
+        }
+        // The waveform comes from the full analysis (or loading it on a deck).
+        None if !t.analysed() => {
+            p.text(
+                bar.center(),
+                Align2::CENTER_CENTER,
+                "Not analysed yet",
+                FontId::proportional(10.0),
+                THEME.muted,
+            );
+        }
+        None => {}
     }
     if let Some(s) = preview {
         // Dim what's been played; a line at the playhead.

@@ -100,7 +100,7 @@ impl FlowUi {
             ui.painter().text(
                 canvas.center(),
                 Align2::CENTER_CENTER,
-                "Add a track to start: Add track above, drag tracks here from the library,\n\
+                "Add a track to start: drag tracks here from the library,\n\
                  or right-click a track > Add to Flow.",
                 FontId::proportional(13.0),
                 THEME.muted,

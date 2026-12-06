@@ -184,6 +184,18 @@ fn the_left_pane_switches_between_library_and_suggestions() {
     );
     assert_eq!(h.state().panels.library.focused_pane, Pane::Library);
     render(&mut h, "flow-camelot");
+    // The wheel's pane is as tall as dragged, and the wheel fits it: taller, a
+    // bigger wheel; shorter, a smaller (narrower) one.
+    let radius = |h: &H| h.state().panels.library.camelot.wheel.unwrap().1;
+    let resize = |h: &mut H, share: f32| {
+        h.state_mut()
+            .dispatch(ViewCmd::Resize(crate::core::view::Region::CamelotWheel, share).into());
+        steps(h, 3);
+    };
+    resize(&mut h, 0.9);
+    let tall = radius(&h);
+    resize(&mut h, 0.0);
+    assert!(radius(&h) < tall, "{} < {tall}", radius(&h));
     h.get_by_label("Suggestions").click();
     steps(&mut h, 20);
     // Stepping back out of the suggestions with the knob goes to the library's tab.

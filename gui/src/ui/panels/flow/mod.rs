@@ -12,7 +12,7 @@
 //! - [`toolbar`]: the title (editable) and the buttons above the canvas.
 //! - [`cards`], [`edges`], [`minimap`]: drawing.
 //! - [`camera`]: where the canvas looks, and when that's saved.
-//! - [`popups`]: the "+" suggestions and the "Add track" search.
+//! - [`popups`]: the "+" suggestions.
 //!
 //! Every change to the graph goes through [`FlowUi::edit`].
 
@@ -62,8 +62,6 @@ fn pos(n: &FlowNode) -> Pos2 {
 enum Pop {
     /// Nine suggestions after this card.
     Suggest(NodeId),
-    /// Search the library for a starting track, below this point.
-    Search(Pos2),
 }
 
 /// What the "+" suggestions were worked out for.
@@ -111,8 +109,6 @@ pub struct FlowUi {
     pub full: bool,
     direction: Direction,
     pop: Option<Pop>,
-    search: String,
-    focus_search: bool,
     /// Suggestions for the open "+" popup, and what they were computed for.
     picks: Vec<Scored>,
     picks_for: Option<PickStamp>,
@@ -137,8 +133,6 @@ impl Default for FlowUi {
             full: false,
             direction: Direction::Hold,
             pop: None,
-            search: String::new(),
-            focus_search: false,
             picks: vec![],
             picks_for: None,
             page: None,

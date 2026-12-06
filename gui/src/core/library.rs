@@ -275,8 +275,9 @@ pub fn hash_file(store: &Store, file: i64, at: &Location) {
 /// Rust with no worker, and save them: the grid as `GridSource::Quick`. Not `again`:
 /// only for a track with no grid, and only a key it hasn't got. A track whose beat
 /// isn't clear enough for a grid keeps the grid it has (or none: it stays
-/// unanalysed, for the detailed analysis to try). Returns whether a grid was sent to
-/// be saved. Blocking (it decodes the file).
+/// unanalysed, for the detailed analysis to try). Its waveform too, if it hasn't one
+/// (for the track list's and the Flow cards' thumbnails), from the same decode.
+/// Returns whether a grid was sent to be saved. Blocking (it decodes the file).
 pub fn quick_analyse(store: &Store, id: i64, again: bool) -> Result<bool, String> {
     let reader = &store.reader;
     // Analysed, fixed or removed since it was found.
@@ -290,6 +291,18 @@ pub fn quick_analyse(store: &Store, id: i64, again: bool) -> Result<bool, String
         return Ok(false);
     }
     let (audio, tags) = decode::decode(&at)?;
+    // As loading it on a deck would: the detailed analysis brings its own later.
+    let bins = earshot_engine::waveform::BINS_PER_SECOND;
+    if reader
+        .waveform(id, bins)
+        .map_err(|e| e.to_string())?
+        .is_none()
+    {
+        store.send(StoreCmd::SaveWaveform {
+            track: id,
+            data: earshot_engine::waveform::summarise(&audio),
+        });
+    }
     // The grid before the key: each is written into the file's tags as it's saved
     // (`core::tagger`), and a bucket's copy waits a while after a BPM is written
     // but goes up at once after a key, taking the BPM with it. So: one upload.

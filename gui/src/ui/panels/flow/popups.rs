@@ -1,16 +1,14 @@
-//! The canvas's popups: the "+" suggestions beside a card (a [`CardGrid`] of what
-//! could follow it, with Drop / Hold / Build), and "Add track", a library search for
-//! a starting card.
+//! The canvas's popup: the "+" suggestions beside a card (a [`CardGrid`] of what
+//! could follow it, with Drop / Hold / Build).
 
-use egui::{Align, Align2, Pos2, Rect, RichText, Sense, Stroke, Ui, vec2};
+use egui::{Align, Align2, Pos2, Rect, RichText, Ui, vec2};
 
 use super::grid::{CardGrid, GRID_W};
 use super::{FlowUi, PickStamp, Pop};
 use crate::core::collections::{GraphOp, NodeId};
 use crate::core::command::Command;
 use crate::core::history::RefTrack;
-use crate::core::query;
-use crate::core::track::{Track, TrackId};
+use crate::core::track::TrackId;
 use crate::ui::panels::library::filters::Filters;
 use crate::ui::panels::library::suggest::directions;
 use crate::ui::panels::library::tracks::Media;
@@ -45,10 +43,6 @@ impl FlowUi {
                 };
                 let (track, node) = (n.track, n.id);
                 self.suggest_pop(ui, canvas, at, node, track, v, media, preview, out);
-            }
-            Some(Pop::Search(at)) => {
-                self.page = None;
-                self.search_pop(ui, canvas, at, v);
             }
             None => self.page = None,
         }
@@ -147,70 +141,4 @@ impl FlowUi {
             self.pop = None;
         }
     }
-
-    fn search_pop(&mut self, ui: &Ui, canvas: Rect, at: Pos2, v: &CoreView) {
-        let mut picked = None;
-        egui::Area::new(ui.id().with("flow-search"))
-            .order(egui::Order::Foreground)
-            .pivot(Align2::RIGHT_TOP)
-            .fixed_pos(at)
-            .constrain_to(canvas)
-            .show(ui.ctx(), |ui| {
-                egui::Frame::popup(ui.style()).show(ui, |ui| {
-                    ui.set_width(440.0);
-                    let r = ui.add(
-                        egui::TextEdit::singleline(&mut self.search)
-                            .hint_text("Search the library   bpm:120-126  key:8A")
-                            .desired_width(f32::INFINITY),
-                    );
-                    if std::mem::take(&mut self.focus_search) {
-                        r.request_focus();
-                    }
-                    let q = match query::parse(&self.search) {
-                        Ok(q) => q,
-                        Err(e) => {
-                            ui.label(RichText::new(e.to_string()).color(THEME.bad));
-                            return;
-                        }
-                    };
-                    egui::ScrollArea::vertical()
-                        .max_height(canvas.height() * 0.6)
-                        .show(ui, |ui| {
-                            for id in v.lib.query(&q, v.collections, None).into_iter().take(50) {
-                                let Some(t) = v.lib.get(id) else { continue };
-                                if search_row(ui, t).clicked() {
-                                    picked = Some(id);
-                                }
-                            }
-                        });
-                });
-            });
-        if let Some(id) = picked {
-            self.edit(GraphOp::AddRoot(id));
-            self.pop = None;
-        }
-    }
-}
-
-/// A search result: title and artist, outlined while hovered.
-fn search_row(ui: &mut Ui, t: &Track) -> egui::Response {
-    let row = ui.horizontal(|ui| {
-        ui.add(
-            egui::Label::new(format!("{}  {}", t.title, t.artist))
-                .truncate()
-                .selectable(false),
-        );
-    });
-    let row = ui
-        .interact(row.response.rect, row.response.id, Sense::click())
-        .on_hover_cursor(egui::CursorIcon::PointingHand);
-    if row.hovered() {
-        ui.painter().rect_stroke(
-            row.rect.expand(1.0),
-            3,
-            Stroke::new(1.0_f32, THEME.accent),
-            egui::StrokeKind::Outside,
-        );
-    }
-    row
 }
