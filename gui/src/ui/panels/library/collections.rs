@@ -326,9 +326,21 @@ impl CollectionsUi {
         if *editing != id {
             return false;
         }
-        let r = ui.add(egui::TextEdit::singleline(text).desired_width(150.0));
+        let mut shown = egui::TextEdit::singleline(text)
+            .desired_width(150.0)
+            .show(ui);
+        let r = shown.response.clone();
+        // Just made or asked for: the focus, the name all selected to type over, and
+        // in view.
         if std::mem::take(&mut self.focus) {
             r.request_focus();
+            let all = egui::text_selection::CCursorRange::two(
+                egui::text::CCursor::new(0),
+                egui::text::CCursor::new(text.chars().count()),
+            );
+            shown.state.cursor.set_char_range(Some(all));
+            shown.state.store(ui.ctx(), r.id);
+            r.scroll_to_me(None);
         }
         if r.lost_focus() {
             let name = text.trim().to_string();

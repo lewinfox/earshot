@@ -78,6 +78,7 @@ pub fn decks_rows(t: &mut Tui, panels: &mut Panels, cx: &mut Cx) {
                             height,
                         },
                         info,
+                        Some(&cx.core),
                         cx.out,
                     );
                 }
