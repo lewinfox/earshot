@@ -11,6 +11,7 @@ use earshot_engine::DeckId;
 use egui::{Align, RichText, Ui};
 
 use super::drag::Origin;
+use super::filters::Filters;
 use super::table::{ColumnId, TableState, TableView, TrackTable};
 use super::tracks::{Media, MenuAt};
 use crate::core::bus::deck_letter;
@@ -247,6 +248,7 @@ impl SuggestUi {
             scores: Some(&scores),
             scroll_to: self.scroll_to.take(),
             show_selection: has_focus,
+            extra: &Filters::NONE,
         }
         .show(ui, v, media, out);
         res.clicked

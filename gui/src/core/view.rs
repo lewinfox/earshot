@@ -143,6 +143,15 @@ pub enum Aside {
     Camelot,
 }
 
+/// A filter a pane puts on the track list beside it, cleared from its chip.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PaneFilter {
+    /// The keys picked on the Camelot wheel.
+    CamelotKeys,
+    /// The Camelot pane's "BPM within" the reference's range.
+    CamelotBpm,
+}
+
 /// Prepare's tool tabs, under the player: what we're doing to the track.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Tool {
@@ -257,6 +266,8 @@ pub enum ViewCmd {
     Source(Option<Source>),
     /// Open a pane on the library's right (`None` closes it).
     Aside(Option<Aside>),
+    /// Clear a filter a pane puts on the track list beside it (its chip clicked).
+    ClearFilter(PaneFilter),
     /// Open or close the cue list beside the library (Prepare's Cues tab).
     CuesPane(bool),
     Tool(Tool),

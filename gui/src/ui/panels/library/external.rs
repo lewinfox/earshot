@@ -17,6 +17,7 @@ use std::sync::Arc;
 
 use egui::{RichText, Ui};
 
+use super::filters::Filters;
 use crate::core::collections::{CollectionCmd, Section};
 use crate::core::command::{Command, ViewCmd};
 use crate::core::drives::Drive;
@@ -687,6 +688,7 @@ impl ExternalUi {
         v: &CoreView,
         media: &mut Media,
         table: &mut TableState,
+        extra: &Filters,
         out: &mut Vec<Command>,
     ) -> bool {
         let Some((id, node)) = self.open.clone() else {
@@ -774,7 +776,8 @@ impl ExternalUi {
         ui.separator();
         // The rows: its tracks earshot can play (ours, or outside ones), sorted and
         // filtered as the table says; worked out again when any of that changes.
-        let (sort, filter) = (table.sort(), table.filter());
+        let sort = table.sort();
+        let filter = table.filter().map(|f| Expr::And(vec![f, extra.expr()]));
         let key = (v.lib.rev(), id, node.clone(), sort.clone(), filter.clone());
         if self.rows.as_ref().is_none_or(|(k, _)| *k != key) {
             let within: Vec<TrackId> = tracks
@@ -827,6 +830,7 @@ impl ExternalUi {
             scores: None,
             scroll_to,
             show_selection: true,
+            extra,
         }
         .show(ui, v, media, out)
         .clicked

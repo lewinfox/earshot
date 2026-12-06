@@ -1,24 +1,28 @@
 //! The Camelot pane: the wheel of keys in their colours, the reference track's key
 //! marked and the harmonic moves from it highlighted (`core::suggest::Move`, named
 //! on hover). Master / A / B / Selected picks the reference, as in Suggestions (each
-//! pane has its own). A click on a key shows only tracks in that key in the
-//! library's track list; Ctrl (or Cmd) + click adds a key or takes it out. "BPM
-//! within ±5%" adds the reference's tempo range as a filter too (the range is the
-//! one Suggestions use, and can be changed in either pane).
+//! pane has its own). A click on a key picks only it; Ctrl (or Cmd) + click adds a
+//! key or takes it out. "BPM within ±5%" adds the reference's tempo range (the range
+//! is the one Suggestions use, and can be changed in either pane).
+//!
+//! What it outputs is [`CamelotUi::filters`]: the picked keys and the BPM range, for
+//! whichever track list it's beside (the library's, while the pane is open).
 
 use std::collections::BTreeSet;
 use std::f32::consts::TAU;
 
 use egui::{Color32, Mesh, Pos2, RichText, Sense, Shape, Stroke, Ui, vec2};
 
+use super::filters::{Condition, Filters};
 use super::suggest::{nothing, range_drag, reference_line, source_picker};
-use super::table::{ColumnId, TableState};
+use super::table::Filter;
 use crate::core::command::Command;
 use crate::core::history::{DeckNow, RefSource, RefTrack};
 use crate::core::keys::{Camelot, key_name, musical_name};
+use crate::core::query::Field;
 use crate::core::suggest::{BPM_RANGE, Move};
 use crate::core::track::TrackId;
-use crate::core::view::ViewCmd;
+use crate::core::view::{PaneFilter, ViewCmd};
 use crate::ui::panels::CoreView;
 use crate::ui::theme::THEME;
 use crate::ui::util::key_colour;
@@ -37,12 +41,12 @@ pub struct CamelotUi {
     pub source: RefSource,
     /// That track: its key and tempo, as it's playing.
     pub reference: Option<RefTrack>,
-    /// Filter the track list to the reference's BPM ± `range`.
+    /// The keys picked on the wheel (none: any key).
+    pub keys: BTreeSet<Camelot>,
+    /// Filter to the reference's BPM ± `range`.
     pub bpm_range: bool,
     /// How far from the reference's BPM, as a fraction (`CoreView::bpm_range`).
     pub range: f64,
-    /// The BPM filter last put on the track list, so it's known to be ours.
-    applied_bpm: Option<String>,
     /// Where the wheel was last drawn: its centre and radius.
     pub wheel: Option<(Pos2, f32)>,
 }
@@ -52,9 +56,9 @@ impl Default for CamelotUi {
         CamelotUi {
             source: RefSource::default(),
             reference: None,
+            keys: BTreeSet::new(),
             bpm_range: false,
             range: BPM_RANGE,
-            applied_bpm: None,
             wheel: None,
         }
     }
@@ -99,36 +103,42 @@ impl CamelotUi {
         ))
     }
 
-    /// Keep the track list's BPM filter in step with the box: the playing track's
-    /// range while it's ticked; taken off once it isn't (if it's still ours).
-    pub fn sync_bpm(&mut self, table: &mut TableState) {
-        let want = self.bpm_filter().filter(|_| self.bpm_range);
-        let now = table.text_filter(ColumnId::Bpm).map(str::to_string);
-        match want {
-            Some(w) => {
-                if now.as_deref() != Some(&w) {
-                    table.set_text_filter(ColumnId::Bpm, Some(w.clone()));
-                }
-                self.applied_bpm = Some(w);
+    /// What the pane filters a track list by: the picked keys, and the reference's
+    /// BPM range while "BPM within" is ticked.
+    pub fn filters(&self) -> Filters {
+        let mut all = vec![];
+        if !self.keys.is_empty() {
+            let keys = Filter::Keys(self.keys.clone());
+            if let Ok(expr) = keys.expr(Field::Key) {
+                all.push(Condition {
+                    label: format!("Key {}", keys.summary()),
+                    expr,
+                    owner: PaneFilter::CamelotKeys,
+                });
             }
-            None => {
-                if let Some(ours) = self.applied_bpm.take()
-                    && now.as_deref() == Some(&ours)
-                {
-                    table.set_text_filter(ColumnId::Bpm, None);
-                }
-            }
+        }
+        if let Some(r) = self.bpm_filter().filter(|_| self.bpm_range)
+            && let Ok(expr) = Filter::Text(r.clone()).expr(Field::Bpm)
+        {
+            all.push(Condition {
+                label: format!("BPM {r}"),
+                expr,
+                owner: PaneFilter::CamelotBpm,
+            });
+        }
+        Filters(all)
+    }
+
+    /// Let go of one of its filters (its chip clicked).
+    pub fn clear(&mut self, f: PaneFilter) {
+        match f {
+            PaneFilter::CamelotKeys => self.keys.clear(),
+            PaneFilter::CamelotBpm => self.bpm_range = false,
         }
     }
 
-    /// The pane, filtering `table` (the library's track list).
-    pub fn show(
-        &mut self,
-        ui: &mut Ui,
-        v: &CoreView,
-        table: &mut TableState,
-        out: &mut Vec<Command>,
-    ) {
+    /// The pane: the reference, "BPM within" and the wheel.
+    pub fn show(&mut self, ui: &mut Ui, v: &CoreView, out: &mut Vec<Command>) {
         self.range = v.bpm_range;
         let reference = self.reference;
         let playing = reference.as_ref().and_then(|r| r.key);
@@ -149,12 +159,10 @@ impl CamelotUi {
             if let Some(p) = range_drag(ui, self.range) {
                 out.push(ViewCmd::BpmRange(p).into());
             }
-            let keys = table.keys();
-            if !keys.is_empty() && ui.button("Clear keys").clicked() {
-                table.set_keys(BTreeSet::new());
+            if !self.keys.is_empty() && ui.button("Clear keys").clicked() {
+                self.keys.clear();
             }
         });
-        self.sync_bpm(table);
 
         let size = ui.available_width().min(ui.available_height()).max(120.0);
         let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), size), Sense::click());
@@ -163,7 +171,7 @@ impl CamelotUi {
             radius: size / 2.0 - 4.0,
         };
         self.wheel = Some((wheel.centre, wheel.radius));
-        let picked = table.keys();
+        let picked = self.keys.clone();
         let hovered = resp.hover_pos().and_then(|p| wheel.key_at(p));
         wheel.paint(ui, playing, &picked, hovered);
 
@@ -179,7 +187,7 @@ impl CamelotUi {
             && let Some(k) = hovered
         {
             let mods = ui.input(|i| i.modifiers);
-            table.set_keys(click(picked, k, mods.ctrl || mods.command));
+            self.keys = click(picked, k, mods.ctrl || mods.command);
         }
     }
 }
@@ -414,10 +422,10 @@ mod tests {
         assert_eq!(w.key_at(pos2(0.0, 0.0)), None, "outside");
     }
 
-    /// Ticked, the box keeps the list's BPM filter at the playing track's range;
-    /// unticked, it takes its own filter off, but not one typed in by hand.
+    /// Its filters: the picked keys, and the reference's BPM range while the box is
+    /// ticked (following the reference's tempo and the range); each clears alone.
     #[test]
-    fn the_bpm_box_filters_the_list() {
+    fn its_filters_are_the_keys_and_the_bpm_range() {
         let mut c = CamelotUi {
             reference: Some(RefTrack {
                 id: 1,
@@ -430,28 +438,24 @@ mod tests {
             range: 0.10,
             ..Default::default()
         };
-        let mut t = TableState::default();
-        c.sync_bpm(&mut t);
-        assert_eq!(t.text_filter(ColumnId::Bpm), None);
+        let labels =
+            |c: &CamelotUi| -> Vec<String> { c.filters().0.into_iter().map(|f| f.label).collect() };
+        assert!(c.filters().is_empty());
         c.bpm_range = true;
-        c.sync_bpm(&mut t);
-        assert_eq!(t.text_filter(ColumnId::Bpm), Some("112-138"));
+        assert_eq!(labels(&c), ["BPM 112-138"]);
         for (bpm, range) in [(130.0, "117-143"), (120.0, "108-132"), (124.3, "111-137")] {
             c.reference.as_mut().unwrap().bpm = Some(bpm);
-            c.sync_bpm(&mut t);
-            assert_eq!(t.text_filter(ColumnId::Bpm), Some(range), "{bpm}");
+            assert_eq!(labels(&c), [format!("BPM {range}")], "{bpm}");
         }
         // ±5 %, the default.
         c.range = BPM_RANGE;
         c.reference.as_mut().unwrap().bpm = Some(125.0);
-        c.sync_bpm(&mut t);
-        assert_eq!(t.text_filter(ColumnId::Bpm), Some("118-132"));
-        c.bpm_range = false;
-        c.sync_bpm(&mut t);
-        assert_eq!(t.text_filter(ColumnId::Bpm), None);
-        // One typed in stays.
-        t.set_text_filter(ColumnId::Bpm, Some("120-126".into()));
-        c.sync_bpm(&mut t);
-        assert_eq!(t.text_filter(ColumnId::Bpm), Some("120-126"));
+        assert_eq!(labels(&c), ["BPM 118-132"]);
+        c.keys = [parse_key("8A").unwrap(), parse_key("9A").unwrap()].into();
+        assert_eq!(labels(&c), ["Key 8A or 9A", "BPM 118-132"]);
+        c.clear(PaneFilter::CamelotBpm);
+        assert_eq!(labels(&c), ["Key 8A or 9A"]);
+        c.clear(PaneFilter::CamelotKeys);
+        assert!(c.filters().is_empty());
     }
 }

@@ -10,6 +10,7 @@ use std::collections::HashMap;
 use egui::{Align, RichText, Ui};
 
 use super::drag::Origin;
+use super::filters::Filters;
 use super::table::{ColumnId, Filter, TableState, TableView, TrackTable};
 use super::tracks::{Media, MenuAt};
 use crate::core::collections::{CollectionCmd, CollectionId, CollectionKind};
@@ -20,6 +21,7 @@ use crate::core::query::{self, Expr, Query, Sort};
 use crate::core::selection::Selection;
 use crate::core::store::PlaySession;
 use crate::core::track::{Status, Track, TrackId};
+use crate::core::view::ViewCmd;
 use crate::ui::panels::CoreView;
 use crate::ui::theme::THEME;
 use crate::ui::widgets::muted;
@@ -163,14 +165,21 @@ impl LibraryUi {
         }
     }
 
-    /// Select `track` and scroll to it. If the search or the table's filters hide
-    /// it, they're cleared; if the list doesn't have it, All tracks is shown instead.
+    /// Select `track` and scroll to it. If the search, the table's filters or a
+    /// pane's hide it, they're cleared; if the list doesn't have it, All tracks is
+    /// shown instead.
     pub fn reveal(&mut self, track: TrackId) {
         self.reveal = Some(track);
     }
 
     /// One step of [`Self::reveal`] a frame, with the list as it is now.
-    fn reveal_step(&mut self, ui: &Ui, table: &mut TableState) {
+    fn reveal_step(
+        &mut self,
+        ui: &Ui,
+        table: &mut TableState,
+        extra: &Filters,
+        out: &mut Vec<Command>,
+    ) {
         let Some(t) = self.reveal else { return };
         if let Some(i) = self.shown.iter().position(|&s| s == t) {
             self.sel.select_only(t);
@@ -183,6 +192,10 @@ impl LibraryUi {
             self.set_search();
         } else if table.has_filters() {
             table.filters.clear();
+        } else if !extra.is_empty() {
+            for c in &extra.0 {
+                out.push(ViewCmd::ClearFilter(c.owner).into());
+            }
         } else if self.scope != Scope::All {
             self.set_scope(Scope::All);
         } else {
@@ -335,10 +348,11 @@ impl LibraryUi {
     }
 
     /// Work the rows out again if the library, the collections, the search, the
-    /// scope or the table's sort and filters changed.
-    pub fn refresh(&mut self, v: &CoreView, table: &TableState) {
+    /// scope, the table's sort and filters or `extra` (a pane's filters) changed.
+    pub fn refresh(&mut self, v: &CoreView, table: &TableState, extra: &Filters) {
         let stamp = (v.lib.rev(), v.collections.rev(), self.rev);
-        let (sort, filter) = (table.sort(), table.filter());
+        let sort = table.sort();
+        let filter = table.filter().map(|f| Expr::And(vec![f, extra.expr()]));
         if self
             .built_for
             .as_ref()
@@ -706,6 +720,7 @@ impl LibraryUi {
         v: &CoreView,
         media: &mut Media,
         table: &mut TableState,
+        extra: &Filters,
         out: &mut Vec<Command>,
     ) -> bool {
         // With buckets, All tracks shows which of their tracks are downloaded.
@@ -716,7 +731,7 @@ impl LibraryUi {
         if self.scope == Scope::Duplicates {
             table.offer_source();
         }
-        self.refresh(v, table);
+        self.refresh(v, table, extra);
         ui.horizontal(|ui| {
             ui.label(RichText::new(self.title(v)).strong());
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
@@ -841,8 +856,8 @@ impl LibraryUi {
                 }
             });
         }
-        self.refresh(v, table);
-        self.reveal_step(ui, table);
+        self.refresh(v, table, extra);
+        self.reveal_step(ui, table, extra, out);
         // Nothing in the library at all (tracks imported from another library count,
         // wherever their files are).
         if self.folders.is_empty() && !self.scanning && v.lib.tracks().is_empty() {
@@ -880,6 +895,7 @@ impl LibraryUi {
             scores: None,
             scroll_to: self.scroll_to.take(),
             show_selection: true,
+            extra,
         }
         .show(ui, v, media, out);
         self.shown = shown;

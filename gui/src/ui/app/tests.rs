@@ -4017,7 +4017,6 @@ fn the_camelot_wheel_filters_the_list() {
     use crate::core::history::RefSource;
     use crate::core::keys::{Camelot, key_name};
     use crate::core::view::Aside;
-    use crate::ui::panels::library::table::ColumnId;
     let mut h = start("camelot");
     let deck = h.state().prefs.decks()[0];
     let id = *ids(&h).first().unwrap();
@@ -4085,12 +4084,9 @@ fn the_camelot_wheel_filters_the_list() {
     click(&mut h, b, egui::Modifiers::CTRL);
     let keys = shown(&h);
     assert!(keys.iter().all(|x| *x == Some(a) || *x == Some(b)));
-    // The list shows All tracks.
-    let table = |h: &H| {
-        h.state().panels.library.tables.0[&crate::ui::panels::library::table::TableView::Library]
-            .clone()
-    };
-    assert_eq!(table(&h).keys(), [a, b].into());
+    // The pane's own keys, as a filter it hands the list (a chip over it).
+    let keys = |h: &H| h.state().panels.library.camelot.keys.clone();
+    assert_eq!(keys(&h), [a, b].into());
     render(&mut h, "camelot_picked");
     // A key no track is in: none shown.
     let none = Camelot {
@@ -4102,15 +4098,43 @@ fn the_camelot_wheel_filters_the_list() {
     // Clicked again alone: only it; then once more, no key filter.
     click(&mut h, a, egui::Modifiers::NONE);
     click(&mut h, a, egui::Modifiers::NONE);
-    assert!(table(&h).keys().is_empty());
+    assert!(keys(&h).is_empty());
     assert_eq!(shown(&h).len(), all);
+    // The chip clears its filter; closed, the pane filters nothing.
+    click(&mut h, a, egui::Modifiers::NONE);
+    let chip = format!("Key {}  x", key_name(a));
+    h.get_by_label(&chip).click();
+    steps(&mut h, 3);
+    assert!(keys(&h).is_empty(), "cleared from its chip");
+    click(&mut h, none, egui::Modifiers::NONE);
+    assert!(shown(&h).is_empty());
+    h.state_mut().dispatch(ViewCmd::Aside(None).into());
+    steps(&mut h, 3);
+    assert_eq!(shown(&h).len(), all, "closed: no filter");
+    h.state_mut()
+        .dispatch(ViewCmd::Aside(Some(Aside::Camelot)).into());
+    steps(&mut h, 3);
+    assert!(shown(&h).is_empty(), "open again: filtered again");
+    h.state_mut().panels.library.camelot.keys.clear();
+    steps(&mut h, 3);
 
     // BPM within ±5 % (the default): the playing track's range.
     h.get_by_label("BPM within").click();
     steps(&mut h, 3);
+    let bpm = |h: &H| -> Vec<String> {
+        h.state()
+            .panels
+            .library
+            .camelot
+            .filters()
+            .0
+            .into_iter()
+            .map(|f| f.label)
+            .collect()
+    };
     let want = h.state().panels.library.camelot.bpm_filter();
     assert!(want.is_some());
-    assert_eq!(table(&h).text_filter(ColumnId::Bpm), want.as_deref());
+    assert_eq!(bpm(&h), [format!("BPM {}", want.clone().unwrap())]);
     // A wider range (the box's, shared with Suggestions) widens the filter; too wide
     // is held to 25 %.
     h.state_mut().dispatch(ViewCmd::BpmRange(10.0).into());
@@ -4118,14 +4142,14 @@ fn the_camelot_wheel_filters_the_list() {
     assert_eq!(h.state().prefs.bpm_range, 10.0);
     let wider = h.state().panels.library.camelot.bpm_filter();
     assert_ne!(wider, want);
-    assert_eq!(table(&h).text_filter(ColumnId::Bpm), wider.as_deref());
+    assert_eq!(bpm(&h), [format!("BPM {}", wider.unwrap())]);
     h.state_mut().dispatch(ViewCmd::BpmRange(90.0).into());
     assert_eq!(h.state().prefs.bpm_range, 25.0);
     h.state_mut().dispatch(ViewCmd::BpmRange(5.0).into());
     steps(&mut h, 3);
     h.get_by_label("BPM within").click();
     steps(&mut h, 3);
-    assert_eq!(table(&h).text_filter(ColumnId::Bpm), None);
+    assert!(bpm(&h).is_empty());
 
     // Its own Master / A / B / Selected, as Suggestions has: B is empty...
     let wheel = |h: &H| h.state().panels.library.camelot.reference.map(|r| r.id);

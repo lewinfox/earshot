@@ -32,6 +32,7 @@ pub mod camelot;
 pub mod collections;
 pub mod drag;
 pub mod external;
+pub mod filters;
 pub mod suggest;
 pub mod table;
 pub mod tracks;
@@ -41,6 +42,7 @@ use egui::{RichText, Ui};
 use self::browser::{AllRow, LibraryUi, Scope};
 use self::collections::{CollectionsUi, TreeCtx};
 use self::external::{ExternalUi, Middle, NodeKey};
+use self::filters::Filters;
 use self::suggest::SuggestUi;
 use self::table::{TableView, Tables};
 use self::tracks::Media;
@@ -716,26 +718,15 @@ impl LibraryPane {
             });
     }
 
-    /// The Camelot pane, filtering the track list in the middle (another library's,
-    /// while one is shown there).
+    /// The Camelot pane. Its filters ([`camelot::CamelotUi::filters`]) go to the
+    /// track list in the middle (another library's, while one is shown there).
     pub fn camelot(&mut self, ui: &mut Ui, cx: &mut Cx) {
-        let view = match cx
-            .prefs
-            .layout()
-            .source
-            .and_then(|s| self.external.middle(s))
-        {
-            Some(Middle::Tracks) => TableView::External,
-            Some(Middle::Stick) => {
-                ui.label(
-                    RichText::new("No track list to filter").color(crate::ui::theme::THEME.muted),
-                );
-                return;
-            }
-            None => self.browser.view(&cx.core),
-        };
-        let table = self.tables.get_mut(view);
-        self.camelot.show(ui, &cx.core, table, cx.out);
+        let source = cx.prefs.layout().source;
+        if let Some(Middle::Stick) = source.and_then(|s| self.external.middle(s)) {
+            ui.label(RichText::new("No track list to filter").color(crate::ui::theme::THEME.muted));
+            return;
+        }
+        self.camelot.show(ui, &cx.core, cx.out);
     }
 
     /// The Camelot pane over the track list it filters, in one column (Prepare's
@@ -749,7 +740,8 @@ impl LibraryPane {
             |ui| self.camelot(ui, cx),
         );
         ui.separator();
-        self.middle(ui, cx);
+        let filters = self.camelot.filters();
+        self.middle(ui, cx, &filters);
     }
 
     /// A pane on the right, opened from its icon stack.
@@ -769,8 +761,9 @@ impl LibraryPane {
         }
     }
 
-    /// The middle: the track list (another library's, while one is picked there).
-    fn middle(&mut self, ui: &mut Ui, cx: &mut Cx) {
+    /// The middle: the track list (another library's, while one is picked there),
+    /// filtered by `extra` too (a pane's filters).
+    fn middle(&mut self, ui: &mut Ui, cx: &mut Cx, extra: &Filters) {
         match cx
             .prefs
             .layout()
@@ -782,7 +775,7 @@ impl LibraryPane {
                 let table = self.tables.get_mut(TableView::External);
                 if self
                     .external
-                    .list(ui, &cx.core, &mut self.media, table, cx.out)
+                    .list(ui, &cx.core, &mut self.media, table, extra, cx.out)
                 {
                     cx.send(ViewCmd::FocusPane(Pane::Library));
                 }
@@ -793,7 +786,7 @@ impl LibraryPane {
         let table = self.tables.get_mut(self.browser.view(&cx.core));
         if self
             .browser
-            .list(ui, &cx.core, &mut self.media, table, cx.out)
+            .list(ui, &cx.core, &mut self.media, table, extra, cx.out)
         {
             cx.send(ViewCmd::FocusPane(Pane::Library));
         }
@@ -846,6 +839,11 @@ impl LibraryPane {
             bottom: 8,
         });
         let share = |s: f32| s.min(PANE_MAX_SHARE);
+        // The Camelot pane, while it's open, filters the list.
+        let extra = match asides && layout.aside == Some(Aside::Camelot) {
+            true => self.camelot.filters(),
+            false => Filters::NONE,
+        };
         let id = ("library", cx.prefs.mode, asides);
         flex::root(ui, egui::Id::new(id), row(), |t| {
             flex::pane(t, leaf().w(stack_w), |ui| {
@@ -880,7 +878,7 @@ impl LibraryPane {
                 });
             }
             flex::pane(t, leaf().grow().min_w(TABLE_MIN_W), |ui| {
-                flex::boxed(ui, middle_frame, |ui| self.middle(ui, cx));
+                flex::boxed(ui, middle_frame, |ui| self.middle(ui, cx, &extra));
             });
             let panes = RightPanes {
                 items: &ASIDES,

@@ -1534,6 +1534,7 @@ impl EarshotApp {
                 }
             }
             ViewCmd::Aside(a) => self.prefs.layout_mut().aside = a,
+            ViewCmd::ClearFilter(f) => self.panels.library.camelot.clear(f),
             ViewCmd::CuesPane(open) => self.prefs.layout_mut().cues = open,
             ViewCmd::Tool(t) => self.prefs.layout_mut().tool = t,
             ViewCmd::ToggleModal(m) => {

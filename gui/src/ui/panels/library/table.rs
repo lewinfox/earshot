@@ -15,6 +15,7 @@ use egui_extras::{Column, TableBuilder};
 use serde::{Deserialize, Serialize};
 
 use super::drag::{self, DragPayload, Origin};
+use super::filters::Filters;
 use super::tracks::{Media, MenuAt, status_mark, title_cell, track_menu};
 use crate::core::command::Command;
 use crate::core::edit::{self, EditCmd};
@@ -25,6 +26,7 @@ use crate::core::selection::{Mods, Selection};
 use crate::core::sources::Source;
 use crate::core::suggest::Scored;
 use crate::core::track::{Status, Track, TrackId};
+use crate::core::view::ViewCmd;
 use crate::ui::panels::CoreView;
 use crate::ui::theme::{CUE_PALETTE, THEME, rgb};
 use crate::ui::util;
@@ -585,7 +587,7 @@ impl Filter {
     }
 
     /// As a query term on `field`.
-    fn expr(&self, field: Field) -> Result<Expr, query::ParseError> {
+    pub fn expr(&self, field: Field) -> Result<Expr, query::ParseError> {
         Ok(match self {
             Filter::Text(s) => {
                 let s = s.trim();
@@ -632,7 +634,7 @@ impl Filter {
     }
 
     /// For the chip above the table.
-    fn summary(&self) -> String {
+    pub fn summary(&self) -> String {
         match self {
             Filter::Text(s) => s.trim().to_string(),
             Filter::Status(set) => set
@@ -782,38 +784,6 @@ impl TableState {
         }
     }
 
-    /// The keys the Key column's [`Filter::Keys`] picks (empty: it hasn't one).
-    pub fn keys(&self) -> BTreeSet<Camelot> {
-        match self.filter_of(ColumnId::Key) {
-            Some(Filter::Keys(set)) => set.clone(),
-            _ => BTreeSet::new(),
-        }
-    }
-
-    /// Show only the rows in one of `keys` (none: stop filtering by key).
-    pub fn set_keys(&mut self, keys: BTreeSet<Camelot>) {
-        self.filters.retain(|(id, _)| *id != ColumnId::Key);
-        if !keys.is_empty() {
-            self.filters.push((ColumnId::Key, Filter::Keys(keys)));
-        }
-    }
-
-    /// What's typed in a column's filter, if anything.
-    pub fn text_filter(&self, c: ColumnId) -> Option<&str> {
-        match self.filter_of(c) {
-            Some(Filter::Text(s)) => Some(s.trim()),
-            _ => None,
-        }
-    }
-
-    /// Filter a column by text, as if typed in (`None`: stop filtering by it).
-    pub fn set_text_filter(&mut self, c: ColumnId, text: Option<String>) {
-        self.filters.retain(|(id, _)| *id != c);
-        if let Some(t) = text {
-            self.filters.push((c, Filter::Text(t)));
-        }
-    }
-
     /// The column's filter, made (empty, of the right kind) if it hasn't one.
     pub fn filter_mut(&mut self, c: ColumnId) -> &mut Filter {
         // Values or keys all let go of: the column's own kind again, to type in.
@@ -904,6 +874,9 @@ pub struct TrackTable<'a> {
     pub scroll_to: Option<usize>,
     /// Highlight the selected rows (the suggestions only do while focused).
     pub show_selection: bool,
+    /// Filters a pane beside it puts on the rows (already applied to them): shown
+    /// as chips with the table's own.
+    pub extra: &'a Filters,
 }
 
 /// What happened in the table this frame.
@@ -949,9 +922,10 @@ impl TrackTable<'_> {
             scores,
             scroll_to,
             show_selection,
+            extra,
         } = self;
         let mut res = TableOut::default();
-        res.changed |= filter_chips(ui, state);
+        res.changed |= filter_chips(ui, state, extra, out);
 
         // A solid scroll bar: it takes its own room inside the pane (a floating one
         // overlaps the pane's edge, where it fights a resize handle for the hover),
@@ -1401,10 +1375,10 @@ fn header_menu(ui: &mut Ui, c: ColumnId, s: &mut TableState, available: &[Column
     s.filters.retain(|(_, f)| !f.is_empty());
 }
 
-/// The filters in use, as chips over the table; clicking one clears it. True if
-/// one was cleared.
-fn filter_chips(ui: &mut Ui, s: &mut TableState) -> bool {
-    if !s.has_filters() {
+/// The filters in use, as chips over the table: its own, then those of the pane
+/// beside it. Clicking one clears it. True if one of the table's own was cleared.
+fn filter_chips(ui: &mut Ui, s: &mut TableState, extra: &Filters, out: &mut Vec<Command>) -> bool {
+    if !s.has_filters() && extra.is_empty() {
         return false;
     }
     let error = s.filter().err();
@@ -1422,6 +1396,16 @@ fn filter_chips(ui: &mut Ui, s: &mut TableState) -> bool {
                 .clicked()
             {
                 clear = Some(*c);
+            }
+        }
+        for c in &extra.0 {
+            let text = format!("{}  x", c.label);
+            if ui
+                .add(Pill::new(&text, Intent::Info))
+                .on_hover_text("Click to clear (or change it in its pane)")
+                .clicked()
+            {
+                out.push(ViewCmd::ClearFilter(c.owner).into());
             }
         }
         if let Some(e) = &error {
