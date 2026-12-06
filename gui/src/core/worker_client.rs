@@ -1143,6 +1143,16 @@ fn wrong_versions(expect: &[(String, u32)], analysers: &BTreeMap<String, u32>) -
 pub(crate) mod testing {
     use super::*;
 
+    /// The Python the stand-in workers run on: the system's (on Windows, `python` on
+    /// the PATH, as it's called there).
+    pub fn python() -> PathBuf {
+        PathBuf::from(if cfg!(windows) {
+            "python"
+        } else {
+            "/usr/bin/python3"
+        })
+    }
+
     /// A stand-in worker: answers hello (with protocol argv[1]), then runs jobs one at
     /// a time. A job whose wav is "hang" starts and never finishes; "fail" fails its
     /// grid analyser; "die" makes the process exit. With argv[2] = "beat", it sends
@@ -1267,7 +1277,7 @@ for line in sys.stdin:
             args.push("beat".into());
         }
         WorkerConfig {
-            program: PathBuf::from("/usr/bin/python3"),
+            program: python(),
             missing: String::new(),
             args,
             dir: std::env::temp_dir(),

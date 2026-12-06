@@ -88,6 +88,8 @@ fn unlock(_: usize, _: usize) {}
 mod tests {
     use super::*;
 
+    // Locking is Unix's (`mlock`); elsewhere it's never locked.
+    #[cfg(unix)]
     #[test]
     fn a_track_is_locked_while_held() {
         let audio = Arc::new(TrackAudio {

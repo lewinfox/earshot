@@ -2202,7 +2202,10 @@ mod tests {
         if std::env::var_os("EARSHOT_WRITE_DOCS").is_some() {
             std::fs::write(&path, &want).unwrap();
         }
-        let have = std::fs::read_to_string(&path).unwrap_or_default();
+        // (A Windows checkout may have turned its line ends into CRLF.)
+        let have = std::fs::read_to_string(&path)
+            .unwrap_or_default()
+            .replace("\r\n", "\n");
         assert!(
             have == want,
             "docs/commands.md is out of date: EARSHOT_WRITE_DOCS=1 cargo test commands_doc"

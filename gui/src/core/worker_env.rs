@@ -135,16 +135,15 @@ mod tests {
         }
         assert_eq!(bundle_root(&exe), Some(root.clone()));
 
-        let env = WorkerEnv::bundle(&root, Some("/usr/bin:/bin".into()));
+        let system = ["/usr/bin", "/bin"].map(PathBuf::from);
+        let env = WorkerEnv::bundle(&root, Some(std::env::join_paths(&system).unwrap()));
         let get = |k: &str| env.envs.iter().find(|(n, _)| n == k).unwrap().1.clone();
-        assert_eq!(
-            get("PATH"),
-            format!("{}:/usr/bin:/bin", root.join("bin").display())
-        );
+        let want = std::env::join_paths(std::iter::once(root.join("bin")).chain(system)).unwrap();
+        assert_eq!(get("PATH"), want.to_string_lossy());
         assert_eq!(get("PYTHONPATH"), root.join("worker").to_string_lossy());
         let missing = env.problem().unwrap();
         assert!(missing.contains("reinstall"), "{missing}");
-        std::fs::write(root.join("python/bin/python3"), "").unwrap();
+        std::fs::write(&env.python, "").unwrap();
         assert_eq!(env.problem(), None);
         std::fs::remove_dir_all(&root).unwrap();
     }
