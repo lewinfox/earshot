@@ -20,6 +20,8 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
+  # A warning fails the run, on every platform (code one platform leaves unused, too).
+  RUSTFLAGS: -D warnings
 
 jobs:
   rust:
@@ -54,6 +56,11 @@ jobs:
       - uses: ./.github/actions/build-deps
         with:
           save-cache: ${{ inputs.warm-cache }}
+
+      # Every target, as itself as well as under test: the tests alone don't see code
+      # only the tests use (dead in the app itself).
+      - name: Check for warnings
+        run: cargo check --workspace --all-targets --locked
 
       - name: Test
         if: ${{ !inputs.warm-cache }}
