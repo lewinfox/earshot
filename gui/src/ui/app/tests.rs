@@ -1923,6 +1923,26 @@ fn related_tracks_and_a_bigger_library() {
     h.state_mut().dispatch(cmd("ui_library_maximize_toggle"));
     steps(&mut h, 10);
     assert_eq!(decks(&h), 2, "the decks stay (the waveforms go)");
+    assert!(!h.state().shell.waves);
+}
+
+/// The waveforms hidden in Perform (Space) still show in Prepare, where Space plays
+/// and nothing could bring them back; and are hidden again back in Perform.
+#[test]
+fn prepare_always_shows_the_waveforms() {
+    let mut h = start("prepare-waves");
+    h.state_mut()
+        .dispatch(ViewCmd::ToggleLibraryMaximized.into());
+    steps(&mut h, 3);
+    assert!(!h.state().shell.waves);
+    h.state_mut()
+        .dispatch(ViewCmd::SetMode(Mode::Prepare).into());
+    steps(&mut h, 3);
+    assert!(h.state().shell.waves, "Prepare shows them");
+    h.state_mut()
+        .dispatch(ViewCmd::SetMode(Mode::Perform).into());
+    steps(&mut h, 3);
+    assert!(!h.state().shell.waves, "Perform keeps them hidden");
 }
 
 /// "Add to Flow ▸ <Flow>" in the track menu adds a card that follows nothing.
