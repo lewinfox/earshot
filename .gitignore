@@ -2,3 +2,6 @@
 scratchpad/*
 .claude/worktrees/
 packaging/.cache/
+
+# Old experiments, kept locally only (in git history before this).
+/research/
