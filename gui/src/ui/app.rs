@@ -1628,8 +1628,8 @@ impl EarshotApp {
     }
 
     /// Suggestions after the source's reference: a deck's track at its actual tempo
-    /// and key (in Prepare, the player's while it plays), or the focused list's
-    /// selected track.
+    /// and key (Master: in the Flow editor, its selected card first), or the focused
+    /// list's selected track.
     fn refresh_suggestions(&mut self) {
         let decks = self.decks_now();
         let (lib, flow) = (&mut self.panels.library, &self.panels.flow);
@@ -1653,8 +1653,14 @@ impl EarshotApp {
             sources: &self.sources,
             bpm_range: self.prefs.bpm_range / 100.0,
         };
-        lib.suggest.refresh(&view, &decks, selected);
-        lib.camelot.refresh(&view, &decks, selected);
+        // In the Flow editor, its selected card is Master.
+        let card = self
+            .prefs
+            .flow_tab()
+            .then(|| flow.selected_track())
+            .flatten();
+        lib.suggest.refresh(&view, &decks, selected, card);
+        lib.camelot.refresh(&view, &decks, selected, card);
     }
 
     /// Draw the window, collecting what it asks for.

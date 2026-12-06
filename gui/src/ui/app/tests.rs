@@ -3330,7 +3330,7 @@ fn every_view_fits_every_window() {
                         .collect();
                     assert!(boxes.len() > 20, "{what}: nothing drawn?");
                     // Past the right edge: nothing scrolls sideways but the tables,
-                    // whose cells aren't widgets.
+                    // which draw no cells outside their pane.
                     let px = h.ctx.pixels_per_point();
                     let past: Vec<_> = boxes
                         .iter()

@@ -266,3 +266,52 @@ fn card_text_is_laid_out_for_the_zoom() {
     let k = size(&h) / before;
     assert!(k > 1.3, "laid out at {k}× when zoomed in");
 }
+
+/// The "+" suggestions come nine at a time: › pages on to the next nine, ‹ back.
+#[test]
+fn the_plus_suggestions_page_through_nine_at_a_time() {
+    let mut h = flow_tab("flow-pages");
+    with_cards(&mut h, 1);
+    // A library of the card's track and 25 that all mix with it.
+    let start = h.state().panels.flow.graph().nodes[0].track;
+    let track = |id: i64, title: &str| {
+        let mut t = crate::core::track::lib_track(id, title, "x");
+        t.key = Some("8A".into());
+        t.tag_bpm = Some(124.0);
+        t
+    };
+    let picks = (0..25).map(|i| track(1000 + i, &format!("Pick {i:02}")));
+    let tracks = std::iter::once(track(start, "Start"))
+        .chain(picks)
+        .collect();
+    h.state_mut().index.replace(tracks);
+    h.state_mut().flow().open_first_suggestions();
+    steps(&mut h, 3);
+    let shown = |h: &H| -> Vec<String> {
+        (0..25)
+            .map(|i| format!("Pick {i:02}"))
+            .filter(|t| h.query_by_label(t).is_some())
+            .collect()
+    };
+
+    render(&mut h, "flow-pages");
+    let first = shown(&h);
+    assert_eq!(first.len(), 9, "{first:?}");
+    assert!(h.query_by_label("Page 1").is_some());
+    h.get_by_label("›").click();
+    steps(&mut h, 3);
+    let second = shown(&h);
+    assert_eq!(second.len(), 9, "{second:?}");
+    assert!(second.iter().all(|t| !first.contains(t)), "the next nine");
+    h.get_by_label("›").click();
+    steps(&mut h, 3);
+    assert_eq!(shown(&h).len(), 7, "the last seven");
+    assert!(h.query_by_label("Page 3").is_some());
+    // No page after the last.
+    h.get_by_label("›").click();
+    steps(&mut h, 3);
+    assert!(h.query_by_label("Page 3").is_some());
+    h.get_by_label("‹").click();
+    steps(&mut h, 3);
+    assert_eq!(shown(&h), second, "back a page");
+}

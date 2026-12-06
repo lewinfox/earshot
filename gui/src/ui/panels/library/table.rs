@@ -1070,6 +1070,11 @@ impl TrackTable<'_> {
                             let stream = t.stream.is_some();
                             for &(c, _) in &shown {
                                 row.col(|ui| {
+                                    // Scrolled out of the pane sideways: nothing to
+                                    // draw (nor a widget where it can't be seen).
+                                    if !ui.is_rect_visible(ui.max_rect()) {
+                                        return;
+                                    }
                                     if stream {
                                         ui.multiply_opacity(STREAM_OPACITY);
                                     }

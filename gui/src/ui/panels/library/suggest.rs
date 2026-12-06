@@ -92,8 +92,17 @@ impl SuggestUi {
     /// and Prepare's player, or `selected`) or the library changed. A tempo change
     /// alone waits until the tempo has held still for a moment, rather than
     /// re-ranking on every step of a fader sweep.
-    pub fn refresh(&mut self, v: &CoreView, decks: &[DeckNow], selected: Option<TrackId>) {
-        let Some(r) = v.history.reference(v.lib, self.source, decks, selected) else {
+    pub fn refresh(
+        &mut self,
+        v: &CoreView,
+        decks: &[DeckNow],
+        selected: Option<TrackId>,
+        flow_card: Option<TrackId>,
+    ) {
+        let Some(r) = v
+            .history
+            .reference(v.lib, self.source, decks, selected, flow_card)
+        else {
             self.reference = None;
             self.list.clear();
             self.computed_for = None;
@@ -277,10 +286,11 @@ pub fn source_picker(ui: &mut Ui, source: &mut RefSource, decks: usize) {
     if matches!(*source, RefSource::Deck(d) if d >= decks) {
         *source = RefSource::Master;
     }
-    let mut sources = vec![
-        Seg::new(RefSource::Master, "Master")
-            .tip("Whichever deck is playing (in Prepare, the player while it plays)"),
-    ];
+    let mut sources = vec![Seg::new(RefSource::Master, "Master").tip(
+        "In the Flow editor, the selected card. Otherwise the deck playing; with \
+         none playing, the last one played (paused); with none played yet, the \
+         last one loaded",
+    )];
     // One per deck shown: A and B, or A to D.
     for (d, (name, tip)) in DECK_SOURCES.iter().enumerate().take(decks) {
         sources.push(Seg::new(RefSource::Deck(d), name).tip(tip));
@@ -318,7 +328,7 @@ pub fn range_drag(ui: &mut Ui, range: f64) -> Option<f64> {
 /// What a pane says when its source has no track.
 pub fn nothing(source: RefSource) -> String {
     match source {
-        RefSource::Master => "Nothing is playing".to_string(),
+        RefSource::Master => "Nothing is loaded".to_string(),
         RefSource::Deck(d) => format!("Nothing on deck {}", letter(d)),
         RefSource::Selected => "Select a track in the library".to_string(),
     }

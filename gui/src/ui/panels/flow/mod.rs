@@ -77,6 +77,9 @@ struct PickStamp {
     exclude: HashSet<TrackId>,
     /// The BPM range, in thousandths.
     range: i64,
+    /// How many were asked for: up to the page shown, and one more (so there's a
+    /// next page).
+    n: usize,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -117,6 +120,8 @@ pub struct FlowUi {
     /// Suggestions for the open "+" popup, and what they were computed for.
     picks: Vec<Scored>,
     picks_for: Option<PickStamp>,
+    /// The page of them shown, for the card the popup is open on (`None`: the first).
+    page: Option<(NodeId, usize)>,
     /// A link being dragged: from this card, starting at its out ("+") or in port.
     linking: Option<(NodeId, Port)>,
     /// The card clicked on last; Delete or Backspace removes it.
@@ -140,6 +145,7 @@ impl Default for FlowUi {
             focus_search: false,
             picks: vec![],
             picks_for: None,
+            page: None,
             linking: None,
             selected: None,
             moving: None,

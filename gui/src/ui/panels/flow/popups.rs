@@ -1,10 +1,13 @@
-//! The canvas's popups: the "+" suggestions beside a card (nine tiles, with Drop /
-//! Hold / Build), and "Add track", a library search for a starting card.
+//! The canvas's popups: the "+" suggestions beside a card (nine tiles a page, with
+//! Drop / Hold / Build), and "Add track", a library search for a starting card.
 
 use egui::{Align, Align2, Pos2, Rect, RichText, Sense, Stroke, Ui, UiBuilder, vec2};
 
 use super::cards::{art, chips_row};
 use super::{FlowUi, POP_W, PickStamp, Pop};
+
+/// The "+" suggestions' tiles on a page: three rows of three.
+const PAGE: usize = 9;
 use crate::core::collections::{GraphOp, NodeId};
 use crate::core::history::RefTrack;
 use crate::core::query;
@@ -35,8 +38,11 @@ impl FlowUi {
                 let (track, node) = (n.track, n.id);
                 self.suggest_pop(ui, canvas, at, node, track, v, media);
             }
-            Some(Pop::Search(at)) => self.search_pop(ui, canvas, at, v),
-            None => {}
+            Some(Pop::Search(at)) => {
+                self.page = None;
+                self.search_pop(ui, canvas, at, v);
+            }
+            None => self.page = None,
         }
     }
 
@@ -52,6 +58,10 @@ impl FlowUi {
         media: &Media,
     ) {
         let Some(t) = v.lib.get(track) else { return };
+        let mut page = match self.page {
+            Some((n, p)) if n == node => p,
+            _ => 0,
+        };
         let stamp = PickStamp {
             track,
             direction: self.direction,
@@ -59,6 +69,7 @@ impl FlowUi {
             history: v.history.rev(),
             exclude: self.graph.tracks(),
             range: (v.bpm_range * 1000.0).round() as i64,
+            n: (page + 1) * PAGE + 1,
         };
         if self.picks_for.as_ref() != Some(&stamp) {
             // Tracks already in the Flow are left out; tracks played this session
@@ -68,7 +79,7 @@ impl FlowUi {
                 &RefTrack::of(t),
                 self.direction,
                 &stamp.exclude,
-                9,
+                stamp.n,
                 false,
                 v.bpm_range,
             );
@@ -87,6 +98,7 @@ impl FlowUi {
                     ui.horizontal(|ui| {
                         if let Some(d) = segmented(ui, self.direction, &directions()) {
                             self.direction = d;
+                            page = 0;
                         }
                         ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                             if ui.add(Button::subtle("Close")).clicked() {
@@ -104,7 +116,8 @@ impl FlowUi {
                         );
                     }
                     let w = (POP_W - 2.0 * 6.0) / 3.0;
-                    for row in self.picks.chunks(3) {
+                    let shown = self.picks.iter().skip(page * PAGE).take(PAGE);
+                    for row in shown.collect::<Vec<_>>().chunks(3) {
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 6.0;
                             for s in row {
@@ -117,8 +130,30 @@ impl FlowUi {
                             }
                         });
                     }
+                    let more = self.picks.len() > (page + 1) * PAGE;
+                    if page > 0 || more {
+                        ui.add_space(2.0);
+                        ui.horizontal(|ui| {
+                            let prev = ui
+                                .add_enabled(page > 0, Button::subtle("‹"))
+                                .on_hover_text("The nine before");
+                            if prev.clicked() {
+                                page -= 1;
+                            }
+                            ui.label(
+                                RichText::new(format!("Page {}", page + 1)).color(THEME.muted),
+                            );
+                            let next = ui
+                                .add_enabled(more, Button::subtle("›"))
+                                .on_hover_text("The next nine");
+                            if next.clicked() {
+                                page += 1;
+                            }
+                        });
+                    }
                 });
             });
+        self.page = Some((node, page));
         if let Some(track) = picked {
             self.edit(GraphOp::AddChild {
                 parent: node,

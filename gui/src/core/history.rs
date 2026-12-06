@@ -28,7 +28,9 @@ pub struct DeckNow {
 /// Where the suggestions' reference track comes from.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum RefSource {
-    /// Whichever deck is playing (the one started most recently, if both are).
+    /// The deck playing (the one started most recently, if more are); with none
+    /// playing, the loaded track played most recently (a paused deck); with none of
+    /// those played yet, the track loaded most recently.
     #[default]
     Master,
     /// What's loaded on a deck, playing or not.
@@ -104,13 +106,22 @@ struct DeckPlay {
     counted: bool,
 }
 
+/// What a deck holds, for [`RefSource::Master`]: when its track went on, and when
+/// that track last started playing.
+#[derive(Clone, Copy, Debug, Default)]
+struct Seat {
+    track: Option<TrackId>,
+    loaded: Option<Instant>,
+    started: Option<Instant>,
+}
+
 #[derive(Default)]
 pub struct History {
     played: HashSet<TrackId>,
     /// In the order they counted as played.
     history: Vec<TrackId>,
-    /// The deck that most recently started playing (the live reference).
-    last_started: Option<usize>,
+    /// Each deck's track: when it was loaded and last started.
+    seats: Vec<Seat>,
     /// Each deck's play under way.
     playing: Vec<Option<DeckPlay>>,
     rev: u64,
@@ -141,8 +152,17 @@ impl History {
     /// before).
     pub fn tick(&mut self, now: Instant, decks: &[DeckNow]) -> Vec<PlayEvent> {
         self.playing.resize(decks.len(), None);
+        self.seats.resize(decks.len(), Seat::default());
         let mut events = vec![];
         for (d, deck) in decks.iter().enumerate() {
+            let seat = &mut self.seats[d];
+            if seat.track != deck.track {
+                *seat = Seat {
+                    track: deck.track,
+                    loaded: deck.track.map(|_| now),
+                    started: None,
+                };
+            }
             // Stopped, or another track on it: that play is over.
             if let Some(p) = self.playing[d]
                 && (!deck.playing || p.track != deck.track)
@@ -155,8 +175,9 @@ impl History {
             if !deck.playing {
                 continue;
             }
+            let seat = &mut self.seats[d];
             let p = self.playing[d].get_or_insert_with(|| {
-                self.last_started = Some(d);
+                seat.started = Some(now);
                 DeckPlay {
                     since: now,
                     track: deck.track,
@@ -181,13 +202,16 @@ impl History {
     }
 
     /// The reference track `source` asks for: a deck's track at its actual tempo and
-    /// key, or `selected` as it is in the library.
+    /// key, or `selected` as it is in the library. `flow_card`: the card selected in
+    /// the Flow editor while it's on screen, which is Master before any deck (the
+    /// Flow is about how its tracks follow each other, not what's playing).
     pub fn reference(
         &self,
         lib: &LibraryIndex,
         source: RefSource,
         decks: &[DeckNow],
         selected: Option<TrackId>,
+        flow_card: Option<TrackId>,
     ) -> Option<RefTrack> {
         let as_ref = |deck: &DeckNow, d: usize| {
             let t = lib.get(deck.track?)?;
@@ -201,12 +225,18 @@ impl History {
         };
         let on_deck = |d: usize| as_ref(decks.get(d)?, d);
         match source {
-            RefSource::Master => self
-                .last_started
-                .into_iter()
-                .chain(0..decks.len())
-                .filter_map(on_deck)
-                .find(|r| r.playing),
+            // Playing first, then by when it last started, then by when it was
+            // loaded (on a tie, the first deck).
+            RefSource::Master if flow_card.is_some() => lib.get(flow_card?).map(RefTrack::of),
+            RefSource::Master => (0..decks.len())
+                .rev()
+                .filter_map(|d| {
+                    let r = on_deck(d)?;
+                    let s = self.seats.get(d).copied().unwrap_or_default();
+                    Some(((r.playing, s.started, s.loaded), r))
+                })
+                .max_by_key(|(k, _)| *k)
+                .map(|(_, r)| r),
             RefSource::Deck(d) => on_deck(d),
             RefSource::Selected => lib.get(selected?).map(RefTrack::of),
         }
@@ -280,7 +310,6 @@ mod tests {
         let mut s = History::default();
         let t0 = Instant::now();
         assert!(s.tick(t0, &[deck(1, true), deck(2, false)]).is_empty());
-        assert_eq!(s.last_started, Some(0));
         assert!(
             s.tick(
                 t0 + Duration::from_secs(29),
@@ -296,7 +325,6 @@ mod tests {
                 since: t0
             }]
         );
-        assert_eq!(s.last_started, Some(1));
         assert!(s.was_played(1) && !s.was_played(2));
         // Once only.
         assert!(
@@ -346,32 +374,85 @@ mod tests {
         assert_eq!(s.history, vec![1, 2]);
     }
 
+    /// Master: the deck playing (the latest started); with none playing, the loaded
+    /// track that played last (paused); with none played, the latest loaded.
+    #[test]
+    fn master_is_playing_then_paused_then_loaded() {
+        let ix = lib();
+        let mut s = History::default();
+        let master = |s: &History, decks: &[DeckNow]| {
+            s.reference(&ix, RefSource::Master, decks, None, None)
+                .map(|r| r.id)
+        };
+        let t0 = Instant::now();
+        let at = |secs: u64| t0 + Duration::from_secs(secs);
+        // Loaded, none played: the one loaded last.
+        s.tick(
+            at(0),
+            &[
+                deck(1, false),
+                DeckNow {
+                    track: None,
+                    ..deck(1, false)
+                },
+            ],
+        );
+        s.tick(at(1), &[deck(1, false), deck(2, false)]);
+        assert_eq!(master(&s, &[deck(1, false), deck(2, false)]), Some(2));
+        // Deck A plays: it. Then B too: B, started last.
+        s.tick(at(2), &[deck(1, true), deck(2, false)]);
+        assert_eq!(master(&s, &[deck(1, true), deck(2, false)]), Some(1));
+        s.tick(at(3), &[deck(1, true), deck(2, true)]);
+        assert_eq!(master(&s, &[deck(1, true), deck(2, true)]), Some(2));
+        // B paused: A, still playing.
+        s.tick(at(4), &[deck(1, true), deck(2, false)]);
+        assert_eq!(master(&s, &[deck(1, true), deck(2, false)]), Some(1));
+        // Both paused: B, which started last.
+        s.tick(at(5), &[deck(1, false), deck(2, false)]);
+        assert_eq!(master(&s, &[deck(1, false), deck(2, false)]), Some(2));
+        // A new track on B, not played yet: A's paused track has played.
+        s.tick(at(6), &[deck(1, false), deck(3, false)]);
+        assert_eq!(master(&s, &[deck(1, false), deck(3, false)]), Some(1));
+    }
+
     #[test]
     fn the_reference_follows_the_source() {
         let ix = lib();
         let mut s = History::default();
         let decks = [deck(1, false), deck(3, true)];
         s.tick(Instant::now(), &decks);
-        let master = s.reference(&ix, RefSource::Master, &decks, None).unwrap();
+        let master = s
+            .reference(&ix, RefSource::Master, &decks, None, None)
+            .unwrap();
         assert_eq!(
             (master.id, master.deck, master.bpm),
             (3, Some(1), Some(126.0))
         );
-        let a = s.reference(&ix, RefSource::Deck(0), &decks, None).unwrap();
+        let a = s
+            .reference(&ix, RefSource::Deck(0), &decks, None, None)
+            .unwrap();
         assert_eq!((a.id, a.playing), (1, false));
         let sel = s
-            .reference(&ix, RefSource::Selected, &decks, Some(2))
+            .reference(&ix, RefSource::Selected, &decks, Some(2), None)
             .unwrap();
         assert_eq!((sel.id, sel.deck, sel.bpm), (2, None, Some(124.0)));
         assert!(
-            s.reference(&ix, RefSource::Selected, &decks, None)
+            s.reference(&ix, RefSource::Selected, &decks, None, None)
                 .is_none()
         );
-        // Nothing playing: no master.
-        let idle = [deck(1, false), deck(3, false)];
+        // The selected Flow card comes before the decks.
+        let card = s
+            .reference(&ix, RefSource::Master, &decks, None, Some(2))
+            .unwrap();
+        assert_eq!((card.id, card.deck), (2, None));
+        // Nothing loaded: no master.
+        let empty = [DeckNow {
+            track: None,
+            ..deck(1, false)
+        }];
         assert!(
             History::default()
-                .reference(&ix, RefSource::Master, &idle, None)
+                .reference(&ix, RefSource::Master, &empty, None, None)
                 .is_none()
         );
         // Pitched up a semitone without keylock: the key moves.
@@ -379,7 +460,9 @@ mod tests {
             key_speed: 2f64.powf(1.0 / 12.0),
             ..deck(1, true)
         }];
-        let r = s.reference(&ix, RefSource::Deck(0), &up, None).unwrap();
+        let r = s
+            .reference(&ix, RefSource::Deck(0), &up, None, None)
+            .unwrap();
         assert_eq!(r.key, parse_key("3A"));
     }
 

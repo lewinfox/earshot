@@ -73,8 +73,16 @@ impl CamelotUi {
 impl CamelotUi {
     /// The reference, as `source` picks it from the decks and Prepare's player, or
     /// `selected`.
-    pub fn refresh(&mut self, v: &CoreView, decks: &[DeckNow], selected: Option<TrackId>) {
-        self.reference = v.history.reference(v.lib, self.source, decks, selected);
+    pub fn refresh(
+        &mut self,
+        v: &CoreView,
+        decks: &[DeckNow],
+        selected: Option<TrackId>,
+        flow_card: Option<TrackId>,
+    ) {
+        self.reference = v
+            .history
+            .reference(v.lib, self.source, decks, selected, flow_card);
         self.range = v.bpm_range;
     }
 
