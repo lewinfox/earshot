@@ -11,6 +11,7 @@ pub mod layout;
 pub mod modals;
 pub mod panels;
 pub mod prefs;
+pub mod scene_text;
 pub mod theme;
 pub mod util;
 pub mod views;

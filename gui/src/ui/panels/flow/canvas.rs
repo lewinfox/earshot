@@ -14,6 +14,7 @@ use crate::core::outside::is_outside;
 use crate::ui::panels::library::drag::{self, DragPayload, Origin};
 use crate::ui::panels::library::tracks::Media;
 use crate::ui::panels::{CoreView, PreviewState};
+use crate::ui::scene_text;
 use crate::ui::theme::THEME;
 
 impl FlowUi {
@@ -71,7 +72,10 @@ impl FlowUi {
                     .layer_transform_to_global(ui.layer_id())
                     .unwrap_or_default();
                 let at = pointer.map(|p| self.to_screen.inverse() * p);
+                let drawn = scene_text::mark(ui);
                 link_target = self.draw(ui, v, media, preview, at, &mut acts, out);
+                // The text, laid out again for the zoom: sharp at any zoom.
+                scene_text::sharpen(ui.ctx(), drawn, self.to_screen.scaling);
             })
             .response;
         self.camera.set(view);

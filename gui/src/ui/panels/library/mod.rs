@@ -738,6 +738,20 @@ impl LibraryPane {
         self.camelot.show(ui, &cx.core, table, cx.out);
     }
 
+    /// The Camelot pane over the track list it filters, in one column (Prepare's
+    /// Flow tab, where the two share a tab): the wheel takes up to half the height.
+    pub fn camelot_over_list(&mut self, ui: &mut Ui, cx: &mut Cx) {
+        let w = ui.available_width();
+        let h = (ui.available_height() / 2.0).max(200.0);
+        ui.allocate_ui_with_layout(
+            egui::vec2(w, h),
+            egui::Layout::top_down(egui::Align::Min),
+            |ui| self.camelot(ui, cx),
+        );
+        ui.separator();
+        self.middle(ui, cx);
+    }
+
     /// A pane on the right, opened from its icon stack.
     fn aside(&mut self, ui: &mut Ui, aside: Aside, cx: &mut Cx) {
         match aside {

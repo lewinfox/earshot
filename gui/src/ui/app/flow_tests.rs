@@ -73,6 +73,8 @@ fn the_title_renames_the_flow_as_it_is_typed() {
             .get(id)
             .is_some_and(|c| c.name == "Untitled Flow Night")
     });
+    // On the left pane's library tab.
+    h.state_mut().dispatch(ViewCmd::Aside(None).into());
     h.state_mut()
         .dispatch(ViewCmd::Source(Some(crate::core::view::Source::Flows)).into());
     steps(&mut h, 3);
@@ -156,19 +158,39 @@ fn dropping_tracks_on_the_canvas_adds_a_card_each() {
 }
 
 #[test]
-fn the_suggestions_pane_opens_and_closes_from_its_icon() {
+fn the_left_pane_switches_between_library_and_suggestions() {
+    use crate::core::view::Aside;
     let mut h = flow_tab("flow-suggest");
     with_cards(&mut h, 1);
-    let tip = "Suggestions: what could follow the selected card";
-    assert!(h.query_by_label("After").is_some(), "open at first");
-    h.get_by_label(tip).click();
+    assert!(h.query_by_label("After").is_some(), "suggestions at first");
+    render(&mut h, "flow-suggestions");
+    h.get_by_label("Library").click();
     steps(&mut h, 20);
     assert_eq!(h.state().prefs.prepare.aside, None);
-    assert!(h.query_by_label("After").is_none(), "closed");
-    h.get_by_label(tip).click();
+    assert!(h.query_by_label("After").is_none(), "the library instead");
+    render(&mut h, "flow-library");
+    assert_eq!(h.state().panels.library.focused_pane, Pane::Library);
+    h.get_by_label("Suggestions").click();
     steps(&mut h, 20);
-    assert!(h.state().prefs.prepare.aside.is_some());
-    assert!(h.query_by_label("After").is_some(), "open again");
+    assert_eq!(h.state().prefs.prepare.aside, Some(Aside::Suggestions));
+    assert!(h.query_by_label("After").is_some(), "suggestions again");
+    assert_eq!(h.state().panels.library.focused_pane, Pane::Suggest);
+    h.get_by_label("Camelot").click();
+    steps(&mut h, 20);
+    assert_eq!(h.state().prefs.prepare.aside, Some(Aside::Camelot));
+    assert!(
+        h.state().panels.library.camelot.wheel.is_some(),
+        "the wheel"
+    );
+    assert_eq!(h.state().panels.library.focused_pane, Pane::Library);
+    render(&mut h, "flow-camelot");
+    h.get_by_label("Suggestions").click();
+    steps(&mut h, 20);
+    // Stepping back out of the suggestions with the knob goes to the library's tab.
+    h.state_mut().dispatch(ViewCmd::PaneStep(-1).into());
+    steps(&mut h, 20);
+    assert_eq!(h.state().prefs.prepare.aside, None);
+    assert_eq!(h.state().panels.library.focused_pane, Pane::Library);
 }
 
 #[test]
@@ -203,4 +225,44 @@ fn the_open_flow_and_its_view_come_back_from_the_database() {
     let flow = &h.state().panels.flow;
     assert_eq!(flow.graph().nodes.len(), 2);
     assert_eq!(flow.view(), kept);
+}
+
+/// Zoomed in, a card's text is laid out at the size it's shown at (not drawn at 1:1
+/// and stretched by the canvas's zoom, which blurs it).
+#[test]
+fn card_text_is_laid_out_for_the_zoom() {
+    let mut h = flow_tab("flow-zoom");
+    with_cards(&mut h, 1);
+    let track = h.state().panels.flow.graph().nodes[0].track;
+    let title = h.state().index.get(track).unwrap().title.clone();
+    // The title's font size as drawn this frame.
+    let size = |h: &H| {
+        h.output()
+            .shapes
+            .iter()
+            .find_map(|c| match &c.shape {
+                egui::Shape::Text(t) if t.galley.job.text == title => {
+                    Some(t.galley.job.sections[0].format.font_id.size)
+                }
+                _ => None,
+            })
+            .expect("the title is drawn")
+    };
+    let node = h.state().panels.flow.graph().nodes[0].id;
+    let before_at = h.state().panels.flow.card_on_screen(node).unwrap();
+    let before = size(&h);
+    render(&mut h, "flow-unzoomed");
+    for _ in 0..10 {
+        h.hover_at(before_at);
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: vec2(0.0, 300.0),
+            modifiers: Default::default(),
+        });
+        steps(&mut h, 2);
+    }
+    steps(&mut h, 5);
+    render(&mut h, "flow-zoomed");
+    let k = size(&h) / before;
+    assert!(k > 1.3, "laid out at {k}× when zoomed in");
 }

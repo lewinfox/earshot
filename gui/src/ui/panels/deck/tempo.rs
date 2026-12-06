@@ -41,12 +41,7 @@ fn tempo_fader(range: TempoRange) -> (&'static Range, &'static [(f64, &'static s
 
 impl DeckUi {
     /// The tempo fader, its nudge buttons and its range, `height` tall in all.
-    pub(super) fn tempo(
-        &mut self,
-        ui: &mut Ui,
-        out: &mut Vec<Command>,
-        height: f32,
-    ) {
+    pub(super) fn tempo(&mut self, ui: &mut Ui, out: &mut Vec<Command>, height: f32) {
         let s = self.state;
         ui.vertical(|ui| {
             ui.set_width(TEMPO_W);
