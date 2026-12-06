@@ -283,7 +283,10 @@ impl Status {
 pub(crate) fn lib_track(id: TrackId, title: &str, artist: &str) -> LibTrack {
     LibTrack {
         id,
-        path: format!("/music/{title}.mp3"),
+        path: std::path::Path::new("music")
+            .join(format!("{title}.mp3"))
+            .to_string_lossy()
+            .into_owned(),
         title: title.into(),
         artist: artist.into(),
         album: String::new(),

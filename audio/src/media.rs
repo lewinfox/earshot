@@ -243,8 +243,9 @@ mod tests {
     #[test]
     fn stored_form_round_trips_and_tells_urls_from_paths() {
         for l in [
-            Location::File("/music/a b/Song.MP3".into()),
-            Location::File("relative/odd://name.flac".into()),
+            Location::File(Path::new("music").join("a b").join("Song.MP3")),
+            // A file whose name looks like a URL's start is still a file.
+            Location::File(Path::new("relative").join("odd://name.flac")),
             Location::Url("s3://bucket/house/track.flac".into()),
             Location::Url("https://example.com/x/y.m4a?sig=1".into()),
         ] {
@@ -255,7 +256,10 @@ mod tests {
             (u.file_name().as_str(), u.extension()),
             ("y.M4A", Some("m4a".into()))
         );
-        assert_eq!(Location::File("/m/.hidden".into()).extension(), None);
+        assert_eq!(
+            Location::File(Path::new("m").join(".hidden")).extension(),
+            None
+        );
         let o = Location::Url("s3://bucket/a/Track #3 (why?).FLAC".into());
         assert_eq!(
             (o.file_name().as_str(), o.extension()),

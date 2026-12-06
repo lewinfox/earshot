@@ -1861,18 +1861,22 @@ mod tests {
     #[test]
     fn the_source_column_names_the_sources_a_tracks_copies_are_in() {
         use crate::core::sources::{SourceConfig, SourceKind};
-        let source = |id, kind, name: &str, loc: &str| Source {
+        use std::path::{Path, PathBuf};
+        let source = |id, kind, name: &str, loc: PathBuf| Source {
             id,
             kind,
             name: name.into(),
-            location: Some(loc.into()),
+            location: Some(loc),
             config: SourceConfig::default(),
             enabled: true,
         };
+        let home = Path::new("home").join("me");
+        let music = home.join("Music");
         let sources = [
-            source(1, SourceKind::Folder, "Music", "/home/me/Music"),
-            source(2, SourceKind::Folder, "House", "/home/me/Music/House/"),
-            source(3, SourceKind::S3, "Cloud", "s3://tunes/dj"),
+            source(1, SourceKind::Folder, "Music", music.clone()),
+            // (With a separator at the end: `join("")` puts one there.)
+            source(2, SourceKind::Folder, "House", music.join("House").join("")),
+            source(3, SourceKind::S3, "Cloud", "s3://tunes/dj".into()),
         ];
         let track = |path: &str, remote: Option<&str>| {
             let mut t = Track::new(crate::core::track::lib_track(1, "t", "a"));
@@ -1880,19 +1884,21 @@ mod tests {
             t.remote = remote.map(Into::into);
             t
         };
+        let local = |p: PathBuf| track(&p.to_string_lossy(), None);
         let text = |t: &Track| source_text(t, &sources);
-        assert_eq!(text(&track("/home/me/Music/a.mp3", None)), "Music");
+        assert_eq!(text(&local(music.join("a.mp3"))), "Music");
         // The innermost source.
-        assert_eq!(text(&track("/home/me/Music/House/b.mp3", None)), "House");
+        assert_eq!(text(&local(music.join("House").join("b.mp3"))), "House");
         // Not a prefix of a name.
+        let musical = home.join("Musical");
         assert_eq!(
-            text(&track("/home/me/Musical/c.mp3", None)),
-            "/home/me/Musical"
+            text(&local(musical.join("c.mp3"))),
+            musical.to_string_lossy()
         );
         let url = "s3://tunes/dj/d.mp3";
         assert_eq!(text(&track(url, Some(url))), "Cloud");
         assert_eq!(
-            text(&track("/home/me/Music/d.mp3", Some(url))),
+            text(&track(&music.join("d.mp3").to_string_lossy(), Some(url))),
             "Music + Cloud"
         );
         let other = "s3://other/e.mp3";

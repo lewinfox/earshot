@@ -218,7 +218,7 @@ fn a_newer_database_is_refused() {
 fn rescans_keep_what_the_user_typed() {
     let (dir, mut w) = setup("meta");
     add_folder(&mut w, &dir.join("music"));
-    let a = dir.join("music/a.mp3");
+    let a = dir.join("music").join("a.mp3");
     scan(&mut w, &dir, &[file(&a, "Tag Title", None)]);
     let id = library(&mut w)[0].id;
     w.set_meta(id, "title", "user", Some("My Title")).unwrap();
@@ -249,7 +249,7 @@ fn rescans_keep_what_the_user_typed() {
 fn a_track_with_no_title_shows_its_file_name() {
     let (dir, mut w) = setup("stem");
     add_folder(&mut w, &dir.join("music"));
-    let mut f = file(&dir.join("music/Some Song.mp3"), "", None);
+    let mut f = file(&dir.join("music").join("Some Song.mp3"), "", None);
     f.tags.title = None;
     scan(&mut w, &dir, &[f]);
     assert_eq!(library(&mut w)[0].title, "Some Song");
@@ -259,7 +259,7 @@ fn a_track_with_no_title_shows_its_file_name() {
 fn a_tagged_album_and_genre_are_listed_and_searchable() {
     let (dir, mut w) = setup("genre");
     add_folder(&mut w, &dir.join("music"));
-    let mut f = file(&dir.join("music/a.mp3"), "A", None);
+    let mut f = file(&dir.join("music").join("a.mp3"), "A", None);
     f.tags.album = Some("Night Record".into());
     f.tags.genre = Some("Deep House".into());
     scan(&mut w, &dir, &[f]);
@@ -274,7 +274,11 @@ fn a_tagged_album_and_genre_are_listed_and_searchable() {
 fn a_removed_folders_tracks_are_kept_but_not_listed() {
     let (dir, mut w) = setup("roots");
     add_folder(&mut w, &dir.join("music"));
-    scan(&mut w, &dir, &[file(&dir.join("music/a.mp3"), "A", None)]);
+    scan(
+        &mut w,
+        &dir,
+        &[file(&dir.join("music").join("a.mp3"), "A", None)],
+    );
     assert_eq!(library(&mut w).len(), 1);
     let music = read::sources(w.conn()).unwrap()[0].id;
     w.remove_source(music).unwrap();
@@ -316,18 +320,22 @@ fn graph(nodes: &[(u64, i64)], edges: &[(u64, u64)]) -> FlowGraph {
 #[test]
 fn a_moved_file_with_a_stamped_hash_keeps_its_track() {
     let (dir, mut w) = setup("move-tag");
-    let old = dir.join("music/old/a.mp3");
+    let old = dir.join("music").join("old").join("a.mp3");
     let id = curated_track(&mut w, &dir, &old, Some(7));
     // Next scan: the file is somewhere else, with the same TXXX:AUDIO_SHA256.
     scan(
         &mut w,
         &dir,
-        &[file(&dir.join("music/new/a.mp3"), "Moved", Some(7))],
+        &[file(
+            &dir.join("music").join("new").join("a.mp3"),
+            "Moved",
+            Some(7),
+        )],
     );
     let lib = library(&mut w);
     assert_eq!(lib.len(), 1);
     assert_eq!(lib[0].id, id);
-    assert!(lib[0].path.ends_with("new/a.mp3"));
+    assert!(Path::new(&lib[0].path).ends_with(Path::new("new").join("a.mp3")));
     assert_eq!(lib[0].bpm, Some(128.0), "kept its grid");
     let missing: Option<i64> = w
         .conn()
@@ -347,14 +355,14 @@ fn a_moved_file_with_a_stamped_hash_keeps_its_track() {
 #[test]
 fn a_moved_file_hashed_later_is_merged_back() {
     let (dir, mut w) = setup("move-hash");
-    let id = curated_track(&mut w, &dir, &dir.join("music/a.mp3"), None);
+    let id = curated_track(&mut w, &dir, &dir.join("music").join("a.mp3"), None);
     let old_file: i64 = w
         .conn()
         .query_row("SELECT id FROM files", [], |r| r.get(0))
         .unwrap();
     assert_eq!(w.set_content_hash(old_file, &[9; 32]).unwrap(), None);
     // Moved, no stamped hash: at first it looks like a new track.
-    let new_path = dir.join("music/renamed.mp3");
+    let new_path = dir.join("music").join("renamed.mp3");
     scan(&mut w, &dir, &[file(&new_path, "Moved", None)]);
     let lib = library(&mut w);
     assert_eq!(lib.len(), 1);
@@ -392,9 +400,9 @@ fn copies_of_the_same_audio_are_duplicates() {
         &mut w,
         &dir,
         &[
-            file(&dir.join("music/a.mp3"), "A", Some(1)),
-            file(&dir.join("music/copy of a.mp3"), "A", Some(1)),
-            file(&dir.join("music/b.mp3"), "B", Some(2)),
+            file(&dir.join("music").join("a.mp3"), "A", Some(1)),
+            file(&dir.join("music").join("copy of a.mp3"), "A", Some(1)),
+            file(&dir.join("music").join("b.mp3"), "B", Some(2)),
         ],
     );
     let lib = library(&mut w);
@@ -490,7 +498,11 @@ fn analysis(track: i64, bpm: f64, expected: Option<i64>, force: bool) -> Analysi
 fn one_track(name: &str) -> (PathBuf, Writer, i64) {
     let (dir, mut w) = setup(name);
     add_folder(&mut w, &dir.join("music"));
-    scan(&mut w, &dir, &[file(&dir.join("music/a.mp3"), "A", None)]);
+    scan(
+        &mut w,
+        &dir,
+        &[file(&dir.join("music").join("a.mp3"), "A", None)],
+    );
     let id = library(&mut w)[0].id;
     (dir, w, id)
 }
@@ -518,8 +530,8 @@ fn stale_analyser_results_are_one_query() {
         &mut w,
         &dir,
         &[
-            file(&dir.join("music/a.mp3"), "A", None),
-            file(&dir.join("music/b.mp3"), "B", None),
+            file(&dir.join("music").join("a.mp3"), "A", None),
+            file(&dir.join("music").join("b.mp3"), "B", None),
         ],
     );
     let ids: Vec<i64> = library(&mut w).iter().map(|t| t.id).collect();
@@ -676,8 +688,8 @@ fn sessions_list_their_plays_in_order() {
         &mut w,
         &dir,
         &[
-            file(&dir.join("music/a.mp3"), "A", None),
-            file(&dir.join("music/b.mp3"), "B", None),
+            file(&dir.join("music").join("a.mp3"), "A", None),
+            file(&dir.join("music").join("b.mp3"), "B", None),
         ],
     );
     let b = library(&mut w).iter().find(|t| t.title == "B").unwrap().id;
@@ -916,7 +928,10 @@ fn a_scan_reports_the_tracks_new_to_the_library() {
             .collect()
     };
     w.take_events();
-    let (a, b) = (dir.join("music/a.mp3"), dir.join("music/b.mp3"));
+    let (a, b) = (
+        dir.join("music").join("a.mp3"),
+        dir.join("music").join("b.mp3"),
+    );
     scan(&mut w, &dir, &[file(&a, "A", Some(1)), file(&b, "B", None)]);
     let ids: Vec<i64> = library(&mut w).iter().map(|t| t.id).collect();
     assert_eq!(ids.len(), 2);
@@ -928,7 +943,10 @@ fn a_scan_reports_the_tracks_new_to_the_library() {
         .unwrap();
     assert_eq!(new(&mut w), Vec::<Vec<i64>>::new());
     // A moved to another name: the same track, not a new one. C is new.
-    let (moved, c) = (dir.join("music/a2.mp3"), dir.join("music/c.mp3"));
+    let (moved, c) = (
+        dir.join("music").join("a2.mp3"),
+        dir.join("music").join("c.mp3"),
+    );
     w.apply_scan(
         &[dir.join("music")],
         &[moved.clone(), b, c.clone()],
@@ -1192,7 +1210,11 @@ fn a_flow_card_can_follow_several_but_not_loop() {
 #[test]
 fn a_path_through_a_flow_exports_as_a_playlist() {
     let (dir, mut w, a) = one_track("export");
-    scan(&mut w, &dir, &[file(&dir.join("music/b.mp3"), "B", None)]);
+    scan(
+        &mut w,
+        &dir,
+        &[file(&dir.join("music").join("b.mp3"), "B", None)],
+    );
     let b = library(&mut w).iter().find(|t| t.id != a).unwrap().id;
     w.create_folder(1, None, Section::Flows, "Sets").unwrap();
     w.create_collection(2, Some(1), Flow, "F", None).unwrap();
@@ -1238,7 +1260,11 @@ fn a_crate_holds_each_track_once() {
 #[test]
 fn playlists_keep_order_and_repeats() {
     let (dir, mut w, a) = one_track("playlist");
-    scan(&mut w, &dir, &[file(&dir.join("music/b.mp3"), "B", None)]);
+    scan(
+        &mut w,
+        &dir,
+        &[file(&dir.join("music").join("b.mp3"), "B", None)],
+    );
     let b = library(&mut w).iter().find(|t| t.id != a).unwrap().id;
     w.create_collection(1, None, Playlist, "P", None).unwrap();
     w.add_tracks(1, &[a, b]).unwrap();
@@ -1295,7 +1321,11 @@ fn each_section_has_its_own_folders() {
 #[test]
 fn adding_to_a_flow_makes_starting_cards_and_removing_rejoins() {
     let (dir, mut w, a) = one_track("flow-add");
-    scan(&mut w, &dir, &[file(&dir.join("music/b.mp3"), "B", None)]);
+    scan(
+        &mut w,
+        &dir,
+        &[file(&dir.join("music").join("b.mp3"), "B", None)],
+    );
     let b = library(&mut w).iter().find(|t| t.id != a).unwrap().id;
     w.create_collection(1, None, Flow, "F", None).unwrap();
     // a → b → a
@@ -1326,7 +1356,7 @@ fn smart_playlists_run_their_query_in_sql_like_in_memory() {
         ("Other", "Someone", "Techno;Deep House", 140.0, "C"),
         ("Warm Up", "Someone", "", 122.0, "9A"),
     ] {
-        let mut f = file(&dir.join(format!("music/{name}.mp3")), name, None);
+        let mut f = file(&dir.join("music").join(format!("{name}.mp3")), name, None);
         f.tags.artist = Some(artist.into());
         f.tags.genre = Some(genre.into());
         f.tags.bpm = Some(bpm);
@@ -1504,7 +1534,7 @@ fn the_store_thread_writes_and_reports() {
     store.send(StoreCmd::AddSource(NewSource::folder(dir.join("music"))));
     let roots = store.call(|w| w.folders()).unwrap();
     assert_eq!(roots, vec![dir.join("music")]);
-    let f = file(&dir.join("music/a.mp3"), "A", None);
+    let f = file(&dir.join("music").join("a.mp3"), "A", None);
     let root = dir.join("music");
     store
         .call(move |w| {
@@ -1664,7 +1694,10 @@ fn text(s: &str) -> Option<Value> {
 fn two_tracks(name: &str) -> (PathBuf, Writer, i64, i64) {
     let (dir, mut w) = setup(name);
     add_folder(&mut w, &dir.join("music"));
-    let (fa, fb) = (dir.join("music/a.mp3"), dir.join("music/b.mp3"));
+    let (fa, fb) = (
+        dir.join("music").join("a.mp3"),
+        dir.join("music").join("b.mp3"),
+    );
     scan(&mut w, &dir, &[file(&fa, "A", None), file(&fb, "B", None)]);
     let lib = library(&mut w);
     let id = |title: &str| lib.iter().find(|t| t.title == title).unwrap().id;
@@ -1744,7 +1777,7 @@ fn the_key_columns_follow_the_resolved_key() {
     assert_eq!(key_cols(&w, a), (None, None));
     w.set_meta(a, "key", "user", None).unwrap();
     // A rescan with a new tag.
-    let mut f = file(&dir.join("music/a.mp3"), "A", None);
+    let mut f = file(&dir.join("music").join("a.mp3"), "A", None);
     f.size = 2000;
     f.tags.key = Some("Ebm".into());
     scan(&mut w, &dir, &[f]);
@@ -1864,7 +1897,7 @@ fn a_rescan_keeps_what_the_editor_set() {
     scan(
         &mut w,
         &dir,
-        &[file(&dir.join("music/a.mp3"), "Retagged", None)],
+        &[file(&dir.join("music").join("a.mp3"), "Retagged", None)],
     );
     let t = get(&mut w, a);
     assert_eq!((t.title.as_str(), t.album.as_str()), ("Mine", "LP"));
@@ -2300,7 +2333,7 @@ mod import {
             .add_source(&NewSource {
                 kind: SourceKind::RekordboxXml,
                 name: "Rekordbox XML".into(),
-                location: Some("/x/rb.xml".into()),
+                location: Some(Path::new("x").join("rb.xml")),
                 config: Default::default(),
             })
             .unwrap();
@@ -2395,10 +2428,10 @@ mod import {
     fn brings_in_tracks_metadata_grids_cues_and_playlists() {
         let (dir, mut w) = setup("import");
         library_source(&mut w);
-        let a = dir.join("music/a.mp3");
+        let a = dir.join("music").join("a.mp3");
         scan(&mut w, &dir, &[file(&a, "Tag A", None)]);
         // B is outside the library folders: imported, it's listed all the same.
-        let b = dir.join("elsewhere/b.mp3");
+        let b = dir.join("elsewhere").join("b.mp3");
         let tracks = vec![track("1", &a, "RB A"), track("2", &b, "RB B")];
         let files = vec![file(&b, "Tag B", None)];
         let done = w
@@ -2473,7 +2506,7 @@ mod import {
     fn a_track_whose_file_was_unreadable_is_skipped() {
         let (dir, mut w) = setup("import-missing");
         library_source(&mut w);
-        let gone = dir.join("music/gone.mp3");
+        let gone = dir.join("music").join("gone.mp3");
         let done = w
             .import_external(
                 save(vec![], vec![track("1", &gone, "X")], &["1"], false),
@@ -2489,11 +2522,12 @@ mod sources {
     use super::*;
     use crate::core::sources::{NewSource, SourceKind};
 
-    fn rekordbox(at: &str) -> NewSource {
+    /// Rekordbox's library at `folder`'s `master.db` (made up: never opened).
+    fn rekordbox(folder: &str) -> NewSource {
         NewSource {
             kind: SourceKind::RekordboxDb,
             name: "Rekordbox".into(),
-            location: Some(at.into()),
+            location: Some(Path::new(folder).join("master.db")),
             config: Default::default(),
         }
     }
@@ -2501,19 +2535,19 @@ mod sources {
     #[test]
     fn a_program_has_one_library_and_removing_it_switches_it_off() {
         let (_dir, mut w) = setup("sources-program");
-        let a = w.add_source(&rekordbox("/a/master.db")).unwrap();
+        let a = w.add_source(&rekordbox("a")).unwrap();
         // Set somewhere else: the same source, moved.
-        let b = w.add_source(&rekordbox("/b/master.db")).unwrap();
+        let b = w.add_source(&rekordbox("b")).unwrap();
         assert_eq!(a, b);
         let s = read::sources(w.conn()).unwrap();
         assert_eq!(s.len(), 1);
-        assert_eq!(s[0].location.as_deref(), Some(Path::new("/b/master.db")));
+        assert_eq!(s[0].location, Some(Path::new("b").join("master.db")));
         // Removed: kept, switched off, so looking in the usual places won't bring it back.
         w.remove_source(a).unwrap();
         let s = read::sources(w.conn()).unwrap();
         assert_eq!((s.len(), s[0].enabled), (1, false));
         // Set again: on again.
-        w.add_source(&rekordbox("/c/master.db")).unwrap();
+        w.add_source(&rekordbox("c")).unwrap();
         assert!(read::sources(w.conn()).unwrap()[0].enabled);
     }
 
@@ -2521,7 +2555,11 @@ mod sources {
     fn a_folder_lists_its_files_until_switched_off_or_removed() {
         let (dir, mut w) = setup("sources-folder");
         let music = add_folder(&mut w, &dir.join("music"));
-        scan(&mut w, &dir, &[file(&dir.join("music/a.mp3"), "A", None)]);
+        scan(
+            &mut w,
+            &dir,
+            &[file(&dir.join("music").join("a.mp3"), "A", None)],
+        );
         assert_eq!(library(&mut w).len(), 1);
         let mut s = read::sources(w.conn()).unwrap()[0].clone();
         s.enabled = false;
@@ -2541,13 +2579,17 @@ mod sources {
     fn removing_a_library_takes_what_it_said_about_tracks() {
         let (dir, mut w) = setup("sources-meta");
         add_folder(&mut w, &dir.join("music"));
-        scan(&mut w, &dir, &[file(&dir.join("music/a.mp3"), "Tag", None)]);
+        scan(
+            &mut w,
+            &dir,
+            &[file(&dir.join("music").join("a.mp3"), "Tag", None)],
+        );
         let id = library(&mut w)[0].id;
         let xml = w
             .add_source(&NewSource {
                 kind: SourceKind::RekordboxXml,
                 name: "XML".into(),
-                location: Some("/x.xml".into()),
+                location: Some(PathBuf::from("x.xml")),
                 config: Default::default(),
             })
             .unwrap();
@@ -2685,12 +2727,12 @@ fn a_migration_that_remakes_sources_keeps_them_and_their_tracks() {
 fn an_analysed_key_shows_unless_the_metadata_has_one() {
     let (dir, mut w) = setup("analysed-key");
     add_folder(&mut w, &dir.join("music"));
-    let mut untagged = file(&dir.join("music/a.mp3"), "A", None);
+    let mut untagged = file(&dir.join("music").join("a.mp3"), "A", None);
     untagged.tags.key = None;
     scan(
         &mut w,
         &dir,
-        &[untagged, file(&dir.join("music/b.mp3"), "B", None)],
+        &[untagged, file(&dir.join("music").join("b.mp3"), "B", None)],
     );
     let key = |w: &mut Writer, title: &str| {
         let t = library(w).into_iter().find(|t| t.title == title).unwrap();
@@ -2778,7 +2820,7 @@ fn file_id(w: &Writer, path: &[u8]) -> i64 {
 fn a_bucket_track_with_the_audio_of_a_local_one_becomes_it() {
     let (dir, mut w) = setup("twin");
     add_folder(&mut w, &dir.join("music"));
-    let local_path = dir.join("music/a.mp3");
+    let local_path = dir.join("music").join("a.mp3");
     scan(&mut w, &dir, &[file(&local_path, "Local title", None)]);
     let local = library(&mut w)[0].id;
     // The local track is the one with history.
@@ -2901,7 +2943,7 @@ fn a_local_file_with_the_audio_of_a_bucket_track_takes_it_in() {
     w.save_user_grid(cloud, &grid(126.0)).unwrap();
 
     add_folder(&mut w, &dir.join("music"));
-    let local_path = dir.join("music/a.mp3");
+    let local_path = dir.join("music").join("a.mp3");
     scan(&mut w, &dir, &[file(&local_path, "Local title", None)]);
     assert_eq!(library(&mut w).len(), 2);
     let local = library(&mut w)
@@ -2922,7 +2964,7 @@ fn a_local_file_with_the_audio_of_a_bucket_track_takes_it_in() {
     assert_eq!(lib[0].path, local_path.to_string_lossy());
 
     // Two local files with the same audio stay two tracks (the Duplicates view's).
-    let other = dir.join("music/b.mp3");
+    let other = dir.join("music").join("b.mp3");
     scan(
         &mut w,
         &dir,

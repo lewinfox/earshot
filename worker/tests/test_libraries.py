@@ -27,9 +27,9 @@ def run(*args) -> list[dict]:
 def wine_xml(tmp_path: Path) -> Path:
     """A Rekordbox XML as rekordbox under Wine writes it (`C:/` paths), with one
     track whose file is in `tmp_path/Music` and one that's gone."""
-    (tmp_path / "Music/house").mkdir(parents=True)
-    (tmp_path / "Music/house/a.mp3").write_bytes(b"not really audio")
-    (tmp_path / "Music/house/b.mp3").write_bytes(b"nor this")
+    (tmp_path / "Music" / "house").mkdir(parents=True)
+    (tmp_path / "Music" / "house" / "a.mp3").write_bytes(b"not really audio")
+    (tmp_path / "Music" / "house" / "b.mp3").write_bytes(b"nor this")
     lib = cratelib.Library("test")
     lib.add_track(cratelib.Track("3", "C:/users/dj/Music/house/b.mp3", title="B", file_size=8))
     lib.add_track(
@@ -62,7 +62,7 @@ def test_read_finds_files_behind_wine_paths(tmp_path):
     lib = last["library"]
     by_title = {t["title"]: t for t in lib["tracks"]}
     a = by_title["A"]
-    assert a["file"] == str(tmp_path / "Music/house/a.mp3")
+    assert a["file"] == str(tmp_path / "Music" / "house" / "a.mp3")
     assert a["location"] == "C:/users/dj/Music/house/a.mp3"
     assert (a["artist"], a["genre"], a["bpm"], a["key"], a["rating"]) == ("X", "House", 124.0, "Am", 3)
     assert by_title["Gone"]["file"] is None
@@ -80,7 +80,7 @@ def test_rules_found_before_are_used_without_searching(tmp_path):
     rules = json.dumps({str(tmp_path / "Music"): "C:/users/dj/Music"})
     *progress, last = run("read", "rekordbox_xml", xml, "--paths", rules)
     by_title = {t["title"]: t for t in last["library"]["tracks"]}
-    assert by_title["A"]["file"] == str(tmp_path / "Music/house/a.mp3")
+    assert by_title["A"]["file"] == str(tmp_path / "Music" / "house" / "a.mp3")
     assert last["library"]["paths"] == json.loads(rules)
 
 
@@ -156,9 +156,9 @@ def test_files_are_looked_for_only_inside_the_roots(tmp_path, monkeypatch):
     home = tmp_path / "home"
     music, elsewhere = home / "Music", home / "Elsewhere"
     music.mkdir(parents=True)
-    (elsewhere / "DJ/house").mkdir(parents=True)
+    (elsewhere / "DJ" / "house").mkdir(parents=True)
     for name, data in (("a.mp3", b"aaaa"), ("b.mp3", b"bbbbbb")):
-        (elsewhere / "DJ/house" / name).write_bytes(data)
+        (elsewhere / "DJ" / "house" / name).write_bytes(data)
     lib = cratelib.Library("test")
     lib.add_track(cratelib.Track("1", "D:/Music/house/a.mp3", title="A", file_size=4))
     lib.add_track(cratelib.Track("2", "D:/Music/house/b.mp3", title="B", file_size=6))
@@ -168,7 +168,7 @@ def test_files_are_looked_for_only_inside_the_roots(tmp_path, monkeypatch):
     assert libraries.find_files(lib, [music], {}) == {}, "not above the music folder"
     assert lib.tracks["1"].file is None
     assert libraries.find_files(lib, [music, elsewhere], {}) == {str(elsewhere / "DJ"): "D:/Music"}
-    assert lib.tracks["1"].file == elsewhere / "DJ/house/a.mp3"
+    assert lib.tracks["1"].file == elsewhere / "DJ" / "house" / "a.mp3"
 
 
 def test_without_roots_nothing_is_searched(tmp_path, monkeypatch):
@@ -227,7 +227,7 @@ def test_earshots_playlists_go_back_on_rekordboxs_timeline(tmp_path):
     """The reverse of `read --cues`: an MP3's times move later by what symphonia trims."""
     from cratelib.offsets import mp3_gapless_offset_ms
 
-    mp3 = tone(tmp_path / "Music/t.mp3")
+    mp3 = tone(tmp_path / "Music" / "t.mp3")
     spec = {
         "from": {
             "earshot": {
@@ -295,7 +295,7 @@ def test_converting_a_stick_moves_its_old_library_aside(tmp_path):
     stick = tmp_path / "STICK"
     stick.mkdir()
     lib = cratelib.Library("test")
-    lib.add_track(cratelib.Track("1", str(tone(tmp_path / "Music/a.mp3")), title="A"))
+    lib.add_track(cratelib.Track("1", str(tone(tmp_path / "Music" / "a.mp3")), title="A"))
     lib.playlists.children.append(cratelib.Playlist("Friday", ["1"]))
     cratelib.write(lib, cratelib.RekordboxUsb(stick), cratelib.RekordboxUsbOptions(waveforms=False, xml=False))
     assert (stick / "PIONEER").is_dir()
@@ -316,8 +316,8 @@ def test_converting_a_stick_moves_its_old_library_aside(tmp_path):
 
 def test_without_replace_a_second_library_is_refused(tmp_path):
     stick = tmp_path / "STICK"
-    (stick / "PIONEER/rekordbox").mkdir(parents=True)
-    (stick / "PIONEER/rekordbox/export.pdb").write_bytes(b"")
+    (stick / "PIONEER" / "rekordbox").mkdir(parents=True)
+    (stick / "PIONEER" / "rekordbox" / "export.pdb").write_bytes(b"")
     spec = {
         "from": {"earshot": {"tracks": [], "playlists": []}},
         "target": {"format": "serato", "path": str(stick / "_Serato_"), "volume_root": str(stick)},
@@ -331,7 +331,7 @@ def test_without_replace_a_second_library_is_refused(tmp_path):
 def test_merging_adds_a_playlist_to_whats_on_the_stick(tmp_path):
     stick = tmp_path / "STICK"
     stick.mkdir()
-    a, b = tone(tmp_path / "Music/a.mp3"), tone(tmp_path / "Music/b.flac")
+    a, b = tone(tmp_path / "Music" / "a.mp3"), tone(tmp_path / "Music" / "b.flac")
     lib = cratelib.Library("test")
     lib.add_track(cratelib.Track("1", str(a), title="A", file_size=a.stat().st_size))
     lib.playlists.children.append(cratelib.Playlist("Friday", ["1"]))

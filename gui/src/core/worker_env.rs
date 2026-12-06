@@ -35,15 +35,20 @@ impl WorkerEnv {
         {
             return WorkerEnv::bundle(&root, std::env::var_os("PATH"));
         }
-        WorkerEnv::checkout(Path::new(env!("CARGO_MANIFEST_DIR")).join("../worker"))
+        WorkerEnv::checkout(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("..")
+                .join("worker"),
+        )
     }
 
     /// A worker folder with its own `.venv` (`worker/setup.sh`).
     pub fn checkout(dir: PathBuf) -> WorkerEnv {
+        let venv = dir.join(".venv");
         let python = if cfg!(windows) {
-            dir.join(".venv/Scripts/python.exe")
+            venv.join("Scripts").join("python.exe")
         } else {
-            dir.join(".venv/bin/python")
+            venv.join("bin").join("python")
         };
         WorkerEnv {
             python,
@@ -58,9 +63,9 @@ impl WorkerEnv {
     /// and nothing written into the install (which may be read-only).
     pub fn bundle(root: &Path, path: Option<OsString>) -> WorkerEnv {
         let python = if cfg!(windows) {
-            root.join("python/python.exe")
+            root.join("python").join("python.exe")
         } else {
-            root.join("python/bin/python3")
+            root.join("python").join("bin").join("python3")
         };
         let dir = root.join("worker");
         let path = std::env::join_paths(
@@ -102,10 +107,11 @@ impl WorkerEnv {
             ))
         } else {
             Some(format!(
-                "the analysis worker isn't set up: run {}/setup.sh",
+                "the analysis worker isn't set up: run {}",
                 self.dir
                     .canonicalize()
                     .unwrap_or(self.dir.clone())
+                    .join("setup.sh")
                     .display()
             ))
         }
@@ -116,7 +122,7 @@ impl WorkerEnv {
 /// `Resources`.
 fn bundle_root(exe: &Path) -> Option<PathBuf> {
     let here = exe.parent()?;
-    [here.to_path_buf(), here.join("../Resources")]
+    [here.to_path_buf(), here.join("..").join("Resources")]
         .into_iter()
         .find(|r| r.join("python").is_dir() && r.join("worker").is_dir())
 }
@@ -130,12 +136,13 @@ mod tests {
         let root = std::env::temp_dir().join(format!("earshot-bundle-{}", std::process::id()));
         let exe = root.join("earshot");
         assert_eq!(bundle_root(&exe), None, "no bundle yet");
-        for d in ["python/bin", "worker"] {
-            std::fs::create_dir_all(root.join(d)).unwrap();
+        for d in [root.join("python").join("bin"), root.join("worker")] {
+            std::fs::create_dir_all(d).unwrap();
         }
         assert_eq!(bundle_root(&exe), Some(root.clone()));
 
-        let system = ["/usr/bin", "/bin"].map(PathBuf::from);
+        // The system's PATH (made up: nothing is looked for there).
+        let system = [root.join("usr").join("bin"), root.join("bin2")];
         let env = WorkerEnv::bundle(&root, Some(std::env::join_paths(&system).unwrap()));
         let get = |k: &str| env.envs.iter().find(|(n, _)| n == k).unwrap().1.clone();
         let want = std::env::join_paths(std::iter::once(root.join("bin")).chain(system)).unwrap();
@@ -150,7 +157,7 @@ mod tests {
 
     #[test]
     fn a_checkout_without_its_venv_says_to_run_setup() {
-        let env = WorkerEnv::checkout("/no/such/worker".into());
+        let env = WorkerEnv::checkout(Path::new("no").join("such").join("worker"));
         assert!(env.problem().unwrap().contains("setup.sh"));
         assert!(env.envs.is_empty());
     }

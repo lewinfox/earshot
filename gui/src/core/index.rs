@@ -449,7 +449,10 @@ mod tests {
         let row = |id: i64, rank: usize| {
             let w = ["b", "c", "a"][rank];
             let mut l = lib_track(id, &format!("{w} title"), &format!("{w} artist"));
-            l.path = format!("/music/{w}.mp3");
+            l.path = std::path::Path::new("music")
+                .join(format!("{w}.mp3"))
+                .to_string_lossy()
+                .into_owned();
             l.album = format!("{w} album");
             l.genre = format!("{w} genre");
             l.comment = format!("{w} note");
@@ -503,6 +506,12 @@ mod tests {
     #[test]
     fn a_bucket_tracks_copy_is_away_downloaded_here_too_or_waiting() {
         let url = |name: &str| format!("s3://box/{name}.mp3");
+        let music = |name: &str| {
+            std::path::Path::new("music")
+                .join(name)
+                .to_string_lossy()
+                .into_owned()
+        };
         let mut ix = LibraryIndex::default();
         let row = |id: i64, path: String, remote: Option<String>, downloaded: bool| {
             let mut l = lib_track(id, "t", "a");
@@ -512,10 +521,10 @@ mod tests {
             l
         };
         ix.replace(vec![
-            row(1, "/music/local.mp3".into(), None, false),
+            row(1, music("local.mp3"), None, false),
             row(2, url("away"), Some(url("away")), false),
             row(3, url("got"), Some(url("got")), true),
-            row(4, "/music/both.mp3".into(), Some(url("both")), false),
+            row(4, music("both.mp3"), Some(url("both")), false),
         ]);
         let copy = |ix: &LibraryIndex, id: i64| ix.bucket_copy(ix.get(id).unwrap());
         assert_eq!(copy(&ix, 1), None);

@@ -286,7 +286,14 @@ mod tests {
             folders: vec![],
             paths: PathRules::from([
                 (here.clone(), "C:/M".into()),
-                ("/no/such/dir".into(), "D:/".into()),
+                (
+                    Path::new("no")
+                        .join("such")
+                        .join("dir")
+                        .to_string_lossy()
+                        .into_owned(),
+                    "D:/".into(),
+                ),
             ]),
         };
         assert!(c.revalidate());
@@ -300,7 +307,7 @@ mod tests {
 
     #[test]
     fn a_folder_is_named_after_itself() {
-        let s = NewSource::folder("/home/me/Music".into());
+        let s = NewSource::folder(Path::new("home").join("me").join("Music"));
         assert_eq!((s.kind, s.name.as_str()), (SourceKind::Folder, "Music"));
     }
 }

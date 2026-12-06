@@ -166,7 +166,7 @@ mod tests {
 
     fn src() -> Source {
         Source {
-            path: "/music/Song.mp3".into(),
+            path: Path::new("music").join("Song.mp3"),
             title: "Song".into(),
             duration: 200.0,
         }
@@ -174,21 +174,23 @@ mod tests {
 
     #[test]
     fn default_name_keeps_the_extension() {
-        assert_eq!(default_name(Path::new("/m/Song.mp3")), "Song (trimmed).mp3");
-        assert_eq!(default_name(Path::new("/m/Song")), "Song (trimmed)");
+        let m = Path::new("m");
+        assert_eq!(default_name(&m.join("Song.mp3")), "Song (trimmed).mp3");
+        assert_eq!(default_name(&m.join("Song")), "Song (trimmed)");
     }
 
     #[test]
     fn partial_is_hidden_beside_with_the_same_extension() {
+        let m = Path::new("m");
         assert_eq!(
-            partial(Path::new("/m/Song (trimmed).flac")),
-            Path::new("/m/.Song (trimmed).flac.trimming.flac")
+            partial(&m.join("Song (trimmed).flac")),
+            m.join(".Song (trimmed).flac.trimming.flac")
         );
     }
 
     #[test]
     fn fades_only_at_cuts_inside_the_track() {
-        let a = args(&src(), 10.0, 70.0, Path::new("/o/x.mp3"));
+        let a = args(&src(), 10.0, 70.0, &Path::new("o").join("x.mp3"));
         let f = &a[a.iter().position(|s| s == "-af").unwrap() + 1];
         assert!(f.starts_with("atrim=start=10.000000:end=70.000000"), "{f}");
         assert!(f.contains("afade=t=in"), "{f}");
@@ -197,7 +199,7 @@ mod tests {
         assert!(a.contains(&"title=Song (trimmed)".to_string()));
         assert!(a.contains(&"AUDIO_SHA256=".to_string()));
 
-        let a = args(&src(), 0.0, 200.0, Path::new("/o/x.wav"));
+        let a = args(&src(), 0.0, 200.0, &Path::new("o").join("x.wav"));
         let f = &a[a.iter().position(|s| s == "-af").unwrap() + 1];
         assert!(!f.contains("afade"), "{f}");
         assert!(a.contains(&"pcm_s24le".to_string()));
