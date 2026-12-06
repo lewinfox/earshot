@@ -12,9 +12,12 @@ on:
     branches: [develop]
   workflow_dispatch:
 
+# A run going is left to finish and save, and the newest merge's run waits behind
+# it (GitHub keeps one waiting): cancelled by each merge in a quick run of them, no
+# run would ever save, and every PR would compile from nothing.
 concurrency:
   group: cache-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   tests:
