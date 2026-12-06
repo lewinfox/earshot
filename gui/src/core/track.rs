@@ -52,6 +52,9 @@ pub struct Track {
     pub remote: Option<String>,
     /// That object has been downloaded: it plays without a connection.
     pub downloaded: bool,
+    /// A streaming service's track, from another library (an outside track): it's
+    /// shown, greyed, but has no file, so it can't be played.
+    pub stream: Option<super::external::Stream>,
     /// Title, artist, album, genre, comment, file name, tags: lowercase, one per
     /// line (see [`TextField`]).
     pub search_text: Box<str>,
@@ -75,7 +78,7 @@ impl Track {
     pub fn in_folder(&self, folder: &str) -> bool {
         let inside = |path: &str| {
             path.strip_prefix(folder)
-                .is_some_and(|rest| rest.starts_with('/'))
+                .is_some_and(|rest| rest.starts_with(std::path::is_separator))
         };
         inside(&self.path) || self.remote.as_deref().is_some_and(inside)
     }
@@ -86,11 +89,18 @@ impl Track {
         [Some(self.path.as_str()), self.remote.as_deref()]
             .into_iter()
             .flatten()
-            .find_map(|p| p.strip_prefix(folder)?.strip_prefix('/'))
+            .find_map(|p| {
+                p.strip_prefix(folder)?
+                    .strip_prefix(std::path::is_separator)
+            })
     }
 
     pub fn new(l: LibTrack) -> Track {
-        let file = l.path.rsplit('/').next().unwrap_or(&l.path);
+        let file = l
+            .path
+            .rsplit(std::path::is_separator)
+            .next()
+            .unwrap_or(&l.path);
         let search_text = [
             l.title.as_str(),
             &l.artist,
@@ -127,6 +137,7 @@ impl Track {
             last_played: l.last_played,
             remote: l.remote,
             downloaded: l.downloaded,
+            stream: l.stream,
             path: l.path,
         }
     }
@@ -272,7 +283,10 @@ impl Status {
 pub(crate) fn lib_track(id: TrackId, title: &str, artist: &str) -> LibTrack {
     LibTrack {
         id,
-        path: format!("/music/{title}.mp3"),
+        path: std::path::Path::new("music")
+            .join(format!("{title}.mp3"))
+            .to_string_lossy()
+            .into_owned(),
         title: title.into(),
         artist: artist.into(),
         album: String::new(),
@@ -293,6 +307,7 @@ pub(crate) fn lib_track(id: TrackId, title: &str, artist: &str) -> LibTrack {
         last_played: None,
         remote: None,
         downloaded: false,
+        stream: None,
     }
 }
 

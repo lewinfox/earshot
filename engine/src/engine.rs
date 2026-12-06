@@ -142,6 +142,7 @@ pub enum Garbage {
     Stems(Arc<StemAudio>),
     Audio(Arc<TrackAudio>),
     State(Box<EngineState>),
+    Fx(Box<crate::fx::Program>),
 }
 
 /// The app's ends of the engine's rings.
@@ -254,6 +255,15 @@ struct Deck {
     quantize: bool,
     cue_point: f64,
     preview: Preview,
+    /// Slip mode is on ([`DeckCmd::Slip`]).
+    slip: bool,
+    /// While slipping: where the track has got to underneath, playing on at the
+    /// deck's tempo. `None`: not slipping.
+    slip_pos: Option<f64>,
+    /// The hot cue held down that is slipping.
+    slip_hotcue: Option<usize>,
+    /// Paused with slip on: the track plays on underneath until play.
+    slip_paused: bool,
     /// What a hot cue does while stopped ([`Command::SetHotcueMode`]).
     hotcue_mode: HotcueMode,
     hotcues: [Option<f64>; HOTCUES],
@@ -274,10 +284,9 @@ struct Deck {
     cue_by_hand: bool,
     /// The loaded track's stems, once worked out ([`Command::SetStems`]).
     stems: Option<Arc<StemAudio>>,
-    /// Each stem's level and mute, as set; and the gain it plays at now, which eases
-    /// toward that over [`STEM_RAMP_SECS`].
+    /// Each stem's level, as set (muted is 0); and the gain it plays at now, which
+    /// eases toward that over [`STEM_RAMP_SECS`].
     stem_level: [f64; stems::COUNT],
-    stem_mute: [bool; stems::COUNT],
     stem_gain: [f32; stems::COUNT],
     /// Seconds of audio the deck stays quiet for after a search step (see
     /// [`SEARCH_QUIET_SECS`]), and its level now, eased over [`STEM_RAMP_SECS`].
@@ -367,6 +376,10 @@ impl Deck {
             quantize: true,
             cue_point: 0.0,
             preview: Preview::None,
+            slip: false,
+            slip_pos: None,
+            slip_hotcue: None,
+            slip_paused: false,
             hotcue_mode: HotcueMode::default(),
             hotcues: [None; HOTCUES],
             sync_ratio: 0.0,
@@ -378,7 +391,6 @@ impl Deck {
             cue_by_hand: false,
             stems: None,
             stem_level: [1.0; stems::COUNT],
-            stem_mute: [false; stems::COUNT],
             stem_gain: [1.0; stems::COUNT],
             search_quiet: 0.0,
             search_gain: 1.0,
@@ -390,18 +402,11 @@ impl Deck {
     fn stem_ramp(&mut self, n: usize, sr: f64) -> ([f32; stems::COUNT], [f32; stems::COUNT]) {
         let from = self.stem_gain;
         let max = (n as f64 / (STEM_RAMP_SECS * sr)) as f32;
-        for s in 0..stems::COUNT {
-            let target = if self.stem_mute[s] {
-                0.0
-            } else {
-                self.stem_level[s] as f32
-            };
-            let d = (target - from[s]).clamp(-max, max);
-            self.stem_gain[s] = if self.stems.is_some() {
-                from[s] + d
-            } else {
-                target
-            };
+        let has_stems = self.stems.is_some();
+        for ((gain, &level), &was) in self.stem_gain.iter_mut().zip(&self.stem_level).zip(&from) {
+            let target = level as f32;
+            let d = (target - was).clamp(-max, max);
+            *gain = if has_stems { was + d } else { target };
         }
         (from, self.stem_gain)
     }
@@ -423,6 +428,55 @@ impl Deck {
     fn jump(&mut self, to: f64, why: JumpReason) {
         self.untouched = false;
         self.player.transport.jump(to, why);
+    }
+
+    /// Something that slips is starting: with slip on and the deck playing, the track
+    /// carries on underneath from here (if it isn't already).
+    fn slip_begin(&mut self) {
+        if self.slip && self.playing() && self.slip_pos.is_none() {
+            self.slip_pos = Some(self.pos());
+        }
+    }
+
+    /// Anything slipping still going: a held hot cue, a hand on the record, a pause,
+    /// a loop.
+    fn slipping(&self) -> bool {
+        self.slip_hotcue.is_some()
+            || self.player.scratch.held()
+            || self.slip_paused
+            || self.player.transport.loop_.active
+    }
+
+    /// After a command or a block: once nothing slips any more, play on from where
+    /// the track got to underneath. A loop that turned itself on (the track's active
+    /// loop) starts slipping here.
+    fn slip_settle(&mut self) {
+        if self.player.transport.loop_.active {
+            self.slip_begin();
+        }
+        if let Some(p) = self.slip_pos
+            && !self.slipping()
+        {
+            self.slip_pos = None;
+            self.jump(p, JumpReason::Slip);
+        }
+    }
+
+    /// Stop slipping where the sound is (slip turned off, a new track).
+    fn slip_stop(&mut self) {
+        self.slip_pos = None;
+        self.slip_hotcue = None;
+        self.slip_paused = false;
+    }
+
+    /// The track underneath plays on through an `n`-frame block, at the deck's speed:
+    /// while playing, or paused by slip.
+    fn slip_advance(&mut self, n: usize, sr: f64) {
+        if let Some(p) = &mut self.slip_pos
+            && (self.player.transport.playing || self.slip_paused)
+        {
+            *p = (*p + self.player.speed * n as f64 / sr).min(self.player.transport.duration());
+        }
     }
 
     fn loop_(&mut self) -> &mut LoopState {
@@ -522,11 +576,11 @@ impl Deck {
         self.hotcues = track.cues.hot;
         self.nudge = 0.0;
         self.preview = Preview::None;
+        self.slip_stop();
         self.sync_ratio = 0.0;
         self.sync_correction = 0.0;
         self.tempo = 1.0;
         self.stem_level = [1.0; stems::COUNT];
-        self.stem_mute = [false; stems::COUNT];
         self.stem_gain = [1.0; stems::COUNT];
         (self.track.replace(track), old_grid)
     }
@@ -660,12 +714,19 @@ impl Deck {
                 }
             }
             DeckCmd::StemMute { stem, set } => {
-                if let Some(m) = self.stem_mute.get_mut(stem as usize) {
-                    *m = set.apply(*m);
+                // Muted is level 0, unmuted level 1, so the level can be dragged
+                // back up from a mute (and a stem already as asked keeps its level).
+                if let Some(l) = self.stem_level.get_mut(stem as usize) {
+                    let muted = *l <= 0.0;
+                    let mute = set.apply(muted);
+                    if mute != muted {
+                        *l = if mute { 0.0 } else { 1.0 };
+                    }
                 }
             }
             DeckCmd::SetLoop { start, end } => {
                 if end > start {
+                    self.slip_begin();
                     *self.loop_() = LoopState {
                         start: Some(start),
                         end: Some(end),
@@ -714,6 +775,7 @@ impl Deck {
                 } else if l.active {
                     self.loop_().active = false;
                 } else {
+                    self.slip_begin();
                     let start = if self.quantize {
                         self.current_beat_start()
                     } else {
@@ -739,10 +801,17 @@ impl Deck {
             }
             DeckCmd::LoopOut => {
                 let end = self.snap(self.pos());
-                if let Some(i) = self.player.transport.loop_.start
-                    && end > i
-                {
+                // From the loop in just set, or the loop playing; with neither (an
+                // old loop left, or none), from the cue point, as rekordbox does.
+                let l = self.player.transport.loop_;
+                let start = match l.start {
+                    Some(i) if l.active || l.end.is_none() => i,
+                    _ => self.cue_point,
+                };
+                if end > start {
+                    self.slip_begin();
                     let l = self.loop_();
+                    l.start = Some(start);
                     l.end = Some(end);
                     l.active = true;
                     self.event_loop(out);
@@ -757,6 +826,7 @@ impl Deck {
                 if !on {
                     self.loop_().active = false;
                 } else if let (Some(i), Some(o)) = (l.start, l.end) {
+                    self.slip_begin();
                     self.loop_().active = true;
                     if self.pos() > o {
                         self.jump(i, JumpReason::Loop);
@@ -782,6 +852,33 @@ impl Deck {
                     }
                 }
             }
+            DeckCmd::HotcueGate { slot, press } => {
+                let slot = slot as usize;
+                if self.track.is_none() || slot >= HOTCUES {
+                    return;
+                }
+                match (press, self.hotcues[slot]) {
+                    (Press::Down, Some(t)) => {
+                        if self.slip && self.playing() && self.preview == Preview::None {
+                            self.slip_begin();
+                            self.slip_hotcue = Some(slot);
+                        } else if self.slip_hotcue != Some(slot) {
+                            self.preview = Preview::Hotcue(slot);
+                        }
+                        self.jump(t, JumpReason::Hotcue);
+                        self.player.transport.playing = true;
+                    }
+                    (Press::Up, _) if self.slip_hotcue == Some(slot) => {
+                        self.slip_hotcue = None;
+                    }
+                    (Press::Up, Some(t)) if self.preview == Preview::Hotcue(slot) => {
+                        self.player.transport.playing = false;
+                        self.preview = Preview::None;
+                        self.jump(t, JumpReason::Hotcue);
+                    }
+                    _ => {}
+                }
+            }
             DeckCmd::Hotcue { slot, press } => {
                 let slot = slot as usize;
                 if self.track.is_none() || slot >= HOTCUES {
@@ -799,6 +896,12 @@ impl Deck {
                         });
                     }
                     (Press::Down, Some(t)) => {
+                        // Held on a playing deck with slip on: back to where the
+                        // track got to when it's let go.
+                        if self.slip && self.playing() {
+                            self.slip_begin();
+                            self.slip_hotcue = Some(slot);
+                        }
                         self.jump(t, JumpReason::Hotcue);
                         if !self.playing() {
                             self.player.transport.playing = true;
@@ -808,6 +911,9 @@ impl Deck {
                                 self.preview = Preview::Hotcue(slot);
                             }
                         }
+                    }
+                    (Press::Up, _) if self.slip_hotcue == Some(slot) => {
+                        self.slip_hotcue = None;
                     }
                     (Press::Up, Some(t)) if self.preview == Preview::Hotcue(slot) => {
                         self.player.transport.playing = false;
@@ -859,6 +965,17 @@ impl Deck {
             | DeckCmd::HandMove { .. }
             | DeckCmd::Bend { .. } => {}
             DeckCmd::Quantize(set) => self.quantize = set.apply(self.quantize),
+            DeckCmd::Slip(set) => {
+                self.slip = set.apply(self.slip);
+                if self.slip {
+                    // Already looping or holding the record: that slips from now.
+                    if self.slipping() {
+                        self.slip_begin();
+                    }
+                } else {
+                    self.slip_stop();
+                }
+            }
             DeckCmd::Keylock(set) => self.player.keylock = set.apply(self.player.keylock),
             DeckCmd::KeyShift(n) => self.set_key_shift(n),
             DeckCmd::KeyShiftBy(n) => self.set_key_shift(self.player.key_shift + n),
@@ -931,7 +1048,8 @@ impl Deck {
             vu: ch.vu as f64,
             stems: self.stems.is_some(),
             stem_level: self.stem_level,
-            stem_mute: self.stem_mute,
+            slip: self.slip,
+            slip_position: self.slip_pos,
         }
     }
 }
@@ -975,8 +1093,14 @@ pub struct Renderer {
     master_chain: MasterChain,
     /// Each channel after its fader and crossfader, where the effect units go.
     post: [Vec<f32>; MAX_DECKS],
+    /// Each deck's fader gain (with the crossfader), frame by frame, this block.
+    fader_gain: [Vec<f32>; MAX_DECKS],
     /// The headphone cue bus (before the head mix).
     cue: Vec<f32>,
+    /// FX CUE: each unit's effect on its target, for the headphones.
+    fx_cue: [Vec<f32>; FX_UNITS],
+    /// What FX CUE adds to the headphones' cue side, this block.
+    fx_phones: Vec<f32>,
     /// The crossfader's left and right gains, per frame of the block.
     xf_frames: Vec<[f32; 2]>,
     fx: [FxUnit; FX_UNITS],
@@ -1094,7 +1218,10 @@ impl Renderer {
             sampler: Sampler::new(sr),
             master_chain: MasterChain::new(sr),
             post: std::array::from_fn(|_| vec![0.0; MAX_BLOCK * 2]),
+            fader_gain: std::array::from_fn(|_| vec![0.0; MAX_BLOCK]),
             cue: vec![0.0; MAX_BLOCK * 2],
+            fx_cue: std::array::from_fn(|_| vec![0.0; MAX_BLOCK * 2]),
+            fx_phones: vec![0.0; MAX_BLOCK * 2],
             xf_frames: vec![[0.0; 2]; MAX_BLOCK],
             fx: std::array::from_fn(|u| FxUnit::new(sr, FxUnitState::default_for(u))),
             fx_spb: [60.0 / FALLBACK_BPM; FX_UNITS],
@@ -1312,13 +1439,16 @@ impl Renderer {
                     _ => None,
                 },
             };
+            let generation = track.generation;
             let ended = deck.player.render(&mix, buf, sr, now);
             search_mute(&mut deck.search_quiet, &mut deck.search_gain, buf, sr);
+            deck.slip_advance(n, sr);
+            deck.slip_settle();
             if ended {
                 deck.preview = Preview::None;
                 self.outbox.send(EngineEvent::TrackEnded {
                     deck: deck.id,
-                    generation: track.generation,
+                    generation,
                 });
             }
         }
@@ -1350,11 +1480,22 @@ impl Renderer {
                 self.xf_gain[1].next(k) as f32,
             ];
         }
+        // A deck with an effect cued on it is heard in the headphones through the
+        // effect, not as it is.
+        let fx_cued = |d: usize| {
+            self.fx.iter().any(|u| {
+                let s = u.state();
+                s.cue && s.target == FxTarget::Deck(DeckId::new(d).expect("a deck"))
+            })
+        };
+        let fx_cued: [bool; MAX_DECKS] = std::array::from_fn(|d| d < live && fx_cued(d));
         let cue = &mut self.cue[..n * 2];
         cue.fill(0.0);
         for d in slots(live) {
             let (ch, buf) = (&mut self.channels[d], &self.deck_buf[d][..n * 2]);
             let post = &mut self.post[d][..n * 2];
+            let gains = &mut self.fader_gain[d];
+            let to_cue = ch.pfl && !fx_cued[d];
             for f in 0..n {
                 let v = ch.fader.next(k) as f32;
                 let xf = self.xf_frames[f];
@@ -1365,23 +1506,47 @@ impl Renderer {
                         XfSide::Right => xf[1],
                         XfSide::Thru => 1.0,
                     };
+                gains[f] = g;
                 for c in 0..2 {
                     let s = buf[2 * f + c];
                     post[2 * f + c] = s * g;
-                    if ch.pfl {
+                    if to_cue {
                         cue[2 * f + c] += s;
                     }
                 }
             }
         }
 
-        // Effect units on channels, after the fader so an echo rings on after it.
+        // Effect units on channels, after the fader so an echo rings on after it. With
+        // FX CUE the effect runs on the channel before its fader, for the headphones,
+        // and the mix (if the unit's on) has that through the fader.
         let clocks: [Option<BeatClock>; FX_UNITS] = std::array::from_fn(|u| self.fx_clock(u, n));
+        let phones = &mut self.fx_phones[..n * 2];
+        phones.fill(0.0);
         for (u, clock) in clocks.iter().enumerate() {
-            if let (FxTarget::Deck(id), Some(clock)) = (self.fx[u].state().target, clock)
-                && id.index() < live
-            {
-                self.fx[u].process(&mut self.post[id.index()][..n * 2], clock);
+            let s = self.fx[u].state();
+            let (FxTarget::Deck(id), Some(clock)) = (s.target, clock) else {
+                continue;
+            };
+            let d = id.index();
+            if d >= live {
+                continue;
+            }
+            if s.cue {
+                let wet = &mut self.fx_cue[u][..n * 2];
+                wet.copy_from_slice(&self.deck_buf[d][..n * 2]);
+                self.fx[u].process(wet, clock);
+                for (i, w) in wet.iter().enumerate() {
+                    phones[i] += 0.8 * w;
+                }
+                if s.enabled {
+                    let post = &mut self.post[d][..n * 2];
+                    for (i, p) in post.iter_mut().enumerate() {
+                        *p = wet[i] * self.fader_gain[d][i / 2];
+                    }
+                }
+            } else {
+                self.fx[u].process(&mut self.post[d][..n * 2], clock);
             }
         }
 
@@ -1399,10 +1564,33 @@ impl Renderer {
         // in the headphones wherever the master is.
         self.sampler.render(&mut self.master[..n * 2], n);
         for (u, clock) in clocks.iter().enumerate() {
-            if let (FxTarget::Master, Some(clock)) = (self.fx[u].state().target, clock) {
-                self.fx[u].process(&mut self.master[..n * 2], clock);
+            let s = self.fx[u].state();
+            if let (FxTarget::Master, Some(clock)) = (s.target, clock) {
+                if s.cue {
+                    // On a copy, for the headphones; the mix has it only if it's on.
+                    let wet = &mut self.fx_cue[u][..n * 2];
+                    wet.copy_from_slice(&self.master[..n * 2]);
+                    self.fx[u].process(wet, clock);
+                    for (p, w) in self.fx_phones[..n * 2].iter_mut().zip(wet.iter()) {
+                        *p += w;
+                    }
+                    if s.enabled {
+                        self.master[..n * 2].copy_from_slice(wet);
+                    }
+                } else {
+                    self.fx[u].process(&mut self.master[..n * 2], clock);
+                }
+            }
+            if let Some(old) = self.fx[u].take_garbage() {
+                self.trash(Garbage::Fx(old));
             }
         }
+        let any_fx_cue = self.fx.iter().any(|u| u.state().cue);
+        // The master through a cued effect takes the master's place on the cue side.
+        let master_fx_cued = self
+            .fx
+            .iter()
+            .any(|u| u.state().cue && u.state().target == FxTarget::Master);
         for f in 0..n {
             let head = self.head_gain.next(k) as f32;
             // As on a DJ mixer: the cue side is the cued channels, plus the master with
@@ -1412,18 +1600,18 @@ impl Renderer {
             let mix = self.head_mix.next(k).clamp(0.0, 1.0);
             let angle = mix * std::f64::consts::FRAC_PI_2;
             let (to_cue, to_master) = (angle.cos() as f32, angle.sin() as f32);
-            let cued = any_pfl || self.master_cue;
+            let cued = any_pfl || self.master_cue || any_fx_cue;
             for c in 0..2 {
                 let m = self.master[2 * f + c];
                 let mut cue = if any_pfl {
                     0.8 * self.cue[2 * f + c]
                 } else {
                     0.0
-                };
+                } + self.fx_phones[2 * f + c];
                 let heard = if self.phones_cue_only {
                     cue
                 } else {
-                    if self.master_cue {
+                    if self.master_cue && !master_fx_cued {
                         cue += m;
                     }
                     if cued {
@@ -1806,6 +1994,14 @@ impl Renderer {
             }
             Command::Preview(p) => self.preview_cmd(p),
             Command::Fx { unit, cmd } => self.fx_cmd(unit, cmd),
+            Command::FxProgram { unit, program } => match self.fx.get_mut(unit) {
+                Some(u) => {
+                    if let Some(old) = u.load(program) {
+                        self.trash(Garbage::Fx(old));
+                    }
+                }
+                None => self.trash(Garbage::Fx(program)),
+            },
             Command::Sampler(cmd) => {
                 if let Some(old) = self.sampler.apply(cmd) {
                     self.trash(Garbage::Audio(old));
@@ -1826,6 +2022,14 @@ impl Renderer {
                 dk.preview = Preview::None;
                 let was = dk.playing();
                 let on = set.apply(was);
+                // Paused with slip on: the track plays on underneath until play.
+                if !on && was && dk.slip {
+                    dk.slip_begin();
+                    dk.slip_paused = true;
+                }
+                if on {
+                    dk.slip_paused = false;
+                }
                 dk.player.transport.playing = on;
                 if on {
                     dk.untouched = false;
@@ -1865,6 +2069,9 @@ impl Renderer {
                 if dk.track.is_some() && (dk.vinyl || !on) {
                     dk.untouched = false;
                     dk.preview = Preview::None;
+                    if on {
+                        dk.slip_begin();
+                    }
                     dk.player.hand(on, now);
                 }
             }
@@ -1890,6 +2097,7 @@ impl Renderer {
             }
             other => self.decks[d].apply(other, &mut self.outbox),
         }
+        self.decks[d].slip_settle();
     }
 
     fn set_crossfader(&mut self, v: f64) {
@@ -2220,7 +2428,7 @@ mod tests {
 
     /// A playing deck A of steady tone at full fader, with effect unit 1 (on deck A)
     /// set to `kind`.
-    fn fx_rig(kind: crate::fx::FxKind) -> Rig {
+    fn fx_rig(effect: &str) -> Rig {
         use crate::fx::FxCmd;
         let mut rig = Rig::new();
         // Deck 1 at full level with the crossfader in the middle, so the tone's level
@@ -2231,9 +2439,16 @@ mod tests {
         });
         rig.channel(0, ChannelParam::Volume, 1.0);
         rig.deck(0, DeckCmd::Play(Set::On));
+        let patch = crate::fx::factory::get(effect).unwrap();
+        let id = crate::fx::factory::program_id(&crate::fx::factory::key(effect));
+        let program = crate::fx::Program::new(&patch, SR as f64, &Default::default(), id, 1.0);
+        rig.send(Command::FxProgram {
+            unit: 0,
+            program: Box::new(program.unwrap()),
+        });
         rig.send(Command::Fx {
             unit: 0,
-            cmd: FxCmd::Kind(kind),
+            cmd: FxCmd::Beats(1.0),
         });
         rig.send(Command::Fx {
             unit: 0,
@@ -2246,8 +2461,8 @@ mod tests {
     /// the deck's tempo; AUTO goes back to the deck's.
     #[test]
     fn a_tapped_tempo_replaces_the_decks() {
-        use crate::fx::{FxCmd, FxKind};
-        let mut rig = fx_rig(FxKind::Trans);
+        use crate::fx::FxCmd;
+        let mut rig = fx_rig("trans");
         rig.run(0.5);
         let spb = |rig: &mut Rig| rig.r.fx_clock(0, 256).unwrap().secs_per_beat;
         // The test track has no grid: the deck runs at the fallback tempo.
@@ -2273,16 +2488,16 @@ mod tests {
 
     #[test]
     fn an_echo_rings_on_after_the_fader_comes_down() {
-        use crate::fx::{FxCmd, FxKind};
+        use crate::fx::FxCmd;
         // Without the echo, the fader down is silence.
-        let mut rig = fx_rig(FxKind::Echo);
+        let mut rig = fx_rig("echo");
         rig.run(1.0);
         rig.channel(0, ChannelParam::Volume, 0.0);
         rig.run(0.05);
         assert!(peak(&record(&mut rig, 0.3)) < 1e-4);
 
         // With it on, the repeats go on.
-        let mut rig = fx_rig(FxKind::Echo);
+        let mut rig = fx_rig("echo");
         rig.send(Command::Fx {
             unit: 0,
             cmd: FxCmd::Enabled(Set::On),
@@ -2301,7 +2516,7 @@ mod tests {
     #[test]
     fn a_pad_effect_is_on_while_its_pad_is_held() {
         use crate::pad_fx::{PadFx, PadFxKind};
-        let mut rig = fx_rig(crate::fx::FxKind::Echo);
+        let mut rig = fx_rig("echo");
         rig.run(0.5);
         assert_eq!(rig.snap().decks[0].pad_fx, None);
         // One beat, at the fallback 120 BPM: stopped half a second on.
@@ -2334,7 +2549,7 @@ mod tests {
     #[test]
     fn a_pad_echo_rings_out_before_the_fader() {
         use crate::pad_fx::{PadFx, PadFxKind};
-        let mut rig = fx_rig(crate::fx::FxKind::Echo);
+        let mut rig = fx_rig("echo");
         rig.deck(0, DeckCmd::PadFx(Some(PadFx::new(PadFxKind::Echo, 0.5))));
         rig.run(1.0);
         rig.deck(0, DeckCmd::PadFx(None));
@@ -2394,10 +2609,10 @@ mod tests {
 
     #[test]
     fn trans_cuts_in_time_with_the_deck() {
-        use crate::fx::{FxCmd, FxKind, FxTarget};
+        use crate::fx::{FxCmd, FxTarget};
         // No grid: the deck counts beats at 120 BPM from the start, so a 1-beat Trans
         // is open for the first quarter second of each half second, cut for the next.
-        let mut rig = fx_rig(FxKind::Trans);
+        let mut rig = fx_rig("trans");
         rig.send(Command::Fx {
             unit: 0,
             cmd: FxCmd::Enabled(Set::On),
@@ -2421,6 +2636,68 @@ mod tests {
             assert!(at(beat + 0.12) > 0.1, "open after the beat at {beat}");
             assert!(at(beat + 0.37) < 1e-3, "cut in the second half at {beat}");
         }
+    }
+
+    /// FX CUE: with the unit off, only the headphones hear the effect (here Trans,
+    /// cutting the second half of each beat) and the master plays on as it is; with
+    /// it on as well, both do.
+    #[test]
+    fn fx_cue_puts_the_effect_in_the_headphones() {
+        use crate::fx::FxCmd;
+        let mut rig = fx_rig("trans");
+        rig.master(MasterParam::HeadMix, 0.0); // the cue side only
+        rig.send(Command::Fx {
+            unit: 0,
+            cmd: FxCmd::Cue(Set::On),
+        });
+        rig.run(0.2);
+        // Both outputs, a block at a time: master left and phones left.
+        let both = |rig: &mut Rig, seconds: f64| {
+            let (mut m, mut p) = (vec![], vec![]);
+            for _ in 0..(seconds * SR as f64 / 256.0) as usize {
+                rig.r.process(&mut rig.out, 4);
+                for f in rig.out.chunks_exact(4) {
+                    m.push(f[0]);
+                    p.push(f[2]);
+                }
+            }
+            m.into_iter().zip(p).collect::<Vec<(f32, f32)>>()
+        };
+        let start = rig.pos(0);
+        let sr = SR as f64;
+        let check = |out: &[(f32, f32)], start: f64, master_cut: bool| {
+            let at = |t: f64, phones: bool| {
+                let i = ((t - start) * sr) as usize;
+                let w = &out[i - 200..i + 200];
+                w.iter()
+                    .map(|(m, p)| if phones { p.abs() } else { m.abs() })
+                    .fold(0.0, f32::max)
+            };
+            let first = (start / 0.5).ceil() * 0.5;
+            for k in 0..2 {
+                let beat = first + k as f64 * 0.5;
+                assert!(at(beat + 0.12, true) > 0.1, "phones open at {beat}");
+                assert!(at(beat + 0.37, true) < 1e-3, "phones cut at {beat}");
+                assert!(at(beat + 0.12, false) > 0.1, "master plays at {beat}");
+                let m = at(beat + 0.37, false);
+                if master_cut {
+                    assert!(m < 1e-3, "master cut at {beat}: {m}");
+                } else {
+                    assert!(m > 0.1, "master not cut at {beat}: {m}");
+                }
+            }
+        };
+        let out = both(&mut rig, 1.5);
+        check(&out, start, false);
+        rig.send(Command::Fx {
+            unit: 0,
+            cmd: FxCmd::Enabled(Set::On),
+        });
+        rig.run(0.2);
+        let start = rig.pos(0);
+        let out = both(&mut rig, 1.5);
+        check(&out, start, true);
+        assert!(rig.snap().mixer.fx[0].cue);
     }
 
     /// Run for `seconds`, keeping the master's left channel.
@@ -2970,6 +3247,49 @@ mod tests {
         let s = rig.snap().decks[0];
         assert!(s.loop_active && (s.position - 20.05).abs() < 0.01, "{s:?}");
         assert_eq!(s.cue_point, 3.0);
+    }
+
+    /// OUT with no loop in set (nothing yet, or only an old loop) loops from the cue
+    /// point; with a loop in just set, from there.
+    #[test]
+    fn loop_out_without_a_loop_in_loops_from_the_cue() {
+        let mut rig = Rig::new();
+        rig.load(0, 120.0, 120.0);
+        rig.deck(0, DeckCmd::SetCue(Some(4.0)));
+        rig.deck(0, DeckCmd::Seek(8.0));
+        rig.deck(0, DeckCmd::LoopOut);
+        rig.run(0.05);
+        let s = rig.snap().decks[0];
+        assert!(s.loop_active, "{s:?}");
+        assert_eq!(s.loop_in, Some(4.0));
+        assert!((s.loop_out.unwrap() - 8.0).abs() < 0.01, "{s:?}");
+        // Leave it, and OUT again further on: from the cue, not the old loop's in.
+        rig.deck(0, DeckCmd::Reloop(Set::Off));
+        rig.deck(0, DeckCmd::SetCue(Some(10.0)));
+        rig.deck(0, DeckCmd::Seek(12.0));
+        rig.deck(0, DeckCmd::LoopOut);
+        rig.run(0.05);
+        let s = rig.snap().decks[0];
+        assert!(s.loop_active && s.loop_in == Some(10.0), "{s:?}");
+        // IN then OUT still loops from the IN.
+        rig.deck(0, DeckCmd::Reloop(Set::Off));
+        rig.deck(0, DeckCmd::Seek(14.0));
+        rig.deck(0, DeckCmd::LoopIn);
+        rig.deck(0, DeckCmd::Seek(16.0));
+        rig.deck(0, DeckCmd::LoopOut);
+        rig.run(0.05);
+        let s = rig.snap().decks[0];
+        assert!(
+            s.loop_active && (s.loop_in.unwrap() - 14.0).abs() < 0.01,
+            "{s:?}"
+        );
+        // Behind the cue: nothing.
+        rig.deck(0, DeckCmd::Reloop(Set::Off));
+        rig.deck(0, DeckCmd::SetCue(Some(30.0)));
+        rig.deck(0, DeckCmd::Seek(20.0));
+        rig.deck(0, DeckCmd::LoopOut);
+        rig.run(0.05);
+        assert!(!rig.snap().decks[0].loop_active);
     }
 
     /// Shortening a loop with the playhead past the new end keeps its place in the
@@ -3919,6 +4239,275 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A deck playing from 10 s with slip on.
+    fn slipping_rig() -> Rig {
+        let mut rig = Rig::new();
+        rig.load(0, 120.0, 120.0);
+        // Hot cue 1 at 1 s.
+        rig.deck(0, DeckCmd::Seek(1.0));
+        rig.deck(
+            0,
+            DeckCmd::Hotcue {
+                slot: 0,
+                press: Press::Down,
+            },
+        );
+        rig.deck(
+            0,
+            DeckCmd::Hotcue {
+                slot: 0,
+                press: Press::Up,
+            },
+        );
+        rig.deck(0, DeckCmd::Slip(Set::On));
+        rig.deck(0, DeckCmd::Seek(10.0));
+        rig.deck(0, DeckCmd::Play(Set::On));
+        rig.run(0.01);
+        rig
+    }
+
+    fn near(a: f64, b: f64, what: &str) {
+        assert!((a - b).abs() < 0.03, "{what}: {a} isn't {b}");
+    }
+
+    #[test]
+    fn slip_a_held_hot_cue_comes_back_to_where_the_track_got_to() {
+        let mut rig = slipping_rig();
+        let from = rig.pos(0);
+        rig.deck(
+            0,
+            DeckCmd::Hotcue {
+                slot: 0,
+                press: Press::Down,
+            },
+        );
+        rig.run(1.0);
+        let d = rig.snap().decks[0];
+        near(d.position, 2.0, "plays from the hot cue");
+        near(d.slip_position.unwrap(), from + 1.0, "the track underneath");
+        rig.deck(
+            0,
+            DeckCmd::Hotcue {
+                slot: 0,
+                press: Press::Up,
+            },
+        );
+        rig.run(0.01);
+        let d = rig.snap().decks[0];
+        assert!(d.playing && d.slip_position.is_none(), "{d:?}");
+        near(d.position, from + 1.0, "back where the track got to");
+        // Slip off: a hot cue plays on from where it was pressed.
+        rig.deck(0, DeckCmd::Slip(Set::Off));
+        rig.deck(
+            0,
+            DeckCmd::Hotcue {
+                slot: 0,
+                press: Press::Down,
+            },
+        );
+        rig.run(0.5);
+        rig.deck(
+            0,
+            DeckCmd::Hotcue {
+                slot: 0,
+                press: Press::Up,
+            },
+        );
+        rig.run(0.01);
+        near(rig.pos(0), 1.5, "plays on from the hot cue");
+    }
+
+    #[test]
+    fn slip_a_loop_a_pause_and_a_scratch_carry_on_underneath() {
+        // A loop: on its exit, from where the track got to.
+        let mut rig = slipping_rig();
+        let from = rig.pos(0);
+        rig.deck(0, DeckCmd::BeatLoop(1.0));
+        rig.run(2.0);
+        let d = rig.snap().decks[0];
+        assert!(d.loop_active && d.position < from + 0.6, "{d:?}");
+        rig.deck(0, DeckCmd::BeatLoop(1.0));
+        rig.run(0.01);
+        near(rig.pos(0), from + 2.0, "out of the loop");
+        assert!(rig.snap().decks[0].slip_position.is_none());
+        // A pause: on play, from where the track got to.
+        let from = rig.pos(0);
+        rig.deck(0, DeckCmd::Play(Set::Off));
+        rig.run(1.0);
+        let d = rig.snap().decks[0];
+        assert!(!d.playing, "paused");
+        near(d.position, from, "the sound stays");
+        near(d.slip_position.unwrap(), from + 1.0, "the track plays on");
+        rig.deck(0, DeckCmd::Play(Set::On));
+        rig.run(0.01);
+        near(rig.pos(0), from + 1.0, "plays on from there");
+        // A hand on the record.
+        let from = rig.pos(0);
+        rig.deck(0, DeckCmd::Hand(true));
+        rig.run(1.0);
+        rig.deck(0, DeckCmd::Hand(false));
+        rig.run(0.01);
+        near(rig.pos(0), from + 1.0, "let go");
+        // A beat jump doesn't slip.
+        let from = rig.pos(0);
+        rig.deck(0, DeckCmd::BeatJump(4.0));
+        rig.run(0.01);
+        assert!(rig.snap().decks[0].slip_position.is_none());
+        near(rig.pos(0), from + 2.0, "jumped");
+    }
+
+    #[test]
+    fn slip_turned_off_stays_where_it_sounds_and_needs_a_playing_deck() {
+        let mut rig = slipping_rig();
+        rig.deck(
+            0,
+            DeckCmd::Hotcue {
+                slot: 0,
+                press: Press::Down,
+            },
+        );
+        rig.run(0.5);
+        rig.deck(0, DeckCmd::Slip(Set::Off));
+        rig.deck(
+            0,
+            DeckCmd::Hotcue {
+                slot: 0,
+                press: Press::Up,
+            },
+        );
+        rig.run(0.01);
+        near(rig.pos(0), 1.5, "stays");
+        // Paused: a held hot cue is a preview, as without slip.
+        rig.deck(0, DeckCmd::Slip(Set::On));
+        rig.deck(0, DeckCmd::Play(Set::Off));
+        rig.deck(0, DeckCmd::Slip(Set::Off));
+        rig.deck(0, DeckCmd::Slip(Set::On));
+        rig.deck(0, DeckCmd::Seek(20.0));
+        rig.run(0.01);
+        assert!(rig.snap().decks[0].slip_position.is_none());
+        rig.deck(
+            0,
+            DeckCmd::Hotcue {
+                slot: 0,
+                press: Press::Down,
+            },
+        );
+        rig.run(0.5);
+        assert!(rig.snap().decks[0].slip_position.is_none());
+    }
+
+    #[test]
+    fn a_gated_hot_cue_plays_only_while_held() {
+        let gate = |rig: &mut Rig, press| rig.deck(0, DeckCmd::HotcueGate { slot: 0, press });
+        // Playing: back to the hot cue, waiting there.
+        let mut rig = slipping_rig();
+        rig.deck(0, DeckCmd::Slip(Set::Off));
+        gate(&mut rig, Press::Down);
+        rig.run(0.5);
+        let d = rig.snap().decks[0];
+        assert!(d.playing, "{d:?}");
+        near(d.position, 1.5, "from the hot cue");
+        // Again while held (another pad): from the hot cue again.
+        gate(&mut rig, Press::Down);
+        rig.run(0.25);
+        near(rig.pos(0), 1.25, "again");
+        gate(&mut rig, Press::Up);
+        rig.run(0.25);
+        let d = rig.snap().decks[0];
+        assert!(!d.playing, "{d:?}");
+        near(d.position, 1.0, "back to the hot cue");
+        // Stopped: the same.
+        gate(&mut rig, Press::Down);
+        rig.run(0.5);
+        assert!(rig.snap().decks[0].playing);
+        gate(&mut rig, Press::Up);
+        rig.run(0.05);
+        assert!(!rig.snap().decks[0].playing);
+        near(rig.pos(0), 1.0, "back to the hot cue");
+        // Slip on and playing: on from where the track got to.
+        let mut rig = slipping_rig();
+        let from = rig.pos(0);
+        gate(&mut rig, Press::Down);
+        rig.run(0.5);
+        gate(&mut rig, Press::Down);
+        rig.run(0.5);
+        near(rig.pos(0), 1.5, "again, slipping");
+        gate(&mut rig, Press::Up);
+        rig.run(0.01);
+        let d = rig.snap().decks[0];
+        assert!(d.playing && d.slip_position.is_none(), "{d:?}");
+        near(d.position, from + 1.0, "where the track got to");
+        // An empty hot cue: nothing.
+        rig.deck(
+            0,
+            DeckCmd::HotcueGate {
+                slot: 5,
+                press: Press::Down,
+            },
+        );
+        rig.run(0.01);
+        assert_eq!(rig.snap().decks[0].hotcues[5], None);
+    }
+
+    #[test]
+    fn muting_a_stem_sets_its_level_to_zero_and_unmuting_to_one() {
+        let mut rig = Rig::new();
+        rig.load(0, 120.0, 120.0);
+        let level = |rig: &mut Rig| {
+            rig.run(0.01);
+            rig.snap().decks[0].stem_level[2]
+        };
+        rig.deck(
+            0,
+            DeckCmd::StemLevel {
+                stem: 2,
+                level: 0.4,
+            },
+        );
+        assert_eq!(level(&mut rig), 0.4);
+        // Already unmuted: the level stays.
+        rig.deck(
+            0,
+            DeckCmd::StemMute {
+                stem: 2,
+                set: Set::Off,
+            },
+        );
+        assert_eq!(level(&mut rig), 0.4);
+        rig.deck(
+            0,
+            DeckCmd::StemMute {
+                stem: 2,
+                set: Set::Toggle,
+            },
+        );
+        assert_eq!(level(&mut rig), 0.0);
+        // Dragging the level back up is an unmute.
+        rig.deck(
+            0,
+            DeckCmd::StemLevel {
+                stem: 2,
+                level: 0.3,
+            },
+        );
+        assert_eq!(level(&mut rig), 0.3);
+        rig.deck(
+            0,
+            DeckCmd::StemMute {
+                stem: 2,
+                set: Set::On,
+            },
+        );
+        rig.deck(
+            0,
+            DeckCmd::StemMute {
+                stem: 2,
+                set: Set::Toggle,
+            },
+        );
+        assert_eq!(level(&mut rig), 1.0);
     }
 
     #[test]

@@ -69,7 +69,10 @@ fn windows_resources() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
-    let icon = "assets/icons/earshot.ico";
+    let icon = std::path::Path::new("assets")
+        .join("icons")
+        .join("earshot.ico");
+    let icon = icon.to_str().expect("a UTF-8 path");
     println!("cargo:rerun-if-changed={icon}");
     winresource::WindowsResource::new()
         .set_icon(icon)

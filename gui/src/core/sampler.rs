@@ -330,7 +330,7 @@ mod tests {
     fn the_bank_saves_and_reads_back() {
         let mut bank = Bank::default();
         *bank.slot_mut(slot(2)) = Slot {
-            file: Some("/sounds/Air Horn.wav".into()),
+            file: Some(Path::new("sounds").join("Air Horn.wav")),
             volume: 0.5,
             looping: true,
         };
@@ -342,9 +342,9 @@ mod tests {
         assert_eq!(back.files().count(), 1);
         // A short list, with fields missing and a volume out of range: the rest are
         // empty, at their defaults.
-        let odd: Bank = serde_json::from_str(r#"[{"file": "/a.wav", "volume": 7}, {}]"#).unwrap();
+        let odd: Bank = serde_json::from_str(r#"[{"file": "a.wav", "volume": 7}, {}]"#).unwrap();
         assert_eq!(odd.slot(slot(0)).volume, 1.0);
-        assert_eq!(odd.slot(slot(0)).file.as_deref(), Some(Path::new("/a.wav")));
+        assert_eq!(odd.slot(slot(0)).file.as_deref(), Some(Path::new("a.wav")));
         assert_eq!(*odd.slot(slot(1)), Slot::default());
         assert_eq!(*odd.slot(slot(15)), Slot::default());
         // More than there are slots: the first 16.
@@ -402,7 +402,8 @@ mod tests {
         assert_eq!(load(&p, slot(0), &file, new).unwrap_err(), SUPERSEDED);
         // A file that isn't there says so.
         let t = request_load(&p, slot(0));
-        let e = load(&p, slot(0), Path::new("/no/such/sound.wav"), t).unwrap_err();
+        let missing = Path::new("no").join("such").join("sound.wav");
+        let e = load(&p, slot(0), &missing, t).unwrap_err();
         assert_ne!(e, SUPERSEDED);
         assert!(p.lock().unwrap().sampler.slots[0].audio.is_none());
     }

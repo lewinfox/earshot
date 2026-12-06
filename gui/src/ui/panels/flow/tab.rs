@@ -15,11 +15,18 @@ use crate::ui::panels::{Cx, Panel, RightPanes};
 use crate::ui::widgets::StackItem;
 
 /// The right icon stack.
-const ASIDES: [StackItem<Aside>; 1] = [StackItem::new(
-    Aside::Suggestions,
-    "💡",
-    "Suggestions: what could follow the selected card",
-)];
+const ASIDES: [StackItem<Aside>; 2] = [
+    StackItem::new(
+        Aside::Suggestions,
+        "💡",
+        "Suggestions: what could follow the selected card",
+    ),
+    StackItem::new(
+        Aside::Camelot,
+        "🎡",
+        crate::ui::panels::library::CAMELOT_TIP,
+    ),
+];
 
 pub struct FlowTab<'a> {
     pub flow: &'a mut FlowUi,
@@ -67,6 +74,7 @@ impl Panel for FlowTab<'_> {
                 row: row_w,
             };
             let picked = panes.show(t, cx, |ui, aside, cx| match aside {
+                Aside::Camelot => self.library.camelot(ui, cx),
                 Aside::Suggestions => {
                     let lib = &mut *self.library;
                     let focus = lib.focused_pane == Pane::Suggest;

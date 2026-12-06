@@ -48,6 +48,7 @@ A name goes from the general to the particular: where, what, which part, what to
 | `deck_N_cue_delete` | pressed (1) or let go (0) | delete the memory cue just called |
 | `deck_N_grid_nudge` | milliseconds (negative: earlier) | nudge the grid |
 | `deck_N_vinyl_mode` | — | vinyl mode (jog wheels scratch) |
+| `deck_N_slip` | — | slip mode |
 | `deck_N_scratch_hold` | pressed (1) or let go (0) | hand on the record (scratch) |
 | `deck_N_scratch` | seconds of track (negative: back) | scratch |
 | `deck_N_pitch_bend` | seconds of track (negative: back) | bend the speed |
@@ -60,7 +61,7 @@ A name goes from the general to the particular: where, what, which part, what to
 | `deck_N_set_pad_mode_pad_fx_1` | pressed (1) or let go (0) | pad mode |
 | `deck_N_set_pad_mode_pad_fx_2` | pressed (1) or let go (0) | pad mode |
 | `deck_N_set_pad_mode_key_shift` | pressed (1) or let go (0) | pad mode |
-| `deck_N_keyboard_pad` | the pad, 1 to 8 | keyboard pad: pick the hot cue, then play it in this key |
+| `deck_N_keyboard_pad` | the pad, 1 to 8 | keyboard pad: pick the hot cue, then play it in this key while held |
 | `deck_N_keyboard_pad_shift` | the pad, 1 to 8 | pad with SHIFT: page before (7) / after (8); keyboard: pick again (1-6) |
 | `deck_N_key_shift_pad` | the pad, 1 to 8 | key shift pad: set the key |
 | `deck_N_key_shift_pad_shift` | the pad, 1 to 8 | pad with SHIFT: page before (7) / after (8); keyboard: pick again (1-6) |
@@ -88,6 +89,7 @@ A name goes from the general to the particular: where, what, which part, what to
 | Command | Number | What it does |
 |---|---|---|
 | `fx_N_on` | — | effect on / off |
+| `fx_N_cue` | — | effect in the headphones (FX CUE) |
 | `fx_N_release` | pressed (1) or let go (0) | effect off, with the release effect |
 | `fx_N_level` | 0 to 1 | effect level |
 | `fx_N_beats_halve` | pressed (1) or let go (0) | halve the effect's length |

@@ -1,0 +1,27 @@
+{
+  "name": "Kill",
+  "info": "Fades the sound out to nothing as the knob comes up (the DJM-S11's KILL): a quick mute or a long fade by hand.",
+  "knob_info": "How far down: fully right is silence",
+  "group": "Earshot",
+  "beats": {
+    "default": 1,
+    "min": 0.0625,
+    "max": 16
+  },
+  "mix": {
+    "dry": 1,
+    "wet": 0,
+    "trail": 0
+  },
+  "blocks": [],
+  "knob": [
+    {
+      "target": "mix.dry",
+      "from": 1,
+      "to": 0,
+      "shape": {
+        "in": 2
+      }
+    }
+  ]
+}

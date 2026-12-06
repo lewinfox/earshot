@@ -11,7 +11,7 @@ use super::{DeckInfo, DeckUi, Scrub};
 use crate::core::bus::DeckControl;
 use crate::core::command::{Command, DeckCmd, ViewCmd};
 use crate::ui::panels::library::drag;
-use crate::ui::panels::{Cx, Panel};
+use crate::ui::panels::{CoreView, Cx, Panel};
 
 impl DeckUi {
     // ---- the scrolling waveform (drawn in the stacked row above the decks) -----------
@@ -26,6 +26,7 @@ impl DeckUi {
         height: f32,
         info: &DeckInfo,
         half_window: f64,
+        v: Option<&CoreView>,
         out: &mut Vec<Command>,
     ) {
         let (rect, resp) =
@@ -124,7 +125,7 @@ impl DeckUi {
         if let Some(id) = drag::take_track(&resp) {
             self.send(out, DeckCmd::Load(id));
         }
-        self.library_menu(&resp, out);
+        self.library_menu(&resp, v, out);
     }
 
     pub(super) fn bar_beat(&self, info: &DeckInfo) -> Option<String> {
@@ -137,6 +138,7 @@ impl DeckUi {
         &mut self,
         ui: &mut Ui,
         info: &DeckInfo,
+        v: Option<&CoreView>,
         out: &mut Vec<Command>,
         height: f32,
     ) {
@@ -163,7 +165,7 @@ impl DeckUi {
             let at = ((p.x - rect.left()) / rect.width()).clamp(0.0, 1.0) as f64;
             self.control(out, DeckControl::Position, at);
         }
-        self.library_menu(&resp, out);
+        self.library_menu(&resp, v, out);
     }
 }
 
@@ -182,7 +184,13 @@ pub struct WavePanel<'a> {
 impl Panel for WavePanel<'_> {
     fn ui(&mut self, ui: &mut Ui, cx: &mut Cx) {
         let info = cx.engine.deck(self.deck.id);
-        self.deck
-            .show_wave(ui, self.height, info, cx.prefs.wave_zoom, cx.out);
+        self.deck.show_wave(
+            ui,
+            self.height,
+            info,
+            cx.prefs.wave_zoom,
+            Some(&cx.core),
+            cx.out,
+        );
     }
 }

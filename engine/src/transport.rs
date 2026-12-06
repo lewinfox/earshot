@@ -30,6 +30,9 @@ pub enum JumpReason {
     Restore,
     /// Playback reached the end of the track.
     End,
+    /// Slip mode: what slipped (a held hot cue, a scratch, a loop, a pause) is over,
+    /// and playback goes on from where the track got to underneath.
+    Slip,
 }
 
 pub struct Transport {

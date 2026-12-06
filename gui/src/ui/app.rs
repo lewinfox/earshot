@@ -148,6 +148,8 @@ pub struct EarshotApp {
     edits: edit::History,
     /// Where tracks come from (music folders, other libraries), as the Store has them.
     sources: Vec<crate::core::sources::Source>,
+    /// The effects the units can run: the factory ones and the user's.
+    effects: crate::core::effects::Effects,
     /// The USB sticks plugged in (`core::drives`), and which earshot is using.
     drives: Vec<crate::core::drives::Drive>,
     /// Each effect unit's TAP presses.
@@ -484,6 +486,7 @@ impl EarshotApp {
             history: History::default(),
             edits: edit::History::default(),
             sources: vec![],
+            effects: crate::core::effects::Effects::load(services.folders.effects()),
             drives: vec![],
             _drives_stop: drives_stop,
             fx_taps: Default::default(),
@@ -1072,10 +1075,55 @@ impl EarshotApp {
         }
     }
 
+    /// Save, delete or re-read the user's effects, telling the lab how it went.
+    fn effects_cmd(&mut self, cmd: crate::core::effects::EffectsCmd) {
+        use crate::core::effects::EffectsCmd;
+        match cmd {
+            EffectsCmd::Save { key, patch } => match self.effects.save(key.as_deref(), &patch) {
+                Ok(key) => self.panels.fx_lab.saved(key, &self.effects),
+                Err(e) => self.panels.fx_lab.failed(e),
+            },
+            EffectsCmd::Delete(key) => match self.effects.delete(&key) {
+                Ok(()) => self.panels.fx_lab.deleted(&key, &self.effects),
+                Err(e) => self.panels.fx_lab.failed(e),
+            },
+            EffectsCmd::Reload => self.effects.reload(),
+        }
+    }
+
+    /// Run the effect `pick` means on effect unit `unit`.
+    fn pick_effect(&mut self, unit: usize, pick: &crate::core::effects::Pick) {
+        // Stepping: show where it's got to among them all.
+        if !matches!(pick, crate::core::effects::Pick::Key(_)) {
+            crate::ui::panels::fx::flash_picker(&self.ctx, unit);
+        }
+        let running = self.frame.snap.as_ref().and_then(|s| s.mixer.fx.get(unit));
+        let program = running.map_or(
+            earshot_engine::FxUnitState::default_for(unit).program,
+            |s| s.program,
+        );
+        let Some(effect) = self.effects.pick(program, pick) else {
+            return;
+        };
+        let (id, patch) = (effect.program_id(), effect.patch.clone());
+        let loaded = self.player.lock().unwrap().load_fx(unit, id, &patch);
+        if let Err(e) = loaded {
+            self.notify(notice::Level::Warning, format!("Effect: {e}"));
+        }
+    }
+
     /// Commands about what's on screen, loads, previews and restarting audio.
     fn dispatch_ui(&mut self, cmd: Command) {
         match cmd {
             Command::View(v) => self.view_cmd(v),
+            Command::FxEffect(unit, pick) => self.pick_effect(unit, &pick),
+            Command::FxPatch(unit, id, patch) => {
+                let loaded = self.player.lock().unwrap().load_fx(unit, id, &patch);
+                if let Err(e) = loaded {
+                    self.panels.fx_lab.failed(e);
+                }
+            }
+            Command::Effects(c) => self.effects_cmd(c),
             Command::App(AppCmd::ReconnectMidi) => self.connect_midi(),
             Command::App(AppCmd::UseController(device)) => {
                 if self.any_playing() {
@@ -1119,10 +1167,10 @@ impl EarshotApp {
                 // the two don't both act.
                 if let Some(hold) = crate::core::midi::display_only_value(control) {
                     let now = self.frame.snap.as_ref().and_then(|s| control.get(s));
-                    if now.is_some_and(|v| (v - hold).abs() > 1e-9) {
-                        if let Some(c) = crate::core::midi::set_command(control, hold) {
-                            self.dispatch(c);
-                        }
+                    if now.is_some_and(|v| (v - hold).abs() > 1e-9)
+                        && let Some(c) = crate::core::midi::set_command(control, hold)
+                    {
+                        self.dispatch(c);
                     }
                 }
             }
@@ -1186,6 +1234,22 @@ impl EarshotApp {
                 self.lib
                     .store
                     .send(settings::save(settings::QUICK_ANALYSE_NEW, &on));
+            }
+            Command::App(AppCmd::ShowStreaming(on)) => {
+                self.settings.show_streaming = on;
+                self.lib
+                    .store
+                    .send(settings::save(settings::SHOW_STREAMING, &on));
+                // The libraries read already are listed again, with or without them.
+                let ids: Vec<_> = self.sources.iter().map(|s| s.id).collect();
+                for id in ids {
+                    if let Some(super::panels::library::external::Status::Ready(lib)) =
+                        self.panels.library.external.status(id)
+                    {
+                        let lib = lib.clone();
+                        self.list_outside(id, &lib);
+                    }
+                }
             }
             Command::App(AppCmd::ScanAtStart(on)) => {
                 self.settings.scan_at_start = on;
@@ -1381,6 +1445,7 @@ impl EarshotApp {
                     .clone()
                     .filter(|(t, f)| *t == track && !gone(f))
                     .map(|(_, f)| f);
+                self.library_on_screen();
                 let mut source = self.prefs.layout().source;
                 let mut out = vec![];
                 let note = self
@@ -1491,6 +1556,7 @@ impl EarshotApp {
             ViewCmd::StemMode(m) => self.prefs.stem_mode = m,
             ViewCmd::PretendController(on) => self.prefs.set_pretend_controller(on),
             ViewCmd::UiScale(z) => self.prefs.ui_scale = prefs::ui_scale(z),
+            ViewCmd::BpmRange(p) => self.prefs.bpm_range = prefs::bpm_range(p),
             ViewCmd::Resize(region, size) => {
                 let sizes = &mut self.prefs.layout_mut().sizes;
                 match region {
@@ -1584,8 +1650,11 @@ impl EarshotApp {
             loaded: &[],
             offline: &self.offline,
             buckets: &activity,
+            sources: &self.sources,
+            bpm_range: self.prefs.bpm_range / 100.0,
         };
         lib.suggest.refresh(&view, &decks, selected);
+        lib.camelot.refresh(&view, &decks, selected);
     }
 
     /// Draw the window, collecting what it asks for.
@@ -1627,10 +1696,13 @@ impl EarshotApp {
                 loaded: &loaded,
                 offline: &self.offline,
                 buckets: &activity,
+                sources: &self.sources,
+                bpm_range: self.prefs.bpm_range / 100.0,
             },
             engine: &self.frame,
             theme: &THEME,
             prefs: &self.prefs,
+            effects: &self.effects,
             shell: self.shell,
             out: &mut out,
         };
@@ -1708,6 +1780,7 @@ impl EarshotApp {
             analysis: AnalysisEnv {
                 quick_new: self.settings.quick_analyse_new,
                 scan_at_start: self.settings.scan_at_start,
+                show_streaming: self.settings.show_streaming,
                 on_remove: self.settings.on_remove,
                 workers: self.background_workers,
                 cores: analysis::cores(),
@@ -1834,8 +1907,8 @@ impl eframe::App for EarshotApp {
         self.save_flow();
         for id in take_wanted_art(ctx) {
             let media = &mut self.panels.library.media;
-            if !media.art.contains_key(&id) {
-                media.art.insert(id, None);
+            if let std::collections::hash_map::Entry::Vacant(e) = media.art.entry(id) {
+                e.insert(None);
                 self.art_loader.send(id);
             }
         }

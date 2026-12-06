@@ -70,6 +70,7 @@ impl Camera {
     /// The view, once it has held still a moment since it moved and isn't what was
     /// saved. Counts it as saved. Called every frame, at frame time `now` (seconds).
     /// `busy`: the pointer is down, so it may move again.
+    #[allow(clippy::wrong_self_convention)] // "the view to save", not a conversion
     pub fn to_save(&mut self, busy: bool, now: f64) -> Option<Rect> {
         if std::mem::take(&mut self.moved) {
             self.moved_at = Some(now);

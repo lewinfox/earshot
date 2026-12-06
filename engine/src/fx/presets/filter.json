@@ -1,0 +1,42 @@
+{
+  "name": "Filter",
+  "info": "A resonant low-pass whose cutoff sweeps up and down once every four lengths (Pioneer's FILTER: \"changes the cut-off frequency cyclically\").",
+  "knob_info": "How much of the effect: fully left the original, fully right only the filtered sound",
+  "group": "Beat FX",
+  "beats": {
+    "default": 1,
+    "min": 0.0625,
+    "max": 16
+  },
+  "mix": {
+    "dry": 0,
+    "wet": 1,
+    "trail": 0
+  },
+  "blocks": [
+    {
+      "id": "filter",
+      "kind": "filter",
+      "params": {
+        "mode": 0,
+        "cutoff": 200,
+        "resonance": 0.55,
+        "depth": 6.5,
+        "rate": 4,
+        "shape": 0
+      }
+    }
+  ],
+  "knob": [
+    {
+      "target": "mix.dry",
+      "from": 1,
+      "to": 0
+    },
+    {
+      "target": "mix.wet",
+      "from": 0,
+      "to": 1
+    }
+  ]
+}

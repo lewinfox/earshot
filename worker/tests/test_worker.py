@@ -280,7 +280,7 @@ def test_deadline(worker, click_wav):
 
 
 def test_bad_requests_keep_loop_alive(worker, click_wav):
-    worker.analyse(40, "/definitely/not/here.wav", "static")
+    worker.analyse(40, os.path.join("definitely", "not", "here.wav"), "static")
     msgs = worker.job(40)
     assert [m["type"] for m in msgs] == ["started", "error"] and msgs[-1]["error"]
     worker.send({"id": 41, "type": "nonsense"})

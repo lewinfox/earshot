@@ -1,0 +1,37 @@
+{
+  "name": "Ducking",
+  "info": "The volume dips on each cycle and swells back: a pumping, sidechain feel rather than Trans' chop.",
+  "knob_info": "How deep the dips go",
+  "group": "Earshot",
+  "beats": {
+    "default": 1,
+    "min": 0.0625,
+    "max": 16
+  },
+  "mix": {
+    "dry": 0,
+    "wet": 1,
+    "trail": 0
+  },
+  "blocks": [
+    {
+      "id": "gate",
+      "kind": "gate",
+      "params": {
+        "soft": 0.5,
+        "duty": 0.7,
+        "edge": 20
+      }
+    }
+  ],
+  "knob": [
+    {
+      "target": "gate.depth",
+      "from": 0,
+      "to": 1,
+      "shape": {
+        "out": 2
+      }
+    }
+  ]
+}

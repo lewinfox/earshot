@@ -111,8 +111,8 @@ impl EarshotApp {
         let flow = &mut self.panels.flow;
         match c {
             CollectionCmd::KeepOffline { .. } => unreachable!("run above"),
-            CollectionCmd::Open(id) => match self.collections.get(id).map(|c| c.kind) {
-                Some(kind) => {
+            CollectionCmd::Open(id) => {
+                if let Some(kind) = self.collections.get(id).map(|c| c.kind) {
                     // A Flow goes on the canvas. Beside it (the Flow tab), the track
                     // list stays as it was; elsewhere it lists the Flow's tracks.
                     if kind == CollectionKind::Flow {
@@ -122,8 +122,7 @@ impl EarshotApp {
                         lib.browser.set_scope(Scope::Collection(id));
                     }
                 }
-                None => {}
-            },
+            }
             CollectionCmd::Show(id) => {
                 if self.collections.get(id).is_some() {
                     lib.browser.set_scope(Scope::Collection(id));
@@ -184,6 +183,8 @@ impl EarshotApp {
                 } else {
                     // Shown where it lives (the Playlists or Crates tab), picked in
                     // its tree, its name ready to type over (`pending_rename`).
+                    self.library_on_screen();
+                    let lib = &mut self.panels.library;
                     lib.browser.set_scope(Scope::Collection(id));
                     let tab = match kind.section() {
                         Some(Section::Crates) => Some(Source::Crates),
@@ -301,6 +302,21 @@ impl EarshotApp {
     }
 
     /// Prepare's Flow tab.
+    /// Bring the library on screen, to show something in it: its tab, in a mode
+    /// that has one; Perform's, from one that has none.
+    pub(super) fn library_on_screen(&mut self) {
+        match self.prefs.mode {
+            Mode::Perform | Mode::Prepare => {}
+            Mode::Controller => {
+                self.panels.controller.tab = crate::ui::panels::controller::ControllerTab::Library;
+            }
+            Mode::FxLab => self.panels.fx_lab.tab = crate::ui::panels::fx_lab::LabTab::Library,
+            Mode::Debug => {
+                self.set_mode(Mode::Perform);
+            }
+        }
+    }
+
     pub(super) fn show_flow_tab(&mut self) {
         self.set_mode(Mode::Prepare);
         self.prefs.prepare.tool = Tool::Flow;
@@ -406,7 +422,7 @@ impl EarshotApp {
         let decks = &self.panels.decks;
         let deck = deck.unwrap_or_else(|| match self.prefs.mode {
             Mode::Prepare => self.prefs.target(),
-            Mode::Perform | Mode::Controller | Mode::Debug => {
+            Mode::Perform | Mode::Controller | Mode::Debug | Mode::FxLab => {
                 DeckId::first(self.prefs.decks().len())
                     .find(|d| !decks[d.index()].playing())
                     .unwrap_or(DeckId::new(0).expect("deck 1"))

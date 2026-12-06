@@ -90,7 +90,7 @@ pub enum XfSide {
 impl XfSide {
     /// Decks 1 and 3 on the left, 2 and 4 on the right, as on a four-deck mixer.
     pub fn default_for(deck: DeckId) -> XfSide {
-        if deck.index() % 2 == 0 {
+        if deck.index().is_multiple_of(2) {
             XfSide::Left
         } else {
             XfSide::Right
@@ -115,12 +115,27 @@ pub enum DeckCmd {
     LoopOut,
     /// Turn the stored loop on or off.
     Reloop(Set),
+    /// Slip mode on or off. On, while the deck is playing, a held hot cue, a hand on
+    /// the record, a loop and a pause move the sound but not the track, which plays
+    /// on underneath at the deck's tempo ([`crate::DeckSnap::slip_position`]); when
+    /// it's over, playback goes on from there. Turned off, the deck stays where it
+    /// sounds.
+    Slip(Set),
     LoopScale(f64),
     Hotcue {
         slot: u8,
         press: Press,
     },
     HotcueClear(u8),
+    /// A hot cue that plays only while held, whether the deck was playing or not
+    /// (keyboard mode's pads): let go, the deck goes back to the hot cue and waits
+    /// there, or with slip on (and the deck playing) carries on from where the track
+    /// got to underneath. Pressed again while held (another pad), it plays from the
+    /// hot cue again. An empty hot cue does nothing.
+    HotcueGate {
+        slot: u8,
+        press: Press,
+    },
     /// Tempo change, as a fraction (within the deck's [`TempoRange`]).
     Rate(f64),
     /// The tempo fader moved to this position (-1..1 across its range). It sets the
@@ -183,7 +198,8 @@ pub enum DeckCmd {
         stem: u8,
         level: f64,
     },
-    /// Mute a stem, or unmute it (its level stays).
+    /// Mute a stem (its level to 0), or unmute it (its level back to 1). A stem
+    /// already muted or not, as asked, is left as it is.
     StemMute {
         stem: u8,
         set: Set,
@@ -475,6 +491,13 @@ pub enum Command {
     Fx {
         unit: usize,
         cmd: FxCmd,
+    },
+    /// Run this effect on a unit from now on: built by the app from a
+    /// [`crate::Patch`] (building allocates; running doesn't). An edit of the effect
+    /// already running keeps what's ringing.
+    FxProgram {
+        unit: usize,
+        program: Box<crate::fx::Program>,
     },
     /// The sampler ([`crate::sampler`]).
     Sampler(SamplerCmd),

@@ -57,6 +57,8 @@ pub struct LibTrack {
     /// That object has been downloaded (`files.cached_size`): it plays without a
     /// connection.
     pub downloaded: bool,
+    /// A streaming service's track, from another library: shown, never played.
+    pub stream: Option<crate::core::external::Stream>,
 }
 
 /// (track id, waveform thumbnail)
@@ -265,6 +267,7 @@ pub fn tracks(c: &Connection, ids: Option<&[i64]>) -> Result<Vec<LibTrack>> {
                     plays: played.get(&id).map_or(0, |p| p.0),
                     last_played: played.get(&id).map(|p| p.1),
                     downloaded: remote.get(&id).is_some_and(|r| r.1),
+                    stream: None,
                     remote: remote.remove(&id).map(|r| r.0),
                     path: path.to_string_lossy().into_owned(),
                 }
@@ -276,7 +279,31 @@ pub fn tracks(c: &Connection, ids: Option<&[i64]>) -> Result<Vec<LibTrack>> {
 /// `path` is `root` or inside it.
 pub(super) fn under(path: &[u8], root: &[u8]) -> bool {
     let root = root.strip_suffix(b"/").unwrap_or(root);
-    path.starts_with(root) && (path.len() == root.len() || path[root.len()] == b'/')
+    let root = root
+        .strip_suffix(b"\\")
+        .filter(|_| cfg!(windows))
+        .unwrap_or(root);
+    path.starts_with(root) && (path.len() == root.len() || is_separator(path[root.len()]))
+}
+
+/// A byte that separates a stored path's folders: `/`, and on Windows `\` too.
+pub(super) fn is_separator(b: u8) -> bool {
+    b == b'/' || (cfg!(windows) && b == b'\\')
+}
+
+/// What the paths inside the folder `root` start with: `root/`, and on Windows
+/// `root\` too (for a `LIKE`-free prefix match in SQL, by `substr`).
+pub(super) fn inside_prefixes(root: &[u8]) -> [Vec<u8>; 2] {
+    let mut root = root.to_vec();
+    while root.last().is_some_and(|&b| is_separator(b)) {
+        root.pop();
+    }
+    let with = |sep: u8| {
+        let mut p = root.clone();
+        p.push(sep);
+        p
+    };
+    [with(b'/'), with(if cfg!(windows) { b'\\' } else { b'/' })]
 }
 
 /// Every source, folders first (by path), then libraries.
@@ -833,7 +860,8 @@ pub fn collections(c: &Connection) -> Result<Vec<Collection>> {
             tracks.entry(r.get(0)?).or_default().push(r.get(1)?);
         }
     }
-    let mut graphs: HashMap<i64, (Vec<FlowNode>, Vec<(NodeId, NodeId)>)> = HashMap::new();
+    type Graph = (Vec<FlowNode>, Vec<(NodeId, NodeId)>);
+    let mut graphs: HashMap<i64, Graph> = HashMap::new();
     let mut st = c.prepare("SELECT collection_id, id, track_id FROM flow_nodes")?;
     let mut q = st.query([])?;
     while let Some(r) = q.next()? {

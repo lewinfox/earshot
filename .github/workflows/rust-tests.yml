@@ -1,7 +1,7 @@
-# The Rust workspace's tests (`make test`) on Linux and macOS, the platforms earshot
-# ships for (Windows builds but isn't tested yet). Tests that need a real track stay
-# #[ignore]d. Called by ci.yml, which runs them, and cache.yml, which only compiles
-# them (warm-cache) and saves the cache ci.yml restores.
+# The Rust workspace's tests (`make test`) on Linux, macOS and Windows. Tests that
+# need a real track stay #[ignore]d. Called by ci.yml, which runs them, and
+# cache.yml, which only compiles them (warm-cache) and saves the cache ci.yml
+# restores.
 #
 # A run can only restore caches saved on its own branch or the default branch
 # (develop): a cache a PR saved would only serve re-runs of that PR, so only
@@ -19,6 +19,8 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
+  # A warning fails the run, on every platform (code one platform leaves unused, too).
+  RUSTFLAGS: -D warnings
 
 jobs:
   rust:
@@ -34,6 +36,8 @@ jobs:
             os: ubuntu-24.04
           - name: macos
             os: macos-latest # Apple silicon, as the release builds
+          - name: windows
+            os: windows-latest
     steps:
       - uses: actions/checkout@v7
 
@@ -50,6 +54,14 @@ jobs:
       - uses: ./.github/actions/build-deps
         with:
           save-cache: ${{ inputs.warm-cache }}
+
+      # Every target in one build: the libraries as themselves as well as the tests,
+      # so code only the tests use warns. All targets at once means the features the
+      # test-only dependencies turn on are on here too, so the test step finds every
+      # crate already built and compiles nothing again (`cargo check`, or a build of
+      # the libraries alone, would leave it a second copy of much of the tree).
+      - name: Build
+        run: cargo build --workspace --all-targets --locked
 
       - name: Test
         if: ${{ !inputs.warm-cache }}

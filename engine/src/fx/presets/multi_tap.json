@@ -1,0 +1,40 @@
+{
+  "name": "Multi Tap Delay",
+  "info": "A quick run of repeats an eighth of the length apart, fading over about seven (rekordbox's MULTI TAP DELAY: \"up to 7 times in 1/8 beat units\").",
+  "knob_info": "How loud the repeats are",
+  "group": "Beat FX",
+  "beats": {
+    "default": 1,
+    "min": 0.0625,
+    "max": 16
+  },
+  "mix": {
+    "dry": 1,
+    "trail": 1,
+    "auto_level": 1,
+    "headroom": 3
+  },
+  "blocks": [
+    {
+      "id": "delay",
+      "kind": "delay",
+      "params": {
+        "time": 0.125,
+        "feedback": 0.7,
+        "low_cut": 100,
+        "high_cut": 10000,
+        "glide": 20
+      }
+    }
+  ],
+  "knob": [
+    {
+      "target": "mix.wet",
+      "from": 0,
+      "to": 1.0,
+      "shape": {
+        "out": 2
+      }
+    }
+  ]
+}

@@ -11,7 +11,7 @@ use super::{Cx, Panel};
 use crate::core::command::{AppCmd, Command, ViewCmd};
 use crate::core::edit::EditCmd;
 use crate::core::index::LibraryCmd;
-use crate::core::jobs::Running;
+use crate::core::jobs::{Jobs, Running};
 use crate::core::notice::{Level, Notice};
 use crate::core::view::{Modal, Mode, SettingsTab};
 use crate::ui::widgets::{HwButton, Icon, Intent, Pill, Seg, muted, segmented};
@@ -299,6 +299,7 @@ impl TopBar<'_> {
                     Mode::Perform => "Perform",
                     Mode::Controller => "Controller",
                     Mode::Debug => "Debug",
+                    Mode::FxLab => "FX Lab",
                 })
                 .width(90.0)
                 .show_ui(ui, |ui| {
@@ -308,6 +309,11 @@ impl TopBar<'_> {
                         .on_hover_text("Two or four decks and the mixer");
                     ui.selectable_value(&mut mode, Mode::Controller, "Controller")
                         .on_hover_text("Perform's decks, with a MIDI controller's mapping to test");
+                    ui.selectable_value(&mut mode, Mode::FxLab, "FX Lab")
+                        .on_hover_text(
+                            "Perform's decks over the effects lab: build effects, tune them on the \
+                         music, and save them",
+                        );
                     if cfg!(debug_assertions) {
                         ui.selectable_value(&mut mode, Mode::Debug, "Debug").on_hover_text(
                             "The log, a spectrogram of the output, and an export for reporting a \
@@ -328,13 +334,13 @@ impl TopBar<'_> {
         }
     }
 
-    /// The output device and its format: green, or amber with a warning. Clicked,
-    /// Settings > Audio.
+    /// The output device (and headphones', if separate): green, or amber with a
+    /// warning. Its format is in Settings > Audio, where a click goes.
     fn audio_pill(&self, ui: &mut Ui, cx: &mut Cx) {
         let (audio, ok) = match self.audio {
             Ok(i) => (
                 format!(
-                    "{}{}{} · {} kHz · {} frames · {} ch",
+                    "{}{}{}",
                     if i.null || i.phones_error.is_some() {
                         "⚠ "
                     } else {
@@ -344,9 +350,6 @@ impl TopBar<'_> {
                     i.phones
                         .as_ref()
                         .map_or(String::new(), |(p, _)| format!(" · headphones: {p}")),
-                    i.sample_rate / 1000,
-                    i.buffer_frames.map_or("default".into(), |b| b.to_string()),
-                    i.channels
                 ),
                 !i.null && i.phones_error.is_none(),
             ),
@@ -356,8 +359,8 @@ impl TopBar<'_> {
             Some(note) => (format!("⚠ {note}"), false),
             None => (audio, ok),
         };
-        if let Some((card, why)) = self.controller_busy {
-            if ui
+        if let Some((card, why)) = self.controller_busy
+            && ui
                 .add(Pill::new(
                     &format!("Take {card} from PipeWire"),
                     Intent::Warning,
@@ -367,9 +370,8 @@ impl TopBar<'_> {
                      PipeWire's use of it (back on when earshot quits) and play to it"
                 ))
                 .clicked()
-            {
-                cx.send(AppCmd::TakeControllerAudio);
-            }
+        {
+            cx.send(AppCmd::TakeControllerAudio);
         }
         let intent = if ok { Intent::Success } else { Intent::Warning };
         if ui
@@ -557,20 +559,22 @@ impl TopBar<'_> {
         ui.label(RichText::new("MEM").size(11.0));
     }
 
-    /// "3 jobs", with a spinner, while any run or wait (summary rows like "5 tracks
-    /// waiting" aren't counted); clicked, a dropdown with a row for each (and Stop
-    /// analysis, while there's analysis).
+    /// "503 jobs", with a spinner, while any run or wait: every job, running or
+    /// waiting (a summary row like "500 tracks waiting" counts as its 500); clicked,
+    /// a dropdown with a row for each (and Stop analysis, while there's analysis).
     fn jobs_pill(&self, ui: &mut Ui, cx: &mut Cx) {
         if self.jobs.is_empty() {
             return;
         }
-        let n = self.jobs.iter().filter(|j| j.counted).count();
-        let text = match n {
+        let c = Jobs::count(self.jobs);
+        let text = match c.total() {
             0 => "waiting".to_string(),
             n => format!("{n} job{}", if n == 1 { "" } else { "s" }),
         };
         let analysing = !self.analysis.busy.is_empty();
-        let r = ui.add(Pill::new(&text, Intent::Info).busy());
+        let r = ui
+            .add(Pill::new(&text, Intent::Info).busy())
+            .on_hover_text(format!("{} running, {} waiting", c.running, c.waiting));
         egui::Popup::menu(&r)
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
             .show(|ui| {
@@ -658,7 +662,7 @@ fn centred_fx(ui: &mut Ui, centre: f32, width: f32, cx: &mut Cx) -> f32 {
     let at = (centre - width / 2.0).min(room.max - width).max(room.min);
     ui.add_space(at - ui.cursor().min.x);
     let start = ui.cursor().min.x;
-    super::fx::show(ui, cx.engine.snap.as_ref(), cx.out);
+    super::fx::show(ui, cx.engine.snap.as_ref(), cx.effects, cx.out);
     ui.cursor().min.x - start
 }
 
@@ -827,7 +831,9 @@ impl Panel for StatusLine<'_> {
                     ui.separator();
                 }
                 job_line(ui, first, cx);
-                let more = self.jobs.len() - 1;
+                // Every other job, those a summary row stands for too.
+                let first_n = if first.counted { 1 } else { first.stands_for };
+                let more = Jobs::count(self.jobs).total().saturating_sub(first_n);
                 if more > 0 {
                     muted(ui, format!("+{more} more"));
                 }

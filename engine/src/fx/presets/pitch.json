@@ -1,0 +1,49 @@
+{
+  "name": "Pitch",
+  "info": "Raises the pitch without changing the tempo, up to an octave at the top of the knob (Pioneer's PITCH: -50 % to +100 %; this one goes up, Pitch Down goes down).",
+  "knob_info": "How far up: fully left the original, fully right an octave",
+  "group": "Beat FX",
+  "beats": {
+    "default": 1,
+    "min": 0.0625,
+    "max": 16
+  },
+  "mix": {
+    "dry": 0,
+    "wet": 1,
+    "trail": 0
+  },
+  "blocks": [
+    {
+      "id": "pitch",
+      "kind": "pitch"
+    }
+  ],
+  "knob": [
+    {
+      "target": "mix.dry",
+      "from": 1,
+      "to": 0,
+      "over": [
+        0,
+        0.08
+      ],
+      "shape": "equal_power"
+    },
+    {
+      "target": "mix.wet",
+      "from": 0,
+      "to": 1,
+      "over": [
+        0,
+        0.08
+      ],
+      "shape": "equal_power"
+    },
+    {
+      "target": "pitch.semitones",
+      "from": 0,
+      "to": 12
+    }
+  ]
+}

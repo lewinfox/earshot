@@ -1,0 +1,45 @@
+{
+  "name": "Reverb",
+  "info": "A hall's reflections over the track (Pioneer's REVERB). Rings on after it's off, so it's a soft way out: turn it on, pull the fader down and let it fade.",
+  "knob_info": "Reverb level, and a longer tail towards the top",
+  "group": "Beat FX",
+  "beats": {
+    "default": 1,
+    "min": 0.0625,
+    "max": 16
+  },
+  "mix": {
+    "dry": 1,
+    "trail": 1,
+    "auto_level": 1,
+    "headroom": 3
+  },
+  "blocks": [
+    {
+      "id": "reverb",
+      "kind": "reverb",
+      "params": {
+        "decay": 2500,
+        "damping": 0.3,
+        "pre_delay": 15,
+        "low_cut": 150
+      }
+    }
+  ],
+  "knob": [
+    {
+      "target": "mix.wet",
+      "from": 0,
+      "to": 1.2,
+      "shape": {
+        "out": 2
+      }
+    },
+    {
+      "target": "reverb.decay",
+      "from": 1500,
+      "to": 5000,
+      "log": true
+    }
+  ]
+}

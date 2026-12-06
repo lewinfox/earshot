@@ -130,7 +130,7 @@ fn the_setting_turns_quick_analysis_of_new_tracks_off() {
     // On again: the next new track gets its quick grid. The ones found while it was
     // off aren't new any more, and stay as they are.
     h.state_mut().dispatch(AppCmd::QuickAnalyseNew(true).into());
-    write_track(&dir.join("music/Late Arrival.wav"), 120.0, 24.0);
+    write_track(&dir.join("music").join("Late Arrival.wav"), 120.0, 24.0);
     h.state_mut().dispatch(LibraryCmd::Rescan.into());
     settle_until(&mut h, |a| a.index.tracks().len() == TRACKS.len() + 1);
     for t in h.state().index.tracks() {

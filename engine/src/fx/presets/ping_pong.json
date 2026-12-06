@@ -1,0 +1,43 @@
+{
+  "name": "Ping Pong",
+  "info": "Echoes that bounce left, right, left (Pioneer's PING PONG: \"different delay times for the left and right ... a stereo-like effect\"). Rings on after it's off.",
+  "knob_info": "Echo level and feedback",
+  "group": "Beat FX",
+  "beats": {
+    "default": 0.5,
+    "min": 0.0625,
+    "max": 16
+  },
+  "mix": {
+    "dry": 1,
+    "trail": 1,
+    "auto_level": 1,
+    "headroom": 3
+  },
+  "blocks": [
+    {
+      "id": "delay",
+      "kind": "delay",
+      "params": {
+        "stereo": 1,
+        "low_cut": 150,
+        "high_cut": 8000
+      }
+    }
+  ],
+  "knob": [
+    {
+      "target": "mix.wet",
+      "from": 0,
+      "to": 1.0,
+      "shape": {
+        "out": 2
+      }
+    },
+    {
+      "target": "delay.feedback",
+      "from": 0.5,
+      "to": 0.8
+    }
+  ]
+}

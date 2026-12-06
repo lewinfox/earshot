@@ -1,0 +1,47 @@
+{
+  "name": "Shimmer",
+  "info": "A sparkling reverb, an octave up: the track's sound rings on above itself (Pioneer's SHIMMER, \"a sparkling reverberation\"; earshot's guess at it: a reverb fed an octave higher).",
+  "knob_info": "Shimmer level",
+  "group": "Beat FX",
+  "beats": {
+    "default": 1,
+    "min": 0.0625,
+    "max": 16
+  },
+  "mix": {
+    "dry": 1,
+    "trail": 1,
+    "auto_level": 1,
+    "headroom": 3
+  },
+  "blocks": [
+    {
+      "id": "pitch",
+      "kind": "pitch",
+      "params": {
+        "semitones": 12,
+        "window": 80
+      }
+    },
+    {
+      "id": "reverb",
+      "kind": "reverb",
+      "params": {
+        "decay": 5000,
+        "damping": 0.1,
+        "pre_delay": 30,
+        "low_cut": 400
+      }
+    }
+  ],
+  "knob": [
+    {
+      "target": "mix.wet",
+      "from": 0,
+      "to": 1.4,
+      "shape": {
+        "out": 2
+      }
+    }
+  ]
+}

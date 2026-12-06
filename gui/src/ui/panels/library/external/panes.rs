@@ -127,7 +127,7 @@ impl ExternalUi {
         }
         let (open, _) = self.open.as_ref()?;
         self.source(*open)
-            .is_some_and(|s| open_in(s))
+            .is_some_and(open_in)
             .then_some(Middle::Tracks)
     }
 

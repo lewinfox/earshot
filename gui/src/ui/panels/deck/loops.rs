@@ -91,7 +91,8 @@ impl DeckUi {
                     self.hold_button(ui, "IN", DeckControl::LoopIn, false, "Loop in point", out)
                 });
                 cell(t, 1.0, |ui| {
-                    let tip = "Loop out point: starts the loop";
+                    let tip =
+                        "Loop out point: starts the loop (from the cue point if no loop in is set)";
                     self.hold_button(ui, "OUT", DeckControl::LoopOut, false, tip, out)
                 });
                 cell(t, 1.0, |ui| {

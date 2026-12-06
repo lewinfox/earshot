@@ -17,7 +17,7 @@ from pathlib import Path
 
 root = Path(sys.argv[1]).resolve()
 windows = os.name == "nt"
-python = root / ("python/python.exe" if windows else "python/bin/python3")
+python = root / "python" / ("python.exe" if windows else Path("bin", "python3"))
 
 # As WorkerEnv::bundle sets it.
 env = dict(os.environ)

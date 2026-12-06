@@ -98,7 +98,7 @@ mod tests {
         assert_eq!(zoom_for(1.5, None), 1.5);
         // A 13" laptop (1280 x 800 points): the smallest window must still fit.
         let z = zoom_for(1.5, Some(vec2(1280.0, 800.0)));
-        assert!(z < 1.5 && z >= 1.0, "{z}");
+        assert!((1.0..1.5).contains(&z), "{z}");
         assert!(MIN_SIZE.x * z <= 1280.0 && MIN_SIZE.y * z <= 800.0);
         // Normal size is untouched there.
         assert_eq!(zoom_for(1.0, Some(vec2(1280.0, 800.0))), 1.0);

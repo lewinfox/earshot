@@ -459,8 +459,7 @@ impl ExternalUi {
         r.context_menu(|ui| {
             self.import_item(ui, source, Target::Library);
             if ui.button("Read again").clicked() {
-                self.status.remove(&source.id);
-                self.read(source, out);
+                self.refresh(source, out);
                 ui.close();
             }
             if ui
@@ -577,7 +576,7 @@ impl ExternalUi {
                 .collect();
             if let Some((drive, kind)) = send_menu(ui, &others) {
                 let what = Sending::Library {
-                    source: source.clone(),
+                    source: Box::new(source.clone()),
                     path: path.clone(),
                     name: n.name.clone(),
                 };
@@ -613,6 +612,12 @@ impl ExternalUi {
         if !self.status.contains_key(&source.id) {
             self.read(source, out);
         }
+    }
+
+    /// Read a library again from scratch: what its program or stick holds now.
+    fn refresh(&mut self, source: &Source, out: &mut Vec<Command>) {
+        self.status.remove(&source.id);
+        self.read(source, out);
     }
 
     fn read(&mut self, source: &Source, out: &mut Vec<Command>) {
@@ -698,9 +703,10 @@ impl ExternalUi {
         let tracks = lib.tracks_in(node.as_deref());
         let ids = self.ids.get(&id).cloned();
         let ids = ids.as_ref();
+        let streams = tracks.iter().filter(|t| t.stream).count();
         let missing = tracks
             .iter()
-            .filter(|t| ids.is_none_or(|m| !m.contains_key(&t.id)))
+            .filter(|t| !t.stream && ids.is_none_or(|m| !m.contains_key(&t.id)))
             .count();
         let title = match node.as_deref().and_then(|p| lib.node(p)) {
             Some(n) => format!("{} › {}", source.name, n.name),
@@ -712,10 +718,20 @@ impl ExternalUi {
             if missing > 0 {
                 info += &format!(", {missing} not on this computer");
             }
+            if streams > 0 {
+                info += &format!(", {streams} streaming");
+            }
             ui.label(RichText::new(info).color(THEME.muted));
             let target = node.clone().map_or(Target::Library, Target::Node);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 self.import_button(ui, &source, target);
+                if ui
+                    .button("Refresh")
+                    .on_hover_text("Read the library again, for what's changed in it since")
+                    .clicked()
+                {
+                    self.refresh(&source, out);
+                }
             });
         });
         if !lib.warnings.is_empty() {
@@ -736,16 +752,15 @@ impl ExternalUi {
                 }
             });
         }
-        let unfound = lib.tracks.iter().filter(|t| t.file.is_none()).count();
+        let unfound = lib.tracks.iter().filter(|t| t.lost()).count();
         if unfound > 0 {
             ui.horizontal_wrapped(|ui| {
-                let s = if unfound == 1 { "" } else { "s" };
-                ui.add(
-                    Note::warning(format!(
-                        "{unfound} track{s}' files weren't found where the library says."
-                    ))
-                    .small(),
-                );
+                let text = if unfound == 1 {
+                    "1 track's file wasn't found where the library says.".to_string()
+                } else {
+                    format!("{unfound} tracks' files weren't found where the library says.")
+                };
+                ui.add(Note::warning(text).small());
                 if ui
                     .small_button("Choose folder…")
                     .on_hover_text("Pick the folder its music is in; earshot looks only there")
@@ -1010,7 +1025,7 @@ impl ExternalUi {
 
 /// "Imported 120 tracks (3 not on this computer), 4 playlists, 80 grids, 300 cues."
 fn summary(name: &str, r: &Imported) -> String {
-    if r.tracks == 0 && r.missing > 0 {
+    if r.tracks == 0 && r.missing > 0 && r.streams == 0 {
         return format!(
             "Nothing imported from {name}: none of its {} tracks' files were found on this \
              computer.",
@@ -1030,6 +1045,12 @@ fn summary(name: &str, r: &Imported) -> String {
     let mut s = format!("Imported from {name}: {}.", parts.join(", "));
     if r.missing > 0 {
         s += &format!(" {} tracks aren't on this computer.", r.missing);
+    }
+    if r.streams > 0 {
+        s += &format!(
+            " {} streaming tracks (SoundCloud, Spotify...) have no file to import.",
+            r.streams
+        );
     }
     if let Some(c) = &r.copied {
         s += &format!(" {}", sticks::copied_text(c));

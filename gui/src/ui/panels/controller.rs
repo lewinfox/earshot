@@ -1158,7 +1158,7 @@ mod tests {
 
         t.map_to((0x92, 0x01), "deck_1_play");
         t.keep_mapping();
-        let path = dir.join("pioneer/controllers/mine.json");
+        let path = dir.join("pioneer").join("controllers").join("mine.json");
         let saved = std::fs::read_to_string(&path).unwrap();
         assert!(saved.contains("\"92 01\""), "the new line is saved");
         assert!(

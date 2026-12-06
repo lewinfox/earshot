@@ -33,7 +33,7 @@ fn an_imported_playlist_lists_its_tracks() {
             w.add_source(&NewSource {
                 kind: SourceKind::Mixxx,
                 name: "Mixxx".into(),
-                location: Some("/test/mixxxdb.sqlite".into()),
+                location: Some(Path::new("test").join("mixxxdb.sqlite")),
                 config: Default::default(),
             })
         })
@@ -114,7 +114,7 @@ fn a_folder_picked_for_missing_files_is_kept() {
             w.add_source(&NewSource {
                 kind: SourceKind::RekordboxXml,
                 name: "Rekordbox XML".into(),
-                location: Some("/test/rekordbox.xml".into()),
+                location: Some(Path::new("test").join("rekordbox.xml")),
                 config: Default::default(),
             })
         })

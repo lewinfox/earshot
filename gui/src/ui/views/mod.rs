@@ -3,6 +3,7 @@
 
 pub mod controller;
 pub mod debug;
+pub mod fx_lab;
 pub mod perform;
 pub mod prepare;
 
@@ -40,6 +41,8 @@ pub struct Panels {
     pub controller: ControllerUi,
     /// Debug mode's log, spectrogram and export.
     pub debug: super::panels::debug::DebugUi,
+    /// FX Lab's editor.
+    pub fx_lab: super::panels::fx_lab::FxLabUi,
 }
 
 impl Panels {
@@ -54,6 +57,7 @@ impl Panels {
             trim: TrimUi::default(),
             controller: ControllerUi::default(),
             debug: Default::default(),
+            fx_lab: Default::default(),
         }
     }
 }
@@ -69,8 +73,10 @@ pub fn shell(ctx: &egui::Context, panels: &Panels, cx: &Cx) -> layout::Shell {
         size: room.size(),
         decks: prefs.deck_total(),
         mixer: prefs.mixer_shown(),
-        // The waveforms make way for a bigger library (the decks stay).
-        waves: !planning && !prefs.library_maximized,
+        // The waveforms make way for a bigger library (the decks stay): in Perform
+        // only, where its key is. Elsewhere Space is taken (play, in Prepare), so it
+        // couldn't be undone there.
+        waves: !planning && !(prefs.library_maximized && prefs.mode == Mode::Perform),
         decks_row: !planning,
         tab_bar: !matches!(prefs.mode, Mode::Perform)
             && (cfg!(debug_assertions) || prefs.mode != Mode::Debug),
@@ -122,6 +128,7 @@ pub fn show(ctx: &egui::Context, panels: &mut Panels, cx: &mut Cx) {
                 Mode::Prepare => prepare::show(t, panels, cx),
                 Mode::Controller => controller::show(t, panels, cx),
                 Mode::Debug => debug::show(t, panels, cx),
+                Mode::FxLab => fx_lab::show(t, panels, cx),
             });
         });
 }

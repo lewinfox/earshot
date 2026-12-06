@@ -1,0 +1,41 @@
+{
+  "name": "Flanger",
+  "info": "The jet-plane whoosh: a copy of the sound a few milliseconds late, swept once every four lengths (Pioneer's FLANGER).",
+  "knob_info": "How strong it is: fully left the original",
+  "group": "Beat FX",
+  "beats": {
+    "default": 4,
+    "min": 0.0625,
+    "max": 16
+  },
+  "mix": {
+    "dry": 1,
+    "wet": 1,
+    "trail": 0
+  },
+  "blocks": [
+    {
+      "id": "flanger",
+      "kind": "flanger",
+      "params": {
+        "delay": 1.0,
+        "depth": 4.0,
+        "feedback": 0.6,
+        "rate": 4,
+        "shape": 1
+      }
+    }
+  ],
+  "knob": [
+    {
+      "target": "mix.wet",
+      "from": 0,
+      "to": 1
+    },
+    {
+      "target": "flanger.feedback",
+      "from": 0.3,
+      "to": 0.85
+    }
+  ]
+}

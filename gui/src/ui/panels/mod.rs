@@ -10,6 +10,7 @@ pub mod deck;
 pub mod export;
 pub mod flow;
 pub mod fx;
+pub mod fx_lab;
 pub mod library;
 pub mod mixer;
 pub mod status;
@@ -45,6 +46,8 @@ pub struct Cx<'a> {
     pub theme: &'a Theme,
     /// The UI's preferences (mode, layout, zoom), to read; change them by command.
     pub prefs: &'a UiPrefs,
+    /// The effects the units can run (factory and the user's).
+    pub effects: &'a crate::core::effects::Effects,
     /// How the window is divided this frame (`ui::layout`): the sizes the views give
     /// their rows. (The top bar, drawn before it's worked out, sees last frame's.)
     pub shell: crate::ui::layout::Shell,
@@ -151,6 +154,11 @@ pub struct CoreView<'a> {
     pub offline: &'a std::collections::HashSet<CollectionId>,
     /// Which buckets are being read through, and what's waiting to go up to each.
     pub buckets: &'a crate::core::bucket::Activity,
+    /// Where tracks come from: music folders, buckets, other programs' libraries.
+    pub sources: &'a [crate::core::sources::Source],
+    /// How far from the reference's BPM to suggest tracks, as a fraction (0.05 is
+    /// ±5 %): `UiPrefs::bpm_range`.
+    pub bpm_range: f64,
 }
 
 /// The engine as it is this frame, read once by the shell before anything is drawn.

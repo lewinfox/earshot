@@ -87,8 +87,9 @@ impl DeckUi {
             });
             return;
         }
-        let on: [bool; COUNT] = std::array::from_fn(|i| !s.stem_mute[i]);
+        // Muted is level 0: dragging a muted stem's level up turns it back on.
         let level = s.stem_level;
+        let on: [bool; COUNT] = std::array::from_fn(|i| level[i] > 0.0);
         let (pos, colour) = (self.shown, self.colour());
         if let Some(sw) = &info.stem_waves
             && self
@@ -136,7 +137,7 @@ impl DeckUi {
                                     &marks,
                                 );
                                 // A stem not heard is dimmed, as much as it's turned down.
-                                let gain = if on[i] { level[i] } else { 0.0 };
+                                let gain = level[i];
                                 if gain < 1.0 {
                                     let a = (200.0 * (1.0 - gain)) as u8;
                                     painter.rect_filled(rect, 4.0, Color32::from_black_alpha(a));

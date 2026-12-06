@@ -668,7 +668,7 @@ pub fn read_dir(dir: &Path) -> io::Result<Vec<Entry>> {
             })
         })
         .collect();
-    out.sort_by(|a, b| (!a.dir, a.name.to_lowercase()).cmp(&(!b.dir, b.name.to_lowercase())));
+    out.sort_by_key(|a| (!a.dir, a.name.to_lowercase()));
     Ok(out)
 }
 
@@ -732,10 +732,11 @@ tmpfs /run/media tmpfs rw 0 0
     fn libraries_are_found_by_their_files() {
         let dir = scratch("libraries");
         assert!(libraries_at(&dir).is_empty());
-        fs::create_dir_all(dir.join("PIONEER/rekordbox")).unwrap();
-        fs::write(dir.join("PIONEER/rekordbox/export.pdb"), b"").unwrap();
+        let rekordbox = dir.join("PIONEER").join("rekordbox");
+        fs::create_dir_all(&rekordbox).unwrap();
+        fs::write(rekordbox.join("export.pdb"), b"").unwrap();
         fs::create_dir_all(dir.join("_Serato_")).unwrap();
-        fs::write(dir.join("_Serato_/database V2"), b"").unwrap();
+        fs::write(dir.join("_Serato_").join("database V2"), b"").unwrap();
         assert_eq!(
             libraries_at(&dir),
             [SourceKind::RekordboxUsb, SourceKind::SeratoUsb]
@@ -774,13 +775,11 @@ tmpfs /run/media tmpfs rw 0 0
 
     #[test]
     fn copies_go_under_the_sticks_name_without_contents() {
-        let p = copy_path(
-            Path::new("/media/s/STICK/Contents/Artist/Album/a.mp3"),
-            Path::new("/media/s/STICK"),
-            "STICK",
-            Path::new("/home/me/Music"),
-        );
-        assert_eq!(p, Path::new("/home/me/Music/STICK/Artist/Album/a.mp3"));
+        let stick = Path::new("media").join("s").join("STICK");
+        let music = Path::new("home").join("me").join("Music");
+        let in_album = |p: PathBuf| p.join("Artist").join("Album").join("a.mp3");
+        let p = copy_path(&in_album(stick.join("Contents")), &stick, "STICK", &music);
+        assert_eq!(p, in_album(music.join("STICK")));
     }
 
     #[test]

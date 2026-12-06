@@ -136,8 +136,6 @@ pub struct Theme {
     pub thumb_played: Color32,
 
     // ---- suggestions -------------------------------------------------------------------
-    /// The score bars: key, tempo, energy.
-    pub score: [Color32; 3],
 
     // ---- the tempo lock tab -----------------------------------------------------------
     /// The original's and the straightened version's waveforms, curves and histograms.
@@ -222,8 +220,6 @@ pub const THEME: Theme = Theme {
     minimap_bg: Color32::from_black_alpha(200),
     thumb_idle: Color32::from_gray(150),
     thumb_played: Color32::from_black_alpha(130),
-
-    score: [HOTCUES[4], DECKS[0], WARN],
 
     versions: [DECKS[0], DECKS[2]],
     sections: [DECKS[0], DECKS[2], DECKS[1], WARN, DECKS[3]],

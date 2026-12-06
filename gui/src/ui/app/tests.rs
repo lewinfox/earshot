@@ -1053,7 +1053,7 @@ fn layout_is_kept_per_mode() {
 }
 
 /// The effect unit is in Perform's top bar, mixer or not: picking an effect from its
-/// dropdown puts that effect on.
+/// picker puts that effect on, and prev/next flash the picker up.
 #[test]
 fn the_effect_unit_is_in_the_top_bar() {
     let mut h = start("fx");
@@ -1065,19 +1065,33 @@ fn the_effect_unit_is_in_the_top_bar() {
     h.state_mut().dispatch(ViewCmd::ShowMixer(false).into());
     steps(&mut h, 3);
     assert!(fx(&h), "not with the mixer");
-    let kind = |a: &EarshotApp| a.frame.snap.as_ref().unwrap().mixer.fx[0].kind;
-    let next = earshot_engine::FxKind::ALL
-        .into_iter()
-        .find(|k| *k != kind(h.state()))
-        .unwrap();
-    // The effect's dropdown is the first (the release's is after it).
-    h.query_all_by_value(kind(h.state()).name())
-        .next()
-        .unwrap()
-        .click();
+    let program = |a: &EarshotApp| a.frame.snap.as_ref().unwrap().mixer.fx[0].program;
+    let name = |a: &EarshotApp| a.effects.by_program(program(a)).unwrap().patch.name.clone();
+    assert_eq!(name(h.state()), "Echo");
+    // The effect's picker: every effect, in columns.
+    h.get_by_label("Echo").click();
     steps(&mut h, 3);
-    h.get_by_label(next.name()).click();
-    settle_until(&mut h, |a| kind(a) == next);
+    assert!(
+        h.query_by_label("Spiral").is_some(),
+        "the picker shows them all"
+    );
+    h.get_by_label("Delay").click();
+    settle_until(&mut h, |a| name(a) == "Delay");
+    steps(&mut h, 3);
+    assert!(
+        h.query_by_label("Spiral").is_none(),
+        "and closes once one's picked"
+    );
+    // A controller's next effect steps round the list, showing the picker.
+    h.state_mut()
+        .dispatch(Command::FxEffect(0, crate::core::effects::Pick::Prev));
+    settle_until(&mut h, |a| name(a) == "Echo");
+    steps(&mut h, 3);
+    assert!(
+        h.query_by_label("Spiral").is_some(),
+        "prev shows the picker"
+    );
+    render(&mut h, "fx_picker");
     // On, then released: off, and the release echo rings.
     let unit = |a: &EarshotApp| a.frame.snap.as_ref().unwrap().mixer.fx[0];
     h.get_by_label("ON").click();
@@ -1909,6 +1923,26 @@ fn related_tracks_and_a_bigger_library() {
     h.state_mut().dispatch(cmd("ui_library_maximize_toggle"));
     steps(&mut h, 10);
     assert_eq!(decks(&h), 2, "the decks stay (the waveforms go)");
+    assert!(!h.state().shell.waves);
+}
+
+/// The waveforms hidden in Perform (Space) still show in Prepare, where Space plays
+/// and nothing could bring them back; and are hidden again back in Perform.
+#[test]
+fn prepare_always_shows_the_waveforms() {
+    let mut h = start("prepare-waves");
+    h.state_mut()
+        .dispatch(ViewCmd::ToggleLibraryMaximized.into());
+    steps(&mut h, 3);
+    assert!(!h.state().shell.waves);
+    h.state_mut()
+        .dispatch(ViewCmd::SetMode(Mode::Prepare).into());
+    steps(&mut h, 3);
+    assert!(h.state().shell.waves, "Prepare shows them");
+    h.state_mut()
+        .dispatch(ViewCmd::SetMode(Mode::Perform).into());
+    steps(&mut h, 3);
+    assert!(!h.state().shell.waves, "Perform keeps them hidden");
 }
 
 /// "Add to Flow ▸ <Flow>" in the track menu adds a card that follows nothing.
@@ -1962,12 +1996,69 @@ fn a_new_playlist_from_the_track_menu_opens_in_playlists() {
     assert_eq!(a.prefs.layout().source, Some(Source::Playlists));
     assert_eq!(a.panels.library.browser.scope(), &Scope::Collection(id));
     assert_eq!(a.collections.get(id).unwrap().tracks, vec![ids[1]]);
-    // Its name, in the tree, is a field with the focus.
-    assert!(
-        h.ctx.memory(|m| m.focused()).is_some(),
-        "the new playlist's name is ready to type"
-    );
+    name_ready_to_type(&h, "New playlist");
     render(&mut h, "new-playlist-from-menu");
+}
+
+/// The focus is on a field holding `name`, all of it selected to type over.
+fn name_ready_to_type(h: &H, name: &str) {
+    let focused = h
+        .ctx
+        .memory(|m| m.focused())
+        .expect("a field has the focus");
+    let state = egui::TextEdit::load_state(&h.ctx, focused).expect("it's a text field");
+    let range = state.cursor.char_range().expect("with a selection");
+    let (a, b) = (range.primary.index, range.secondary.index);
+    assert_eq!(
+        (a.min(b), a.max(b)),
+        (0, name.chars().count()),
+        "all of {name:?} selected"
+    );
+}
+
+/// Add to Playlist ⏵ New playlist from a deck's menu, in the FX lab's Lab tab: the
+/// lab goes to its Library tab, with the new playlist holding the deck's track open,
+/// and its name selected to type over.
+#[test]
+fn a_new_playlist_from_a_deck_menu_shows_the_library() {
+    use crate::ui::panels::fx_lab::LabTab;
+    use crate::ui::panels::library::browser::Scope;
+    let mut h = start("new-playlist-from-deck");
+    let track = ids(&h)[1];
+    let deck = DeckId::new(0).unwrap();
+    h.state_mut()
+        .dispatch(Command::Deck(deck, DeckCmd::Load(track)));
+    let on = |a: &EarshotApp| a.player.lock().unwrap().session(deck).track_id;
+    settle_until(&mut h, |a| on(a) == Some(track));
+    h.state_mut().dispatch(ViewCmd::SetMode(Mode::FxLab).into());
+    steps(&mut h, 2);
+    assert_eq!(h.state().panels.fx_lab.tab, LabTab::Lab);
+    // The deck's title (drawn before the library's rows).
+    h.get_all_by_label(&title(&h, track))
+        .next()
+        .unwrap()
+        .click_secondary();
+    steps(&mut h, 2);
+    h.get_by_label("Add to Playlist ⏵").click();
+    steps(&mut h, 2);
+    h.get_by_label("New playlist").click();
+    let made = |a: &EarshotApp| {
+        a.collections
+            .children_in(Section::Playlists, None)
+            .into_iter()
+            .find(|c| c.kind == CollectionKind::Playlist)
+            .map(|c| c.id)
+    };
+    settle_until(&mut h, |a| made(a).is_some());
+    steps(&mut h, 3);
+    let id = made(h.state()).unwrap();
+    let a = h.state();
+    assert_eq!(a.panels.fx_lab.tab, LabTab::Library);
+    assert_eq!(a.prefs.layout().source, Some(Source::Playlists));
+    assert_eq!(a.panels.library.browser.scope(), &Scope::Collection(id));
+    assert_eq!(a.collections.get(id).unwrap().tracks, vec![track]);
+    name_ready_to_type(&h, "New playlist");
+    render(&mut h, "new-playlist-from-deck");
 }
 
 /// In Prepare, the suggestions' Master is the deck that plays, as in Perform. Then the
@@ -2179,6 +2270,52 @@ fn only_the_vinyl_label_toggles_vinyl_mode() {
     settle_until(&mut h, |a| vinyl(a) != on);
 }
 
+/// SLIP, at the bottom of the jog ring, turns slip mode on and off.
+#[test]
+fn the_slip_label_toggles_slip_mode() {
+    let mut h = start("slip");
+    steps(&mut h, 5);
+    let deck = DeckId::new(0).unwrap();
+    let slip = |a: &EarshotApp| a.frame.snap.as_ref().unwrap().deck(deck).slip;
+    assert!(!slip(h.state()));
+    // Under VINYL, inside the same ring.
+    let vinyl = h.get_all_by_label("VINYL").next().unwrap().rect();
+    let label = h.get_all_by_label("SLIP").next().unwrap().rect();
+    assert!(label.top() > vinyl.bottom() && (label.center().x - vinyl.center().x).abs() < 1.0);
+    h.get_all_by_label("SLIP").next().unwrap().click();
+    settle_until(&mut h, slip);
+    // Playing, in a loop: the track plays on underneath, a second playhead.
+    let id = ids(&h)[0];
+    h.state_mut().load(Some(deck), id);
+    settle_until(&mut h, |a| a.panels.decks[0].wave.is_some());
+    let cmd = |c| Command::from((deck, c));
+    h.state_mut()
+        .dispatch(Command::Deck(deck, DeckCmd::SeekFraction(0.3)));
+    h.state_mut()
+        .dispatch(cmd(EngineCmd::Play(earshot_engine::Set::On)));
+    steps(&mut h, 5);
+    h.state_mut().dispatch(cmd(EngineCmd::BeatLoop(1.0)));
+    settle_until(&mut h, |a| {
+        a.frame
+            .snap
+            .as_ref()
+            .unwrap()
+            .deck(deck)
+            .slip_position
+            .is_some()
+    });
+    // A second on, the track is well past the one-beat loop underneath.
+    play(&mut h, 1.0);
+    let d = h.state().frame.snap.as_ref().unwrap().deck(deck);
+    assert!(
+        d.slip_position.is_some_and(|p| p > d.position + 0.5),
+        "{d:?}"
+    );
+    render(&mut h, "slip");
+    h.get_all_by_label("SLIP").next().unwrap().click();
+    settle_until(&mut h, |a| !slip(a));
+}
+
 /// The grid editor's BPM box: a BPM typed in is set on Enter.
 #[test]
 fn typing_a_bpm_in_the_grid_editor_sets_it() {
@@ -2327,8 +2464,9 @@ fn usb_stick() {
     use egui_kittest::kittest::Queryable;
     let stick = scratch_dir("STICK");
     let _ = std::fs::remove_dir_all(&stick);
-    std::fs::create_dir_all(stick.join("Contents/Artist")).unwrap();
-    std::fs::write(stick.join("Contents/Artist/a.mp3"), b"not audio").unwrap();
+    let artist = stick.join("Contents").join("Artist");
+    std::fs::create_dir_all(&artist).unwrap();
+    std::fs::write(artist.join("a.mp3"), b"not audio").unwrap();
     std::fs::write(stick.join("notes.txt"), b"").unwrap();
     let drive = crate::core::drives::Drive {
         path: stick.clone(),
@@ -2393,8 +2531,10 @@ fn the_status_line_shows_whats_running() {
     let jobs = h.state().jobs.list();
     assert!(jobs[0].title.starts_with("Analysing "), "{jobs:?}");
     h.get_by_label_contains(&jobs[0].title);
-    let n = jobs.iter().filter(|j| j.counted).count();
     assert!(jobs.iter().all(|j| j.counted || j.title == "Analysis"));
+    // Every track, the one running and those waiting.
+    let n = crate::core::jobs::Jobs::count(&jobs).total();
+    assert_eq!(n, ids.len() as u64, "{jobs:?}");
     h.get_by_label(&format!("{n} job{}", if n == 1 { "" } else { "s" }))
         .click();
     h.step();
@@ -2537,6 +2677,8 @@ fn outside_track_on_a_deck() {
         id: "mixxx:7".into(),
         location: file.to_string_lossy().into(),
         file: Some(file.clone()),
+        stream: false,
+        stream_ids: Default::default(),
         title: "From Mixxx".into(),
         artist: "Someone".into(),
         album: String::new(),
@@ -2555,10 +2697,10 @@ fn outside_track_on_a_deck() {
         }],
     };
     let outside = h.state().lib.store.outside.clone();
-    let id = outside.register(99, &ext, false).unwrap();
+    let id = outside.register(99, &ext, false, false).unwrap();
     assert!(id < 0);
     assert_eq!(
-        outside.register(99, &ext, false),
+        outside.register(99, &ext, false, false),
         Some(id),
         "the same id each read"
     );
@@ -2640,6 +2782,8 @@ fn library_tracks_in_the_table() {
         id: id.into(),
         location: file.to_string_lossy().into(),
         file: Some(file.clone()),
+        stream: false,
+        stream_ids: Default::default(),
         title: title.into(),
         artist: "Mixxx person".into(),
         album: String::new(),
@@ -2797,6 +2941,162 @@ fn library_tracks_in_the_table() {
     h.get_by_label_contains("isn't there any more, so it can't be shown.");
     render(&mut h, "notice");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A Mixxx library (in a scratch folder, with no database: a real read fails)
+/// read as `lib`, its pane open on All tracks. Returns its source id.
+fn mixxx_showing(
+    h: &mut H,
+    name: &str,
+    lib: crate::core::external::ExtLibrary,
+) -> crate::core::sources::SourceId {
+    use std::sync::Arc;
+
+    use crate::core::external::ExternalEvent;
+    use crate::core::sources::{NewSource, SourceConfig, SourceKind};
+    let dir = scratch_dir(name);
+    std::fs::create_dir_all(&dir).unwrap();
+    h.state()
+        .lib
+        .store
+        .send(crate::core::store::StoreCmd::AddSource(NewSource {
+            kind: SourceKind::Mixxx,
+            name: "Mixxx".into(),
+            location: Some(dir),
+            config: SourceConfig::default(),
+        }));
+    settle_until(h, |a| a.sources.iter().any(|s| s.kind == SourceKind::Mixxx));
+    let id = h
+        .state()
+        .sources
+        .iter()
+        .find(|s| s.kind == SourceKind::Mixxx)
+        .unwrap()
+        .id;
+    let n = lib.tracks.len();
+    h.state_mut().external_event(ExternalEvent::Read {
+        source: id,
+        result: Ok(Arc::new(lib)),
+    });
+    h.state_mut().dispatch(
+        ViewCmd::Source(Some(crate::core::view::Source::Program(SourceKind::Mixxx))).into(),
+    );
+    steps(h, 3);
+    h.get_by_label(&format!("All tracks ({n})")).click();
+    steps(h, 3);
+    id
+}
+
+/// An outside library's list has Refresh, which reads the library again: what's
+/// changed in its program since.
+#[test]
+fn refresh_reads_a_library_again() {
+    use crate::core::external::ExtLibrary;
+    use crate::ui::panels::library::external::Status;
+    let mut h = start("refresh_library");
+    let id = mixxx_showing(
+        &mut h,
+        "refresh_library",
+        ExtLibrary::for_test(vec![], vec![]),
+    );
+    h.get_by_label("Refresh").click();
+    steps(&mut h, 2);
+    // Read again: the test's folder has no Mixxx database, so the new read fails,
+    // at once or soon.
+    assert!(matches!(
+        h.state().panels.library.external.status(id),
+        Some(Status::Reading(_) | Status::Failed(_))
+    ));
+}
+
+/// A streaming service's track (rekordbox's SoundCloud and Spotify ones) has no
+/// file: the list counts it as streaming, not as a file that wasn't found, and
+/// shows it greyed out. It can't load; a SoundCloud one opens in SoundCloud's
+/// player in the browser. Settings can leave streaming tracks out of the lists.
+#[test]
+fn streaming_tracks_are_shown_but_not_played() {
+    use crate::core::external::{ExtLibrary, ExtTrack};
+    let mut h = start("streaming_tracks");
+    let t = |id: &str, location: &str, stream: bool| ExtTrack {
+        id: id.into(),
+        location: location.into(),
+        file: None,
+        stream,
+        stream_ids: location
+            .strip_prefix("soundcloud:tracks:")
+            .map(|n| [("soundcloud".to_string(), n.to_string())].into())
+            .unwrap_or_default(),
+        title: id.into(),
+        artist: "Melt.".into(),
+        album: String::new(),
+        genre: String::new(),
+        comment: String::new(),
+        bpm: Some(87.0),
+        key: Some("Dbm".into()),
+        rating: 0,
+        colour: None,
+        duration_s: Some(210.0),
+        cues: vec![],
+        grid: vec![],
+    };
+    let lib = ExtLibrary::for_test(
+        vec![
+            t("streamed", "soundcloud:tracks:1112985322", true),
+            t("gone", "/nowhere/gone.mp3", false),
+        ],
+        vec![],
+    );
+    mixxx_showing(&mut h, "streaming_tracks", lib);
+    h.get_by_label("2 tracks, 1 not on this computer, 1 streaming");
+    h.get_by_label("1 track's file wasn't found where the library says.");
+
+    // Listed (greyed), as an outside track with nothing to play.
+    let id = h
+        .state()
+        .index
+        .outside()
+        .find(|t| t.title == "streamed")
+        .map(|t| t.id)
+        .expect("listed");
+    h.get_by_label("streamed");
+    render(&mut h, "streaming_tracks");
+    let player = h.state().player.clone();
+    let lib = h.state().lib.clone();
+    let deck = DeckId::new(0).unwrap();
+    let ticket = player::request_load(&player, deck);
+    assert_eq!(
+        player::load_track(&player, &lib, deck, id, ticket),
+        Err("that's a SoundCloud track: it plays only in SoundCloud".into())
+    );
+
+    // Right-click: open it in SoundCloud's player, in the browser.
+    h.get_by_label("streamed").click_secondary();
+    steps(&mut h, 2);
+    h.get_by_label("Open in SoundCloud").click();
+    h.step();
+    let opened: Vec<String> = h
+        .output()
+        .platform_output
+        .commands
+        .iter()
+        .filter_map(|c| match c {
+            egui::OutputCommand::OpenUrl(u) => Some(u.url.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        opened,
+        ["https://w.soundcloud.com/player/?url=https%3A//api.soundcloud.com/tracks/1112985322"]
+    );
+
+    // Settings: not shown. The count of streaming tracks stays.
+    h.state_mut()
+        .dispatch(Command::App(crate::core::command::AppCmd::ShowStreaming(
+            false,
+        )));
+    steps(&mut h, 3);
+    assert!(h.query_by_label("streamed").is_none());
+    h.get_by_label("2 tracks, 1 not on this computer, 1 streaming");
 }
 
 /// Switching between two and four decks, or showing and hiding the mixer, changes the
@@ -3301,7 +3601,10 @@ fn pad_modes_label_the_pads() {
 }
 
 /// Keyboard mode: a pad picks a hot cue (an empty one is set at the playhead), then
-/// each pad plays it with the key shifted by its semitones; SHIFT + pad 7 turns to
+/// each pad plays it with the key shifted by its semitones from the deck's key, while
+/// it's held (on a
+/// playing deck too), and the deck's key comes back when it's let go; SHIFT + pad 7
+/// turns to
 /// the page with +12. Key shift mode: a pad sets the key.
 #[test]
 fn keyboard_and_key_shift_pads() {
@@ -3367,23 +3670,56 @@ fn keyboard_and_key_shift_pads() {
     settle(&mut h);
     assert_eq!(h.query_all_by_label("PICK").count(), 0, "SHIFT let go");
 
-    // Pad 2 (+5) from elsewhere: back to C, a fourth up.
+    let hold = |h: &mut H, pad: u8, down| {
+        h.state_mut().dispatch(Command::View(ViewCmd::ModePad {
+            deck,
+            mode: PadMode::Keyboard,
+            pad,
+            shift: false,
+            down,
+        }));
+        settle(h);
+    };
+
+    // Pad 2 (+5) from elsewhere: back to C, a fourth up while held; let go, the
+    // track's own key comes back.
     h.state_mut().dispatch((deck, EngineCmd::Seek(10.0)).into());
     settle(&mut h);
-    pad(&mut h, PadMode::Keyboard, 1, false);
+    hold(&mut h, 1, true);
     assert_eq!(snap(&h).key_shift, 5.0);
+    hold(&mut h, 1, false);
+    assert_eq!(snap(&h).key_shift, 0.0, "the key back when let go");
     assert!((snap(&h).position - cue).abs() < 0.05, "at the hot cue");
 
-    // SHIFT + pad 7: page 1, whose pad 1 is an octave up.
+    // On a playing deck too, a pad plays only while it's held: let go, the deck
+    // waits at the hot cue (slip is off). With the track shifted +2, the pads count
+    // from there (+5 plays +7), and +2 comes back when let go.
+    h.state_mut()
+        .dispatch((deck, EngineCmd::KeyShift(2.0)).into());
+    h.state_mut().dispatch((deck, EngineCmd::Seek(10.0)).into());
+    h.state_mut()
+        .dispatch((deck, EngineCmd::Play(earshot_engine::Set::On)).into());
+    settle(&mut h);
+    hold(&mut h, 1, true);
+    assert!(snap(&h).playing && snap(&h).position < cue + 1.0);
+    assert_eq!(snap(&h).key_shift, 7.0, "+5 on the track's +2");
+    hold(&mut h, 1, false);
+    assert!(!snap(&h).playing, "stopped when let go");
+    assert!((snap(&h).position - cue).abs() < 0.05, "at the hot cue");
+    assert_eq!(snap(&h).key_shift, 2.0, "the deck's key back when let go");
+
+    // SHIFT + pad 7: page 1, whose pad 1 is an octave up (from the track's +2).
     pad(&mut h, PadMode::Keyboard, 6, true);
-    pad(&mut h, PadMode::Keyboard, 0, false);
-    assert_eq!(snap(&h).key_shift, 12.0);
+    hold(&mut h, 0, true);
+    assert_eq!(snap(&h).key_shift, 14.0);
+    hold(&mut h, 0, false);
+    assert_eq!(snap(&h).key_shift, 2.0);
 
     // Key shift mode, page 2: pad 8 is +3; the key stays when the mode changes.
     h.state_mut()
         .dispatch(Command::View(ViewCmd::PadMode(deck, PadMode::KeyShift)));
     settle(&mut h);
-    assert_eq!(snap(&h).key_shift, 12.0);
+    assert_eq!(snap(&h).key_shift, 2.0);
     pad(&mut h, PadMode::KeyShift, 7, false);
     assert_eq!(snap(&h).key_shift, 3.0);
     render(&mut h, "key-shift-pads");
@@ -3589,7 +3925,11 @@ fn folders_are_in_the_librarys_storage() {
     let mut h = start("storage");
     let all = h.state().index.tracks().len();
     let music = h.state().panels.library.browser.folders[0].clone();
-    let name = music.rsplit('/').next().unwrap().to_string();
+    let name = std::path::Path::new(&music)
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
 
     h.state_mut()
         .dispatch(ViewCmd::Source(Some(Source::Manage)).into());
@@ -3609,4 +3949,196 @@ fn folders_are_in_the_librarys_storage() {
     assert_eq!(*browser.scope(), Scope::Folder(music));
     assert_eq!(browser.shown().len(), all);
     render(&mut h, "storage");
+}
+
+/// FX Lab: it opens on the unit's effect; a copy with a block added plays on the
+/// unit as it's edited, and Save writes it as JSON and lists it.
+#[test]
+fn the_fx_lab_builds_plays_and_saves_an_effect() {
+    let mut h = start("fx_lab");
+    h.state_mut().dispatch(ViewCmd::SetMode(Mode::FxLab).into());
+    steps(&mut h, 3);
+    assert!(h.query_by_label("Save as new…").is_some(), "the lab's bar");
+    assert!(h.query_by_label("Add block").is_some(), "the editor");
+    let program = |a: &EarshotApp| a.frame.snap.as_ref().unwrap().mixer.fx[0].program;
+    h.get_by_label("Duplicate").click();
+    steps(&mut h, 2);
+    let blocks = |a: &EarshotApp| a.panels.fx_lab.draft().map_or(0, |d| d.blocks.len());
+    assert_eq!(blocks(h.state()), 1);
+    // It's at the foot of the chain: scrolled to first.
+    h.get_by_label("Add block").scroll_to_me();
+    steps(&mut h, 3);
+    h.get_by_label("Add block").click();
+    settle_until(&mut h, |a| blocks(a) == 2);
+    let draft = earshot_engine::factory::program_id("lab/draft");
+    settle_until(&mut h, |a| program(a) == draft);
+    h.get_by_label("Save").click();
+    let saved = earshot_engine::factory::program_id("user/echo-copy");
+    settle_until(&mut h, |a| program(a) == saved);
+    steps(&mut h, 3);
+    render(&mut h, "fx_lab");
+    let app = h.state();
+    let e = app.effects.get("user/echo-copy").expect("listed");
+    assert_eq!(e.patch.name, "Echo copy");
+    assert_eq!(e.patch.blocks.len(), 2, "the delay added");
+    let file = app.effects.dir().unwrap().join("echo-copy.json");
+    let back = earshot_engine::Patch::from_json(&std::fs::read_to_string(file).unwrap()).unwrap();
+    assert_eq!(back, e.patch);
+    // Headphones: FX CUE, from the lab's strip (scrolled back to the top).
+    let unit = |a: &EarshotApp| a.frame.snap.as_ref().unwrap().mixer.fx[0];
+    h.get_by_label("Headphones").scroll_to_me();
+    steps(&mut h, 3);
+    h.get_by_label("Headphones").click();
+    settle_until(&mut h, |a| unit(a).cue && !unit(a).enabled);
+    // And the FX CUE control (the top bar's CUE, a controller's button).
+    let cmd = crate::core::bus::Control::Fx(0, crate::core::bus::FxControl::Cue).command(1.0);
+    h.state_mut().dispatch(cmd.unwrap());
+    settle_until(&mut h, |a| !unit(a).cue);
+    // The Library tab: the songs, to load and try effects on; the editor's gone.
+    let title = h.state().index.tracks()[0].title.clone();
+    h.get_by_label("Library").click();
+    steps(&mut h, 3);
+    assert!(h.query_by_label("Add block").is_none());
+    render(&mut h, "fx_lab_library");
+    assert!(
+        h.query_all_by_label_contains(&title).count() > 0,
+        "{title} listed"
+    );
+    h.get_by_label("Lab").click();
+    steps(&mut h, 3);
+    assert!(h.query_by_label("Add block").is_some());
+}
+
+/// The Camelot pane: the playing track's key in the middle of the wheel. A click on a
+/// key shows only that key's tracks in the list; Ctrl+click adds another; "BPM ±10%"
+/// filters by the playing track's tempo too.
+#[test]
+fn the_camelot_wheel_filters_the_list() {
+    use crate::core::history::RefSource;
+    use crate::core::keys::{Camelot, key_name};
+    use crate::core::view::Aside;
+    use crate::ui::panels::library::table::ColumnId;
+    let mut h = start("camelot");
+    let deck = h.state().prefs.decks()[0];
+    let id = *ids(&h).first().unwrap();
+    h.state_mut().load(Some(deck), id);
+    settle_until(&mut h, |a| a.panels.decks[deck.index()].wave.is_some());
+    h.state_mut().dispatch(Command::from((
+        deck,
+        EngineCmd::Play(earshot_engine::Set::On),
+    )));
+    h.state_mut()
+        .dispatch(ViewCmd::Aside(Some(Aside::Camelot)).into());
+    settle_until(&mut h, |a| a.panels.library.camelot.reference.is_some());
+    steps(&mut h, 3);
+    render(&mut h, "camelot");
+    let key = h
+        .state()
+        .panels
+        .library
+        .camelot
+        .reference
+        .as_ref()
+        .unwrap()
+        .key;
+
+    let shown = |h: &H| -> Vec<Option<Camelot>> {
+        let a = h.state();
+        a.panels
+            .library
+            .browser
+            .shown()
+            .iter()
+            .map(|id| a.index.get(*id).and_then(|t| t.key))
+            .collect()
+    };
+    let all = shown(&h).len();
+    let click = |h: &mut H, k: Camelot, modifiers: egui::Modifiers| {
+        let pos = h.state().panels.library.camelot.key_pos(k).unwrap();
+        // Held on the keyboard, as the window says, as well as on the click.
+        h.input_mut().modifiers = modifiers;
+        h.event(egui::Event::PointerMoved(pos));
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers,
+            });
+        }
+        steps(h, 3);
+        h.input_mut().modifiers = egui::Modifiers::NONE;
+    };
+    let k = |s: &str| crate::core::keys::parse_key(s).unwrap();
+    let a = key.unwrap_or(k("8A"));
+    let b = Camelot {
+        n: a.n % 12 + 1,
+        ..a
+    };
+    click(&mut h, a, egui::Modifiers::NONE);
+    assert!(
+        shown(&h).iter().all(|x| *x == Some(a)),
+        "only {}",
+        key_name(a)
+    );
+    assert!(!shown(&h).is_empty());
+    click(&mut h, b, egui::Modifiers::CTRL);
+    let keys = shown(&h);
+    assert!(keys.iter().all(|x| *x == Some(a) || *x == Some(b)));
+    // The list shows All tracks.
+    let table = |h: &H| {
+        h.state().panels.library.tables.0[&crate::ui::panels::library::table::TableView::Library]
+            .clone()
+    };
+    assert_eq!(table(&h).keys(), [a, b].into());
+    render(&mut h, "camelot_picked");
+    // A key no track is in: none shown.
+    let none = Camelot {
+        n: (a.n + 5) % 12 + 1,
+        minor: !a.minor,
+    };
+    click(&mut h, none, egui::Modifiers::NONE);
+    assert!(shown(&h).is_empty());
+    // Clicked again alone: only it; then once more, no key filter.
+    click(&mut h, a, egui::Modifiers::NONE);
+    click(&mut h, a, egui::Modifiers::NONE);
+    assert!(table(&h).keys().is_empty());
+    assert_eq!(shown(&h).len(), all);
+
+    // BPM within ±5 % (the default): the playing track's range.
+    h.get_by_label("BPM within").click();
+    steps(&mut h, 3);
+    let want = h.state().panels.library.camelot.bpm_filter();
+    assert!(want.is_some());
+    assert_eq!(table(&h).text_filter(ColumnId::Bpm), want.as_deref());
+    // A wider range (the box's, shared with Suggestions) widens the filter; too wide
+    // is held to 25 %.
+    h.state_mut().dispatch(ViewCmd::BpmRange(10.0).into());
+    steps(&mut h, 3);
+    assert_eq!(h.state().prefs.bpm_range, 10.0);
+    let wider = h.state().panels.library.camelot.bpm_filter();
+    assert_ne!(wider, want);
+    assert_eq!(table(&h).text_filter(ColumnId::Bpm), wider.as_deref());
+    h.state_mut().dispatch(ViewCmd::BpmRange(90.0).into());
+    assert_eq!(h.state().prefs.bpm_range, 25.0);
+    h.state_mut().dispatch(ViewCmd::BpmRange(5.0).into());
+    steps(&mut h, 3);
+    h.get_by_label("BPM within").click();
+    steps(&mut h, 3);
+    assert_eq!(table(&h).text_filter(ColumnId::Bpm), None);
+
+    // Its own Master / A / B / Selected, as Suggestions has: B is empty...
+    let wheel = |h: &H| h.state().panels.library.camelot.reference.map(|r| r.id);
+    h.state_mut().panels.library.camelot.source = RefSource::Deck(1);
+    steps(&mut h, 3);
+    assert_eq!(wheel(&h), None);
+    h.get_by_label("Nothing on deck B");
+    // ...and Selected follows the list's selected track.
+    h.state_mut().panels.library.camelot.source = RefSource::Selected;
+    press(&mut h, egui::Modifiers::NONE, Key::ArrowDown);
+    steps(&mut h, 3);
+    let focused = h.state().panels.library.browser.focused();
+    assert!(focused.is_some());
+    assert_eq!(wheel(&h), focused);
+    render(&mut h, "camelot_selected");
 }

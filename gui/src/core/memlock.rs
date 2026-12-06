@@ -84,7 +84,8 @@ fn lock(_: usize, _: usize) -> bool {
 #[cfg(not(unix))]
 fn unlock(_: usize, _: usize) {}
 
-#[cfg(test)]
+// Locking is Unix's (`mlock`); elsewhere nothing is locked.
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

@@ -23,6 +23,7 @@ use earshot_engine::{
 };
 
 use super::command::{AppCmd, Command, DeckCmd, MixerCmd, ViewCmd};
+use super::effects::Pick;
 use super::player::GridOp;
 use super::sampler::SamplerCmd;
 use super::view::PadMode;
@@ -64,7 +65,7 @@ pub const AUDIO_TAPER_CUT_DB: f64 = -12.0;
 
 impl Range {
     /// Value to travel, 0..1.
-    pub fn to_pos(&self, v: f64) -> f64 {
+    pub fn to_pos(self, v: f64) -> f64 {
         let v = v.clamp(self.min, self.max);
         match (self.centre, self.taper) {
             (Some(_), Taper::Audio) if v <= self.min => 0.0,
@@ -80,7 +81,8 @@ impl Range {
         }
     }
 
-    /// Travel (0..1) to value.
+    /// Travel (0..1) to value. (`from_` the travel, by this range.)
+    #[allow(clippy::wrong_self_convention)]
     pub fn from_pos(&self, p: f64) -> f64 {
         let p = p.clamp(0.0, 1.0);
         match (self.centre, self.taper) {
@@ -444,6 +446,8 @@ impl UiControl {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum FxControl {
     On,
+    /// FX CUE: hear the effect in the headphones (only there while it's off).
+    Cue,
     Level,
     /// Halve or double the effect's length in beats.
     BeatsDown,
@@ -466,8 +470,9 @@ pub enum FxControl {
 }
 
 impl FxControl {
-    pub const ALL: [FxControl; 15] = [
+    pub const ALL: [FxControl; 16] = [
         FxControl::On,
+        FxControl::Cue,
         FxControl::Release,
         FxControl::Level,
         FxControl::BeatsDown,
@@ -488,6 +493,7 @@ impl FxControl {
         use FxControl::*;
         match self {
             On => spec("on", "effect on / off", Kind::Toggle),
+            Cue => spec("cue", "effect in the headphones (FX CUE)", Kind::Toggle),
             Level => spec("level", "effect level", Kind::Continuous(FX_LEVEL)),
             BeatsDown => spec("beats_halve", "halve the effect's length", Kind::Button),
             BeatsUp => spec("beats_double", "double the effect's length", Kind::Button),
@@ -524,10 +530,11 @@ impl FxControl {
             FxControl::Level => fx(FxCmd::Level(value)),
             _ if !pressed => None,
             FxControl::On => fx(FxCmd::Enabled(Set::Toggle)),
+            FxControl::Cue => fx(FxCmd::Cue(Set::Toggle)),
             FxControl::BeatsDown => fx(FxCmd::BeatsStep(-1)),
             FxControl::BeatsUp => fx(FxCmd::BeatsStep(1)),
-            FxControl::Next => fx(FxCmd::NextKind),
-            FxControl::Prev => fx(FxCmd::PrevKind),
+            FxControl::Next => Some(Command::FxEffect(unit, Pick::Next)),
+            FxControl::Prev => Some(Command::FxEffect(unit, Pick::Prev)),
             FxControl::Target => fx(FxCmd::NextTarget),
             FxControl::TargetDeck(d) => fx(FxCmd::Target(FxTarget::Deck(DeckId::new(d as usize)?))),
             FxControl::TargetMaster => fx(FxCmd::Target(FxTarget::Master)),
@@ -547,6 +554,8 @@ impl FxControl {
     fn mixxx(self) -> &'static str {
         match self {
             FxControl::On => "enabled",
+            // Mixxx has no effect cue; earshot's own.
+            FxControl::Cue => "cue",
             FxControl::Level => "mix",
             FxControl::Next => "next_chain",
             FxControl::Prev => "prev_chain",
@@ -657,6 +666,9 @@ pub enum DeckControl {
     /// Vinyl mode: the jog wheels' tops (and the mouse on the waveform) scratch. Off,
     /// they only bend.
     Vinyl,
+    /// Slip mode: while it's on, a held hot cue, a scratch, a loop or a pause moves
+    /// the sound but not the track, which plays on underneath (`EngineCmd::Slip`).
+    Slip,
     /// A hand on the record: the jog wheel's top touched (1) or let go (0). Only in
     /// vinyl mode.
     JogTouch,
@@ -805,11 +817,12 @@ impl DeckControl {
                 } else if mode == PadMode::KeyShift {
                     "key shift pad: set the key"
                 } else {
-                    "keyboard pad: pick the hot cue, then play it in this key"
+                    "keyboard pad: pick the hot cue, then play it in this key while held"
                 },
                 Button,
             ),
             Vinyl => spec("vinyl_mode", "vinyl mode (jog wheels scratch)", Toggle),
+            Slip => spec("slip", "slip mode", Toggle),
             JogTouch => spec("scratch_hold", "hand on the record (scratch)", Button),
             JogTurn => spec("scratch", "scratch", Relative),
             JogBend => spec("pitch_bend", "bend the speed", Relative),
@@ -819,7 +832,7 @@ impl DeckControl {
 
     /// Every deck control, with sample parameters for the parametrised ones (for
     /// looking names up and for tests).
-    pub const ALL: [DeckControl; 64] = {
+    pub const ALL: [DeckControl; 65] = {
         use DeckControl::*;
         [
             Play,
@@ -865,6 +878,7 @@ impl DeckControl {
             CueDelete,
             GridNudge(10.0),
             Vinyl,
+            Slip,
             JogTouch,
             JogTurn,
             JogBend,
@@ -1044,6 +1058,7 @@ impl DeckControl {
             KeyShift => Some(d.key_shift),
             KeyShiftReset => on(d.key_shift != 0.0),
             Vinyl => on(d.vinyl),
+            Slip => on(d.slip),
             Pfl => on(d.pfl),
             Hotcue(n) => on(d.hotcues.get(n as usize).is_some_and(Option::is_some)),
             Loop | Reloop => on(d.loop_active),
@@ -1073,8 +1088,9 @@ impl DeckControl {
             Quantize if pressed => engine(EngineCmd::Quantize(Set::Toggle)),
             Keylock if pressed => engine(EngineCmd::Keylock(Set::Toggle)),
             Vinyl if pressed => engine(EngineCmd::Vinyl(Set::Toggle)),
+            Slip if pressed => engine(EngineCmd::Slip(Set::Toggle)),
             Pfl if pressed => engine(EngineCmd::Pfl(Set::Toggle)),
-            Play | Sync | Quantize | Keylock | Pfl | Vinyl => None,
+            Play | Sync | Quantize | Keylock | Pfl | Vinyl | Slip => None,
             KeyShift => engine(EngineCmd::KeyShift(value.round())),
             KeyShiftUp if pressed => engine(EngineCmd::KeyShiftBy(1.0)),
             KeyShiftDown if pressed => engine(EngineCmd::KeyShiftBy(-1.0)),
@@ -1182,6 +1198,7 @@ impl DeckControl {
             // Mixxx's mappings scratch through script functions; these names are
             // earshot's own, for MIDI mappings.
             Vinyl => key("vinyl"),
+            Slip => key("slip_enabled"),
             JogTouch => key("jog_touch"),
             JogTurn => key("jog_turn"),
             JogBend => key("jog_bend"),
@@ -1354,6 +1371,7 @@ impl Control {
                 let s = m.fx.get(u)?;
                 match c {
                     FxControl::On => Some(s.enabled as u8 as f64),
+                    FxControl::Cue => Some(s.cue as u8 as f64),
                     FxControl::Level => Some(s.level),
                     _ => None,
                 }
@@ -2179,12 +2197,18 @@ mod tests {
     /// `docs/commands.md` is the registry as it is.
     #[test]
     fn commands_doc() {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../docs/commands.md");
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("docs")
+            .join("commands.md");
         let want = commands_markdown();
         if std::env::var_os("EARSHOT_WRITE_DOCS").is_some() {
             std::fs::write(&path, &want).unwrap();
         }
-        let have = std::fs::read_to_string(&path).unwrap_or_default();
+        // (A Windows checkout may have turned its line ends into CRLF.)
+        let have = std::fs::read_to_string(&path)
+            .unwrap_or_default()
+            .replace("\r\n", "\n");
         assert!(
             have == want,
             "docs/commands.md is out of date: EARSHOT_WRITE_DOCS=1 cargo test commands_doc"

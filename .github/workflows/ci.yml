@@ -1,7 +1,7 @@
 # Tests for every pull request into main or develop: the Rust workspace (`make test`) and the
 # Python worker (`make test-worker`). Tests that need a real track stay #[ignore]d.
 #
-# The Rust tests are rust-tests.yml (Linux and macOS), the worker's worker-tests.yml.
+# The Rust tests are rust-tests.yml (Linux, macOS and Windows), the worker's worker-tests.yml.
 
 name: ci
 

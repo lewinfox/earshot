@@ -1,0 +1,41 @@
+{
+  "name": "Enigma Jet",
+  "info": "A flanger whose sweep keeps climbing (rekordbox's ENIGMA JET; earshot's version rises and starts again each cycle).",
+  "knob_info": "How strong it is",
+  "group": "Beat FX",
+  "beats": {
+    "default": 4,
+    "min": 0.0625,
+    "max": 16
+  },
+  "mix": {
+    "dry": 1,
+    "wet": 1,
+    "trail": 0
+  },
+  "blocks": [
+    {
+      "id": "flanger",
+      "kind": "flanger",
+      "params": {
+        "delay": 0.3,
+        "depth": 6.0,
+        "feedback": 0.8,
+        "rate": 2,
+        "shape": 3
+      }
+    }
+  ],
+  "knob": [
+    {
+      "target": "mix.wet",
+      "from": 0,
+      "to": 1
+    },
+    {
+      "target": "flanger.feedback",
+      "from": 0.4,
+      "to": 0.9
+    }
+  ]
+}

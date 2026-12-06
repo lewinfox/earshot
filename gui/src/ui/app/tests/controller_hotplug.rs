@@ -34,7 +34,7 @@ fn a_controller_plugged_in_is_listed_and_not_taken_up() {
     // With nothing playing: listed, said, and that's all.
     h.state_mut().midi_devices_changed(vec![ddj.clone()]);
     settle(&mut h);
-    assert_eq!(h.state().midi_found, [ddj.clone()]);
+    assert_eq!(h.state().midi_found, std::slice::from_ref(&ddj));
     assert!(h.state().midi_devices.is_empty(), "not opened by itself");
     assert_eq!(h.state().prefs.controller_chosen, None);
     assert!(said(
