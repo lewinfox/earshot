@@ -78,6 +78,53 @@ pub fn drag_to_resize(
     }
 }
 
+/// A pane at the left end of a flex row with tabs across its top, showing the body of
+/// the `current` one (its right edge drags it wider or narrower). Add it first in the
+/// row. Prepare's Flow tab keeps the library, the suggestions and the Camelot wheel
+/// in one of these, so the canvas gets the rest of the row.
+pub struct TabbedPane<'a, T> {
+    pub tabs: &'a [crate::ui::widgets::Tab<T>],
+    pub current: T,
+    /// Its share of `row` as last dragged, and its least width.
+    pub share: f32,
+    pub min_w: f32,
+    /// What dragging its edge resizes, as a share of `row`.
+    pub region: Region,
+    pub row: f32,
+}
+
+impl<T: Copy + PartialEq> TabbedPane<'_, T> {
+    /// Add the pane, the current tab's `body` under the tabs, to the row `t`. Returns
+    /// the tab clicked, if it's another.
+    pub fn show(
+        self,
+        t: &mut crate::ui::flex::Tui,
+        cx: &mut Cx,
+        body: impl FnOnce(&mut egui::Ui, T, &mut Cx),
+    ) -> Option<T> {
+        use crate::ui::flex::{self, Flex, leaf};
+        use crate::ui::layout::{Edge, PANE_MAX_SHARE};
+        let style = leaf()
+            .basis_pct(self.share.min(PANE_MAX_SHARE))
+            .min_w(self.min_w);
+        flex::pane(t, style, |ui| {
+            let frame = egui::Frame::new().fill(cx.theme.bg);
+            let picked = flex::boxed(ui, frame, |ui| {
+                let tabs = egui::Frame::new().inner_margin(egui::Margin::symmetric(6, 4));
+                let picked = tabs
+                    .show(ui, |ui| {
+                        crate::ui::widgets::tool_tabs(ui, self.tabs, self.current)
+                    })
+                    .inner;
+                body(ui, self.current, cx);
+                picked
+            });
+            drag_to_resize(ui, Edge::Right, self.region, self.row, cx);
+            picked
+        })
+    }
+}
+
 /// Panes that open from the right end of a flex row: beside what fills the rest of
 /// it, the pane of the one of `items` that's `open` (its left edge drags it wider or
 /// narrower), then an icon stack down the edge with a tab for each. Add it last in

@@ -317,11 +317,17 @@ impl EarshotApp {
         &mut self.panels.flow
     }
 
-    /// Prepare's Flow tab.
     /// Bring the library on screen, to show something in it: its tab, in a mode
     /// that has one; Perform's, from one that has none.
     pub(super) fn library_on_screen(&mut self) {
         match self.prefs.mode {
+            // The Flow tab's other tabs (suggestions, Camelot) take the library's place.
+            Mode::Prepare if self.prefs.flow_tab() => {
+                self.prefs.prepare.aside = None;
+                if self.panels.library.focused_pane == Pane::Suggest {
+                    self.panels.library.focus(Pane::Library);
+                }
+            }
             Mode::Perform | Mode::Prepare => {}
             Mode::Controller => {
                 self.panels.controller.tab = crate::ui::panels::controller::ControllerTab::Library;
@@ -333,6 +339,7 @@ impl EarshotApp {
         }
     }
 
+    /// Prepare's Flow tab.
     pub(super) fn show_flow_tab(&mut self) {
         self.set_mode(Mode::Prepare);
         self.prefs.prepare.tool = Tool::Flow;
