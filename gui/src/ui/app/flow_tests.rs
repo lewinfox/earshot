@@ -297,7 +297,7 @@ fn the_plus_suggestions_page_through_nine_at_a_time() {
     render(&mut h, "flow-pages");
     let first = shown(&h);
     assert_eq!(first.len(), 9, "{first:?}");
-    assert!(h.query_by_label("Page 1").is_some());
+    assert!(h.query_by_label("Page 1 of 3").is_some());
     h.get_by_label("›").click();
     steps(&mut h, 3);
     let second = shown(&h);
@@ -306,12 +306,33 @@ fn the_plus_suggestions_page_through_nine_at_a_time() {
     h.get_by_label("›").click();
     steps(&mut h, 3);
     assert_eq!(shown(&h).len(), 7, "the last seven");
-    assert!(h.query_by_label("Page 3").is_some());
+    assert!(h.query_by_label("Page 3 of 3").is_some());
     // No page after the last.
     h.get_by_label("›").click();
     steps(&mut h, 3);
-    assert!(h.query_by_label("Page 3").is_some());
+    assert!(h.query_by_label("Page 3 of 3").is_some());
     h.get_by_label("‹").click();
     steps(&mut h, 3);
     assert_eq!(shown(&h), second, "back a page");
+    // Each is a track card: the track menu on right-click, and a click adds it after
+    // the card.
+    let pick = second[0].clone();
+    h.get_by_label(&pick).click_secondary();
+    steps(&mut h, 3);
+    assert!(
+        h.query_all_by_label_contains("Load to deck").count() > 0,
+        "the track menu"
+    );
+    // (Escape closes the menu and the popup.)
+    h.key_press(egui::Key::Escape);
+    steps(&mut h, 3);
+    h.state_mut().flow().open_first_suggestions();
+    steps(&mut h, 3);
+    let pick = first[0].clone();
+    h.get_by_label(&pick).click();
+    steps(&mut h, 5);
+    let g = h.state().panels.flow.graph();
+    assert_eq!(g.nodes.len(), 2, "added after the card");
+    let added = h.state().index.get(g.nodes[1].track).unwrap().title.clone();
+    assert_eq!(added, pick);
 }

@@ -20,6 +20,7 @@ mod camera;
 mod canvas;
 mod cards;
 mod edges;
+mod grid;
 mod minimap;
 mod popups;
 pub mod tab;
@@ -51,8 +52,6 @@ const SPACING: Spacing = Spacing {
     col: NODE_W + GAP_X,
     row: NODE_H + GAP_Y,
 };
-/// Width of the "+" suggestions popup.
-const POP_W: f32 = 600.0;
 const ZOOM: std::ops::RangeInclusive<f32> = 0.25..=1.5;
 
 /// A card's top-left corner, as stored.
@@ -77,9 +76,6 @@ struct PickStamp {
     exclude: HashSet<TrackId>,
     /// The BPM range, in thousandths.
     range: i64,
-    /// How many were asked for: up to the page shown, and one more (so there's a
-    /// next page).
-    n: usize,
 }
 
 #[derive(Clone, Copy, PartialEq)]

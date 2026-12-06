@@ -1,26 +1,34 @@
-//! The canvas's popups: the "+" suggestions beside a card (nine tiles a page, with
-//! Drop / Hold / Build), and "Add track", a library search for a starting card.
+//! The canvas's popups: the "+" suggestions beside a card (a [`CardGrid`] of what
+//! could follow it, with Drop / Hold / Build), and "Add track", a library search for
+//! a starting card.
 
-use egui::{Align, Align2, Pos2, Rect, RichText, Sense, Stroke, Ui, UiBuilder, vec2};
+use egui::{Align, Align2, Pos2, Rect, RichText, Sense, Stroke, Ui, vec2};
 
-use super::cards::{art, chips_row};
-use super::{FlowUi, POP_W, PickStamp, Pop};
-
-/// The "+" suggestions' tiles on a page: three rows of three.
-const PAGE: usize = 9;
+use super::grid::{CardGrid, GRID_W};
+use super::{FlowUi, PickStamp, Pop};
 use crate::core::collections::{GraphOp, NodeId};
+use crate::core::command::Command;
 use crate::core::history::RefTrack;
 use crate::core::query;
 use crate::core::track::{Track, TrackId};
-use crate::ui::panels::CoreView;
+use crate::ui::panels::library::filters::Filters;
 use crate::ui::panels::library::suggest::directions;
 use crate::ui::panels::library::tracks::Media;
+use crate::ui::panels::{CoreView, PreviewState};
 use crate::ui::theme::THEME;
 use crate::ui::widgets::{Button, segmented};
 
 impl FlowUi {
     /// The open popup, if any.
-    pub(super) fn popups(&mut self, ui: &Ui, canvas: Rect, v: &CoreView, media: &Media) {
+    pub(super) fn popups(
+        &mut self,
+        ui: &Ui,
+        canvas: Rect,
+        v: &CoreView,
+        media: &mut Media,
+        preview: Option<PreviewState>,
+        out: &mut Vec<Command>,
+    ) {
         match self.pop {
             Some(Pop::Suggest(id)) => {
                 let Some(n) = self.graph.node(id) else {
@@ -29,14 +37,14 @@ impl FlowUi {
                 // Beside the "+", or left of the card when there's no room.
                 let r = self.rect(n);
                 let right = self.to_screen * (r.right_center() + vec2(26.0, 0.0));
-                let at = if right.x + POP_W + 20.0 <= canvas.right() {
+                let at = if right.x + GRID_W + 20.0 <= canvas.right() {
                     (right, Align2::LEFT_CENTER)
                 } else {
                     let left = self.to_screen * (r.left_center() - vec2(14.0, 0.0));
                     (left, Align2::RIGHT_CENTER)
                 };
                 let (track, node) = (n.track, n.id);
-                self.suggest_pop(ui, canvas, at, node, track, v, media);
+                self.suggest_pop(ui, canvas, at, node, track, v, media, preview, out);
             }
             Some(Pop::Search(at)) => {
                 self.page = None;
@@ -46,6 +54,8 @@ impl FlowUi {
         }
     }
 
+    /// The "+" suggestions: what could follow the card's track (tracks already in
+    /// the Flow left out), as a grid of cards a page at a time.
     #[allow(clippy::too_many_arguments)]
     fn suggest_pop(
         &mut self,
@@ -55,7 +65,9 @@ impl FlowUi {
         node: NodeId,
         track: TrackId,
         v: &CoreView,
-        media: &Media,
+        media: &mut Media,
+        preview: Option<PreviewState>,
+        out: &mut Vec<Command>,
     ) {
         let Some(t) = v.lib.get(track) else { return };
         let mut page = match self.page {
@@ -69,17 +81,16 @@ impl FlowUi {
             history: v.history.rev(),
             exclude: self.graph.tracks(),
             range: (v.bpm_range * 1000.0).round() as i64,
-            n: (page + 1) * PAGE + 1,
         };
         if self.picks_for.as_ref() != Some(&stamp) {
-            // Tracks already in the Flow are left out; tracks played this session
-            // still count as played.
+            // All of them, ranked: the grid pages through them. Tracks played this
+            // session still count as played.
             self.picks = v.history.suggest(
                 v.lib,
                 &RefTrack::of(t),
                 self.direction,
                 &stamp.exclude,
-                stamp.n,
+                usize::MAX,
                 false,
                 v.bpm_range,
             );
@@ -94,7 +105,7 @@ impl FlowUi {
             .constrain_to(canvas)
             .show(ui.ctx(), |ui| {
                 egui::Frame::popup(ui.style()).show(ui, |ui| {
-                    ui.set_width(POP_W);
+                    ui.set_width(GRID_W);
                     ui.horizontal(|ui| {
                         if let Some(d) = segmented(ui, self.direction, &directions()) {
                             self.direction = d;
@@ -115,42 +126,13 @@ impl FlowUi {
                             .color(THEME.muted),
                         );
                     }
-                    let w = (POP_W - 2.0 * 6.0) / 3.0;
-                    let shown = self.picks.iter().skip(page * PAGE).take(PAGE);
-                    for row in shown.collect::<Vec<_>>().chunks(3) {
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 6.0;
-                            for s in row {
-                                if let Some(c) = v.lib.get(s.id) {
-                                    let art = media.art(ui.ctx(), c.id);
-                                    if pick_tile(ui, w, c, art, s.total).clicked() {
-                                        picked = Some(s.id);
-                                    }
-                                }
-                            }
-                        });
+                    picked = CardGrid {
+                        tracks: &self.picks,
+                        filters: &Filters::NONE,
+                        page: &mut page,
+                        preview,
                     }
-                    let more = self.picks.len() > (page + 1) * PAGE;
-                    if page > 0 || more {
-                        ui.add_space(2.0);
-                        ui.horizontal(|ui| {
-                            let prev = ui
-                                .add_enabled(page > 0, Button::subtle("‹"))
-                                .on_hover_text("The nine before");
-                            if prev.clicked() {
-                                page -= 1;
-                            }
-                            ui.label(
-                                RichText::new(format!("Page {}", page + 1)).color(THEME.muted),
-                            );
-                            let next = ui
-                                .add_enabled(more, Button::subtle("›"))
-                                .on_hover_text("The next nine");
-                            if next.clicked() {
-                                page += 1;
-                            }
-                        });
-                    }
+                    .show(ui, v, media, out);
                 });
             });
         self.page = Some((node, page));
@@ -231,64 +213,4 @@ fn search_row(ui: &mut Ui, t: &Track) -> egui::Response {
         );
     }
     row
-}
-
-/// A suggestion in the "+" grid: art, title, artist, chips and the match score.
-fn pick_tile(
-    ui: &mut Ui,
-    w: f32,
-    t: &Track,
-    tex: Option<egui::TextureId>,
-    score: f64,
-) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(vec2(w, 70.0), Sense::click());
-    let resp = resp
-        .on_hover_text(&t.path)
-        .on_hover_cursor(egui::CursorIcon::PointingHand);
-    ui.painter().rect(
-        rect,
-        7,
-        THEME.card,
-        Stroke::new(
-            1.0_f32,
-            if resp.hovered() {
-                THEME.accent
-            } else {
-                THEME.card_line
-            },
-        ),
-        egui::StrokeKind::Inside,
-    );
-    let mut ui = ui.new_child(
-        UiBuilder::new()
-            .max_rect(rect.shrink(5.0))
-            .layout(egui::Layout::top_down(Align::Min)),
-    );
-    ui.spacing_mut().item_spacing = vec2(7.0, 4.0);
-    ui.horizontal(|ui| {
-        art(ui, 28.0, t, tex);
-        ui.vertical(|ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            ui.add(
-                egui::Label::new(RichText::new(&t.title).strong().size(12.0))
-                    .truncate()
-                    .selectable(false),
-            );
-            ui.add(
-                egui::Label::new(RichText::new(&t.artist).size(11.0).color(THEME.muted))
-                    .truncate()
-                    .selectable(false),
-            );
-        });
-    });
-    chips_row(&mut ui, t, |ui| {
-        ui.label(
-            RichText::new(format!("{:.0}", score * 100.0))
-                .size(11.0)
-                .strong()
-                .color(THEME.muted),
-        )
-        .on_hover_text("Match");
-    });
-    resp
 }

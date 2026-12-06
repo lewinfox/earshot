@@ -1,6 +1,9 @@
-//! A card: the track's art, title and artist, a preview button, BPM, key and energy
-//! chips, and its waveform as a seek bar. Ports on its edges for linking, a remove
-//! button on its corner, and the track menu on right-click.
+//! A track card: the track's art, title and artist, a preview button, BPM, key and
+//! energy chips, and its waveform as a seek bar, with the track menu on right-click
+//! (load to a deck and the rest). On the canvas it's a node of the graph too
+//! ([`GraphNode`]): ports on its edges for linking, a remove button on its corner,
+//! dragging, and the Flow's own menu items. Elsewhere (the "+" suggestions) it's
+//! the card alone, and a click on it is the caller's.
 
 use egui::{
     Align, Align2, Color32, CornerRadius, FontId, Pos2, Rect, RichText, Sense, Stroke, Ui,
@@ -12,13 +15,13 @@ use crate::core::collections::{FlowGraph, FlowNode, GraphOp, NodeId};
 use crate::core::command::{Command, PreviewCmd};
 use crate::core::index::LibraryCmd;
 use crate::core::track::Track;
-use crate::ui::panels::library::tracks::{MenuAt, track_menu};
+use crate::ui::panels::library::tracks::{Media, MenuAt, track_menu};
 use crate::ui::panels::{CoreView, PreviewState};
 use crate::ui::theme::THEME;
 use crate::ui::util;
 use crate::ui::widgets::{RoundButton, key_chip};
 
-/// What a card asks for, carried out after every card is drawn.
+/// What a card on the canvas asks for, carried out after every card is drawn.
 pub enum CardAction {
     Edit(GraphOp),
     /// Open (or close) the "+" suggestions.
@@ -31,147 +34,188 @@ pub enum CardAction {
     Bake(NodeId),
 }
 
-/// How a card is drawn this frame.
-pub struct CardState {
-    /// Where it's drawn (canvas points).
-    pub rect: Rect,
-    /// This track is in the headphones' preview player.
-    pub preview: Option<PreviewState>,
+/// A card that's a node of the Flow's graph, on the canvas.
+pub struct GraphNode<'a> {
+    pub graph: &'a FlowGraph,
+    pub node: &'a FlowNode,
     /// A link being dragged would land here.
     pub link_target: bool,
     /// Clicked on: Delete removes it.
     pub selected: bool,
     /// The pointer is over the card (or just outside it).
     pub near: bool,
-    /// The track's waveform thumbnail, once it has one.
-    pub thumb: Option<egui::TextureId>,
-    pub art: Option<egui::TextureId>,
 }
 
-#[allow(clippy::too_many_arguments)]
-pub fn card(
-    ui: &mut Ui,
-    g: &FlowGraph,
-    n: &FlowNode,
-    t: &Track,
-    v: &CoreView,
-    state: CardState,
-    acts: &mut Vec<CardAction>,
-    out: &mut Vec<Command>,
-) {
-    let rect = state.rect;
-    let resp = ui
-        .interact(
+/// A track as a card.
+pub struct TrackCard<'a> {
+    pub t: &'a Track,
+    /// Where it's drawn.
+    pub rect: Rect,
+    /// This track is in the headphones' preview player.
+    pub preview: Option<PreviewState>,
+    /// The match score, shown in place of the length (the "+" suggestions).
+    pub score: Option<f64>,
+    /// On the canvas: the graph's parts (`None`: the card alone).
+    pub graph: Option<GraphNode<'a>>,
+}
+
+impl TrackCard<'_> {
+    /// Draw it. On the canvas, what it asks for goes in `acts`; the response is the
+    /// card's own (a click on it, not on its buttons).
+    pub fn show(
+        self,
+        ui: &mut Ui,
+        v: &CoreView,
+        media: &mut Media,
+        acts: &mut Vec<CardAction>,
+        out: &mut Vec<Command>,
+    ) -> egui::Response {
+        let TrackCard {
+            t,
             rect,
-            ui.id().with(("flow-card", n.id)),
-            Sense::click_and_drag(),
-        )
-        .on_hover_text(&t.path);
-    if resp.clicked() || resp.drag_started() {
-        acts.push(CardAction::Select(n.id));
-    }
-    if resp.dragged() {
-        acts.push(CardAction::Drag(n.id, resp.drag_delta()));
-    }
-    if resp.drag_stopped() {
-        acts.push(CardAction::DragEnd);
-    }
-    // Off the canvas it carries its track (so a deck can take it): see `canvas`.
-    if resp.double_clicked() {
-        out.push(LibraryCmd::Load(t.id).into());
-    }
-    resp.context_menu(|ui| menu(ui, g, n, t, v, acts, out));
-    let border = if resp.dragged() || state.link_target || state.selected {
-        THEME.accent
-    } else if resp.hovered() {
-        THEME.card_hover
-    } else {
-        THEME.card_line
-    };
-    let p = ui.painter();
-    p.rect_filled(rect.translate(vec2(0.0, 4.0)), 8, THEME.card_shadow);
-    p.rect(
-        rect,
-        8,
-        THEME.card,
-        Stroke::new(if state.selected { 2.0 } else { 1.0_f32 }, border),
-        egui::StrokeKind::Inside,
-    );
-    seek_bar(ui, n, t, &state, out);
-
-    let inner = rect.shrink2(vec2(8.0, 7.0));
-    let mut ui = ui.new_child(
-        UiBuilder::new()
-            .max_rect(inner)
-            .layout(egui::Layout::top_down(Align::Min)),
-    );
-    ui.spacing_mut().item_spacing = vec2(8.0, 7.0);
-    ui.horizontal(|ui| {
-        art(ui, 34.0, t, state.art);
-        let id_w = ui.available_width() - 28.0 - 8.0;
-        ui.allocate_ui(vec2(id_w, 34.0), |ui| {
-            ui.vertical(|ui| {
-                ui.set_width(id_w);
-                ui.spacing_mut().item_spacing.y = 1.0;
-                ui.add(
-                    egui::Label::new(RichText::new(&t.title).strong())
-                        .truncate()
-                        .selectable(false),
-                );
-                ui.add(
-                    egui::Label::new(RichText::new(&t.artist).size(11.0).color(THEME.muted))
-                        .truncate()
-                        .selectable(false),
-                );
-            });
-        });
-        let playing = state.preview.is_some_and(|p| p.playing);
-        if ui
-            .add(RoundButton::play_pause(playing))
-            .on_hover_text(if playing {
-                "Pause the preview"
-            } else {
-                "Preview in the headphones"
-            })
-            .clicked()
-        {
-            out.push(Command::Preview(PreviewCmd::Toggle(t.id)));
+            preview,
+            score,
+            graph,
+        } = self;
+        let key = graph.as_ref().map_or(-1, |g| g.node.id as i64);
+        let resp = ui
+            .interact(
+                rect,
+                ui.id().with(("track-card", t.id, key)),
+                Sense::click_and_drag(),
+            )
+            .on_hover_text(&t.path);
+        if let Some(g) = &graph {
+            let id = g.node.id;
+            if resp.clicked() || resp.drag_started() {
+                acts.push(CardAction::Select(id));
+            }
+            if resp.dragged() {
+                acts.push(CardAction::Drag(id, resp.drag_delta()));
+            }
+            if resp.drag_stopped() {
+                acts.push(CardAction::DragEnd);
+            }
         }
-    });
-    chips_row(&mut ui, t, |ui| {
-        ui.label(
-            RichText::new(t.duration.map(util::mmss).unwrap_or_default())
-                .size(11.0)
-                .color(THEME.muted),
+        // Off the canvas it carries its track (so a deck can take it): see `canvas`.
+        if resp.double_clicked() {
+            out.push(LibraryCmd::Load(t.id).into());
+        }
+        resp.context_menu(|ui| menu(ui, graph.as_ref(), t, v, acts, out));
+        let (selected, marked) = graph.as_ref().map_or((false, false), |g| {
+            (g.selected, g.link_target || g.selected)
+        });
+        let border = if (graph.is_some() && resp.dragged()) || marked {
+            THEME.accent
+        } else if resp.hovered() {
+            THEME.card_hover
+        } else {
+            THEME.card_line
+        };
+        let p = ui.painter();
+        p.rect_filled(rect.translate(vec2(0.0, 4.0)), 8, THEME.card_shadow);
+        p.rect(
+            rect,
+            8,
+            THEME.card,
+            Stroke::new(if selected { 2.0 } else { 1.0_f32 }, border),
+            egui::StrokeKind::Inside,
         );
-    });
+        let thumb = media.thumb(ui.ctx(), t.id);
+        seek_bar(ui, key, t, rect, preview, thumb, out);
 
-    if state.selected || state.near {
-        remove_button(&ui, rect.right_top(), n.id, acts);
+        let inner = rect.shrink2(vec2(8.0, 7.0));
+        let mut ui = ui.new_child(
+            UiBuilder::new()
+                .max_rect(inner)
+                .layout(egui::Layout::top_down(Align::Min)),
+        );
+        ui.spacing_mut().item_spacing = vec2(8.0, 7.0);
+        ui.horizontal(|ui| {
+            art(ui, 34.0, t, media.art(ui.ctx(), t.id));
+            let id_w = ui.available_width() - 28.0 - 8.0;
+            ui.allocate_ui(vec2(id_w, 34.0), |ui| {
+                ui.vertical(|ui| {
+                    ui.set_width(id_w);
+                    ui.spacing_mut().item_spacing.y = 1.0;
+                    ui.add(
+                        egui::Label::new(RichText::new(&t.title).strong())
+                            .truncate()
+                            .selectable(false),
+                    );
+                    ui.add(
+                        egui::Label::new(RichText::new(&t.artist).size(11.0).color(THEME.muted))
+                            .truncate()
+                            .selectable(false),
+                    );
+                });
+            });
+            let playing = preview.is_some_and(|p| p.playing);
+            if ui
+                .add(RoundButton::play_pause(playing))
+                .on_hover_text(if playing {
+                    "Pause the preview"
+                } else {
+                    "Preview in the headphones"
+                })
+                .clicked()
+            {
+                out.push(Command::Preview(PreviewCmd::Toggle(t.id)));
+            }
+        });
+        chips_row(&mut ui, t, |ui| match score {
+            Some(s) => {
+                ui.label(
+                    RichText::new(format!("{:.0}", s * 100.0))
+                        .size(11.0)
+                        .strong()
+                        .color(THEME.muted),
+                )
+                .on_hover_text("Match");
+            }
+            None => {
+                ui.label(
+                    RichText::new(t.duration.map(util::mmss).unwrap_or_default())
+                        .size(11.0)
+                        .color(THEME.muted),
+                );
+            }
+        });
+
+        if let Some(g) = &graph {
+            let id = g.node.id;
+            if g.selected || g.near {
+                remove_button(&ui, rect.right_top(), id, acts);
+            }
+            in_port(&ui, rect.left_center(), id, acts);
+            plus(&ui, rect.right_center(), id, acts);
+        }
+        resp
     }
-    in_port(&ui, rect.left_center(), n.id, acts);
-    plus(&ui, rect.right_center(), n.id, acts);
 }
 
-/// Right-click: the track menu, then the Flow's own items.
+/// Right-click: the track menu, then (on the canvas) the Flow's own items.
 fn menu(
     ui: &mut Ui,
-    g: &FlowGraph,
-    n: &FlowNode,
+    graph: Option<&GraphNode>,
     t: &Track,
     v: &CoreView,
     acts: &mut Vec<CardAction>,
     out: &mut Vec<Command>,
 ) {
-    track_menu(
-        ui,
-        &[t.id],
-        v,
-        MenuAt {
+    let at = match graph {
+        Some(_) => MenuAt {
             viewing: v.open_flow,
         },
-        out,
-    );
+        None => MenuAt::default(),
+    };
+    track_menu(ui, &[t.id], v, at, out);
+    let Some(GraphNode {
+        graph: g, node: n, ..
+    }) = graph
+    else {
+        return;
+    };
     ui.separator();
     if ui
         .add_enabled(
@@ -281,8 +325,15 @@ fn plus(ui: &Ui, c: Pos2, node: NodeId, acts: &mut Vec<CardAction>) {
 
 /// The track's waveform along the card's bottom edge: click or drag to preview from
 /// there. Shows how far the preview has got.
-fn seek_bar(ui: &mut Ui, n: &FlowNode, t: &Track, state: &CardState, out: &mut Vec<Command>) {
-    let card = state.rect;
+fn seek_bar(
+    ui: &mut Ui,
+    key: i64,
+    t: &Track,
+    card: Rect,
+    preview: Option<PreviewState>,
+    thumb: Option<egui::TextureId>,
+    out: &mut Vec<Command>,
+) {
     let bar = Rect::from_min_max(
         pos2(card.left() + 8.0, card.bottom() - 6.0 - SEEK_H),
         pos2(card.right() - 8.0, card.bottom() - 6.0),
@@ -290,7 +341,7 @@ fn seek_bar(ui: &mut Ui, n: &FlowNode, t: &Track, state: &CardState, out: &mut V
     let resp = ui
         .interact(
             bar,
-            ui.id().with(("flow-seek", n.id)),
+            ui.id().with(("flow-seek", t.id, key)),
             Sense::click_and_drag(),
         )
         .on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -306,12 +357,12 @@ fn seek_bar(ui: &mut Ui, n: &FlowNode, t: &Track, state: &CardState, out: &mut V
 
     let p = ui.painter();
     p.rect_filled(bar, 3, THEME.chips_bg);
-    let tint = if state.preview.is_some() {
+    let tint = if preview.is_some() {
         THEME.marker
     } else {
         THEME.thumb_idle
     };
-    if let Some(tex) = state.thumb {
+    if let Some(tex) = thumb {
         p.image(
             tex,
             bar,
@@ -319,7 +370,7 @@ fn seek_bar(ui: &mut Ui, n: &FlowNode, t: &Track, state: &CardState, out: &mut V
             tint,
         );
     }
-    if let Some(s) = state.preview {
+    if let Some(s) = preview {
         // Dim what's been played; a line at the playhead.
         let x = bar.left() + bar.width() * s.at.clamp(0.0, 1.0);
         p.rect_filled(
