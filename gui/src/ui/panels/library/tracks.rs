@@ -481,6 +481,26 @@ fn add_to_tree(
     v: &CoreView,
     out: &mut Vec<Command>,
 ) {
+    // A long list scrolls, rather than running off the screen.
+    let most = (ui.ctx().content_rect().height() * 0.6).max(120.0);
+    egui::ScrollArea::vertical()
+        .id_salt(("add-to", section, folder))
+        .max_height(most)
+        .show(ui, |ui| {
+            add_to_items(ui, section, kind, folder, sel, v, out)
+        });
+}
+
+/// The items of one level of an "Add to" menu ([`add_to_tree`]).
+fn add_to_items(
+    ui: &mut Ui,
+    section: Section,
+    kind: CollectionKind,
+    folder: Option<CollectionId>,
+    sel: &[TrackId],
+    v: &CoreView,
+    out: &mut Vec<Command>,
+) {
     for c in v.collections.children_in(section, folder) {
         if c.kind == CollectionKind::Folder {
             ui.menu_button(&c.name, |ui| {
