@@ -1,8 +1,7 @@
-# The Rust workspace's tests (`make test`) on Linux, macOS and Windows. Windows is
-# new to them, so a failure there doesn't fail the run (as in build.yml) until they
-# pass there. Tests that need a real track stay #[ignore]d. Called by ci.yml, which
-# runs them, and cache.yml, which only compiles them (warm-cache) and saves the cache
-# ci.yml restores.
+# The Rust workspace's tests (`make test`) on Linux, macOS and Windows. Tests that
+# need a real track stay #[ignore]d. Called by ci.yml, which runs them, and
+# cache.yml, which only compiles them (warm-cache) and saves the cache ci.yml
+# restores.
 #
 # A run can only restore caches saved on its own branch or the default branch
 # (develop): a cache a PR saved would only serve re-runs of that PR, so only
@@ -28,7 +27,6 @@ jobs:
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
-    continue-on-error: ${{ matrix.name == 'windows' }}
     strategy:
       fail-fast: false
       matrix:
