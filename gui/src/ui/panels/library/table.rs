@@ -291,7 +291,11 @@ pub const COLUMNS: [ColumnDef; 23] = [
         160.0,
         false,
         |ui, c| {
-            let name = c.t.path.rsplit('/').next().unwrap_or(&c.t.path);
+            let name =
+                c.t.path
+                    .rsplit(std::path::is_separator)
+                    .next()
+                    .unwrap_or(&c.t.path);
             muted_cell(ui, name)
         },
     ),
@@ -1459,7 +1463,11 @@ fn cell_text(c: ColumnId, t: &Track) -> &str {
         ColumnId::Album => &t.album,
         ColumnId::Genre => &t.genre,
         ColumnId::Comment => &t.comment,
-        ColumnId::File => t.path.rsplit('/').next().unwrap_or(&t.path),
+        ColumnId::File => t
+            .path
+            .rsplit(std::path::is_separator)
+            .next()
+            .unwrap_or(&t.path),
         _ => "",
     }
 }

@@ -3019,3 +3019,18 @@ fn an_upload_only_clears_what_it_sent() {
     assert_eq!(said(&mut w), [(vec![], None)]);
     assert_eq!(waiting(&w, b), 0);
 }
+
+/// A file is in a folder by `/` after the folder's path, and on Windows by `\` too
+/// (its own paths' separator).
+#[test]
+fn a_path_is_under_its_folder_by_the_platforms_separators() {
+    assert!(read::under(b"/m/a.mp3", b"/m"));
+    assert!(read::under(b"/m", b"/m/"));
+    assert!(!read::under(b"/music/a.mp3", b"/m"));
+    assert_eq!(read::under(br"C:\m\a.mp3", br"C:\m"), cfg!(windows));
+    assert_eq!(read::under(br"C:\m\a.mp3", br"C:\m\"), cfg!(windows));
+    assert!(!read::under(br"C:\music\a.mp3", br"C:\m"));
+    let [slash, native] = read::inside_prefixes(b"/m/");
+    assert_eq!(slash, b"/m/");
+    assert_eq!(native, if cfg!(windows) { &b"/m\\"[..] } else { b"/m/" });
+}
