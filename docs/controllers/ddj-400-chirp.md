@@ -2,7 +2,8 @@
 
 **Summary:** asking a DDJ-400 for its knob positions within a moment of its sound
 card starting to play can leave its headphone mix chirping until it's unplugged.
-earshot now waits until audio has been playing for 2 seconds before it asks.
+earshot now asks before audio starts, and gives it 500 ms to answer before its
+sound card opens.
 
 Fixed in `a0b0716` and `ff1048b`, merged to `develop` in `41b219c` (PR #36).
 
@@ -69,27 +70,41 @@ inside the controller, so nothing in earshot's own output could show it.
 
 ## What earshot does now
 
-- **No query at connect.** Removed in `a0b0716`.
-- **`init_controller()`** (`gui/src/core/controller_init.rs`, called every frame
-  from `gui/src/ui/app.rs`) asks once audio has been playing for `SETTLE` (2 s).
-  Any reopen of audio starts the wait again: the controller arriving or leaving,
-  taking the controller's audio from PipeWire, Settings › Audio › Restart, or the
-  audio watchdog. Each MIDI connect asks again once.
-- **The lights thread sends the query** and logs `[midi] sent the position query
-  to N DDJ-400(s)`.
+The 2 s wait after audio (`controller_init.rs`, `ff1048b`) was replaced in
+`45805da` by Mixxx's order: the controller first, then audio.
+
+- **Start-up** (`EarshotApp::start_up` in `gui/src/ui/app.rs`, `init` in
+  `gui/src/core/lights.rs`): MIDI opens, every light is set, the pads spell
+  "earshot", the controller file's `start` messages go (a DDJ-400's position
+  query), then earshot waits `START_ANSWER` (500 ms) for the answer, *then* audio
+  opens. The same happens whenever a controller is picked in the MIDI pill.
+- **Mid-run reconnects** (Reconnect MIDI, a mapping picked) send the query while
+  audio plays on and isn't reopened, which was shown to be harmless.
+- **The lights thread sends the query** and logs `[midi] sent N start message(s)`,
+  then `[init] controller: waited 500 ms for its answer before audio`.
 - **Debug mode's "Ask DDJ for positions" button** sends it by hand.
 - **Start-up logging** tagged `[init]`: the card found and its state from
   `/proc/asound`, PipeWire handing the card over (and how long it took), each
   stream open and close, the config chosen, MIDI ports opened, and who asked for
   an audio reopen. Underruns are logged: the first 10, then every 100th.
 
-2 s is a guess that has worked so far, not a measured limit.
+### It came back (December 2026)
+
+Between `45805da` and the `START_ANSWER` wait, nothing separated the query from
+the card starting except the D-Bus reservation. When PipeWire wasn't holding the
+card that took a few ms, so the card could start while the DDJ was still
+answering (it takes about 30 ms): nearly the original timing, and as random as
+before, since it depended on what PipeWire was doing.
+
+500 ms is a guess with a wide margin over the ~30 ms answer, not a measured limit.
 
 ## If it comes back
 
 1. Unplug and replug the DDJ to clear it.
 2. Run a debug build, reproduce it, and export from Debug mode. The zip has the
    output audio, the log and the card setup.
-3. In `log.txt`, compare the time of `[midi] sent the position query` with the
-   last `[init]` stream open. Under 2 s apart means `SETTLE` was skipped.
-4. Try a longer `SETTLE`, or sending the query before audio opens, as Mixxx does.
+3. In `log.txt`, compare the time of `[midi] sent N start message(s)` with the
+   next `[init] audio: open`. Under `START_ANSWER` apart means the wait was
+   skipped; a query *after* an open, with no wait, is the original fault.
+4. Try a longer `START_ANSWER`, or waiting for the DDJ's answer to finish arriving
+   (it ends with `9F 47 7F` and `9F 49 7F`) instead of a fixed time.
