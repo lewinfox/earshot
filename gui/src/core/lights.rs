@@ -403,8 +403,8 @@ fn send(
 }
 
 /// Send each controller the start messages from its controller file (a DDJ-400's:
-/// the question where its controls are).
-fn send_start(outputs: &mut Outputs, recorder: &Option<super::debug::Recorder>) {
+/// the question where its controls are). How many went.
+fn send_start(outputs: &mut Outputs, recorder: &Option<super::debug::Recorder>) -> usize {
     let mut sent = 0;
     for (o, start) in outputs.iter_mut() {
         for m in &start.messages {
@@ -421,6 +421,7 @@ fn send_start(outputs: &mut Outputs, recorder: &Option<super::debug::Recorder>) 
         }
     }
     eprintln!("[midi] sent {sent} start message(s)");
+    sent
 }
 
 /// Send again the start messages of each controller that needs them repeated, when
@@ -454,9 +455,17 @@ fn send_by_hand(outputs: &mut Outputs, recorder: &Option<super::debug::Recorder>
     }
 }
 
+/// How long the controller is left to answer its start messages before audio may
+/// start. A DDJ-400 answers its position query within about 30 ms; its sound card
+/// starting while it's still answering can leave its headphones chirping until it's
+/// unplugged (docs/controllers/ddj-400-chirp.md). Without this wait the card could
+/// open a few milliseconds after the query, when PipeWire wasn't holding it.
+pub const START_ANSWER: Duration = Duration::from_millis(500);
+
 /// The controller's start-up, before audio starts: every light as things are with no
 /// audio (the decks empty, the meters at nothing), then the question where its
-/// controls are (last, as Mixxx's DDJ-400 mapping does). What was sent.
+/// controls are (last, as Mixxx's DDJ-400 mapping does), then [`START_ANSWER`] for
+/// its answer. What was sent.
 fn init(outputs: &mut Outputs, learned: &Learned, monitor: &MonitorSlot) -> BTreeMap<(u8, u8), u8> {
     let (pads, recorder) = {
         let s = monitor.lock().unwrap();
@@ -469,7 +478,13 @@ fn init(outputs: &mut Outputs, learned: &Learned, monitor: &MonitorSlot) -> BTre
     for (&k, &v) in &lights {
         send(outputs, &recorder, k, v);
     }
-    send_start(outputs, &recorder);
+    if send_start(outputs, &recorder) > 0 {
+        std::thread::sleep(START_ANSWER);
+        eprintln!(
+            "[init] controller: waited {} ms for its answer before audio",
+            START_ANSWER.as_millis()
+        );
+    }
     eprintln!(
         "[init] controller: {} light(s) set, before audio",
         lights.len()
