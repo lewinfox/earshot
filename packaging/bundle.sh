@@ -170,16 +170,17 @@ case "$platform" in
     rm -rf "$tmp"
     ;;
   windows-x86_64)
+    # Git Bash on the runners has no unzip; the Python just unpacked has zipfile.
     echo ">> ffmpeg $FFMPEG_BRANCH"
     name="ffmpeg-n$FFMPEG_BRANCH-latest-win64-lgpl-shared-$FFMPEG_BRANCH"
     tmp="$(mktemp -d)"
-    unzip -q "$(fetch "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/$name.zip")" -d "$tmp"
+    "$python" -m zipfile -e "$(fetch "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/$name.zip")" "$tmp"
     cp "$tmp/$name"/bin/{ffmpeg.exe,ffprobe.exe} "$tmp/$name"/bin/*.dll "$out/bin/"
     cp "$tmp/$name/LICENSE.txt" "$out/licenses/ffmpeg.txt"
     rm -rf "$tmp"
     echo ">> rubberband $RUBBERBAND"
     tmp="$(mktemp -d)"
-    unzip -q "$(fetch "https://breakfastquay.com/files/releases/rubberband-$RUBBERBAND-gpl-executable-windows.zip")" -d "$tmp"
+    "$python" -m zipfile -e "$(fetch "https://breakfastquay.com/files/releases/rubberband-$RUBBERBAND-gpl-executable-windows.zip")" "$tmp"
     find "$tmp" -type f \( -name '*.exe' -o -name '*.dll' \) -exec cp {} "$out/bin/" \;
     find "$tmp" -type f -name 'COPYING*' -exec cp {} "$out/licenses/rubberband.txt" \; -quit
     rm -rf "$tmp"
