@@ -78,7 +78,7 @@ pub struct Binding {
 
 impl Binding {
     /// The value a press sends: the number, unless that's the control's parameter.
-    fn value(&self) -> f64 {
+    pub fn value(&self) -> f64 {
         self.control.press_value(self.arg)
     }
 

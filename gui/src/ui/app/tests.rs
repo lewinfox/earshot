@@ -3819,6 +3819,7 @@ fn controller_mode_has_the_decks_and_its_tabs() {
         bytes: vec![0x90, 0x0B, 0x7F],
         at: std::time::Instant::now(),
         did: None,
+        pressed: None,
     });
     // The message joins the list, to map to a command; one mapped, for the picture.
     let crossfader = crate::core::bus::Control::Master(earshot_engine::MasterParam::Crossfader);

@@ -55,13 +55,22 @@ impl DeckUi {
             ),
             None => format!("Hot cue {}: not set\nClick to set it here", i + 1),
         };
+        // Pressed on the keyboard or a controller just now: a flash.
+        let ctx = ui.ctx().clone();
+        let lit = [
+            DeckControl::Hotcue(i as u8),
+            DeckControl::HotcueClear(i as u8),
+        ]
+        .into_iter()
+        .any(|c| super::flash::lit(&ctx, self.id, c, 1.0));
         let r = ui
             .add(
                 HwButton::new(&label, THEME.hotcue[i], room(ui))
                     .font(d.px(FONT_PAD))
                     .caption_font(d.px(FONT_CAPTION))
                     .caption(name)
-                    .tinted(set.is_some()),
+                    .tinted(set.is_some())
+                    .lit(lit),
             )
             .on_hover_text(tip);
         let slot = i as u8;

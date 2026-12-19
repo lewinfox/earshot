@@ -119,6 +119,9 @@ impl EarshotApp {
                 Event::Stems(e) => self.panels.stems.on_event(e),
                 Event::Trim(e) => self.trim_event(e),
                 Event::Midi(m) => {
+                    if let (Some(c), Some(v)) = (m.did, m.pressed) {
+                        crate::ui::panels::deck::flash::pressed(&self.ctx, c, v);
+                    }
                     if let Some(r) = &self.panels.debug.recorder {
                         r.note_midi(false, &m.bytes);
                     }
