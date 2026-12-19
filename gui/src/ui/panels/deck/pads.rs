@@ -88,6 +88,10 @@ impl DeckUi {
                 ui.close();
             }
         });
+        if held(ui, &r) == Some(true) {
+            let c = crate::core::bus::Control::Deck(self.id, DeckControl::Hotcue(slot));
+            super::flash::pressed(&ctx, c, 1.0);
+        }
         match held(ui, &r) {
             Some(true) if shift => self.control(out, DeckControl::HotcueClear(slot), 1.0),
             Some(down) => self.control(out, DeckControl::Hotcue(slot), down as u8 as f64),

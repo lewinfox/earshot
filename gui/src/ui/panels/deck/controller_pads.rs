@@ -25,7 +25,7 @@ use egui::{Color32, Ui};
 use super::design::*;
 use super::loops::size_label;
 use super::{DeckInfo, DeckUi, buttons, cell, flash, group, room};
-use crate::core::bus::{DeckControl, hot_cue_letter};
+use crate::core::bus::{Control, DeckControl, hot_cue_letter};
 use crate::core::command::Command;
 use crate::core::pads::{self, PadAction};
 use crate::core::view::PadMode;
@@ -109,13 +109,17 @@ impl DeckUi {
             .on_hover_text(format!("{} · pad {}\n{}", mode.label(), i + 1, pad.tip));
         if mode == PadMode::Sampler {
             if held(ui, &r) == Some(true) {
+                flash::slot_pressed(&ctx, self.sample_pads[i].slot);
                 out.extend(self.sampler_press(i, shift));
             }
             return;
         }
         let Some(control) = pad.control else { return };
         match held(ui, &r) {
-            Some(true) => self.control(out, control, pad.value),
+            Some(true) => {
+                flash::pressed(&ctx, Control::Deck(self.id, control), pad.value);
+                self.control(out, control, pad.value)
+            }
             Some(false)
                 if control == DeckControl::Hotcue(i as u8)
                     || matches!(control, DeckControl::ModePad { .. }) =>

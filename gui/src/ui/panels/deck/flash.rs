@@ -1,5 +1,5 @@
-//! A pad pressed on the controller or the keyboard flashes on screen: the pad that
-//! does the same thing lights for [`FLASH`]. (A click shows itself.)
+//! A pad pressed on the controller, the keyboard or with the mouse flashes on
+//! screen: the pad (or deck button) that does the same thing lights for [`FLASH`].
 //!
 //! Presses are noted by what they ran ([`pressed`]); a pad asks whether what it runs
 //! was pressed just now ([`lit`], [`slot_lit`]). Kept in egui's memory, so any pad
@@ -48,6 +48,10 @@ fn is_pad(c: DeckControl) -> bool {
             | DeckControl::HotcueClear(_)
             | DeckControl::BeatLoop(_)
             | DeckControl::BeatJump
+            | DeckControl::JumpBack
+            | DeckControl::JumpForward
+            | DeckControl::LoopHalve
+            | DeckControl::LoopDouble
             | DeckControl::ModePad { .. }
     )
 }
@@ -55,6 +59,12 @@ fn is_pad(c: DeckControl) -> bool {
 /// Whether the pad that runs `c` with `value` on `deck` should show lit now.
 pub fn lit(ctx: &egui::Context, deck: DeckId, c: DeckControl, value: f64) -> bool {
     recent(ctx, key(deck, c, value))
+}
+
+/// Sampler slot `slot`'s pad was clicked.
+pub fn slot_pressed(ctx: &egui::Context, slot: usize) {
+    ctx.data_mut(|d| d.insert_temp(slot_key(slot), Instant::now()));
+    ctx.request_repaint();
 }
 
 /// Whether sampler slot `slot`'s pad should show lit now.
