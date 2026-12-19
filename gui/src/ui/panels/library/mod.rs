@@ -592,6 +592,7 @@ impl LibraryPane {
             let sends = std::cell::RefCell::new(vec![]);
             let tree = TreeCtx {
                 collections: cx.core.collections,
+                lib: cx.core.lib,
                 open,
                 cursor: match (&self.tree_cursor, self.level) {
                     (Some(TreeKey::Collection(id)), Level::Tree) => Some(*id),

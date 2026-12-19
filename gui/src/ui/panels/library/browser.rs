@@ -717,8 +717,25 @@ impl LibraryUi {
             table.offer_source();
         }
         self.refresh(v, table);
+        // A playlist or crate's title says how many tracks are listed and how long
+        // they play: `my playlist (30) 01:03:04`.
+        let listed = match &self.scope {
+            Scope::Collection(id) => v.collections.get(*id).is_some_and(|c| {
+                matches!(
+                    c.kind,
+                    CollectionKind::Playlist | CollectionKind::Crate | CollectionKind::Smart
+                )
+            }),
+            _ => false,
+        };
         ui.horizontal(|ui| {
             ui.label(RichText::new(self.title(v)).strong());
+            if listed && !self.scanning {
+                ui.label(
+                    RichText::new(crate::ui::util::count_and_length(v.lib, &self.shown))
+                        .color(THEME.muted),
+                );
+            }
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                 let n = self.unanalysed.len();
                 let label = if n == 0 {
@@ -737,11 +754,14 @@ impl LibraryUi {
                     out.push(LibraryCmd::QuickAnalyse(self.unanalysed.clone()).into());
                 }
                 let count = if self.scanning {
-                    "scanning…".into()
+                    Some("scanning…".into())
                 } else {
-                    format!("{} tracks", self.shown.len())
+                    // (A playlist's count is by its title.)
+                    (!listed).then(|| format!("{} tracks", self.shown.len()))
                 };
-                ui.label(RichText::new(count).color(THEME.muted));
+                if let Some(count) = count {
+                    ui.label(RichText::new(count).color(THEME.muted));
+                }
                 // Why the lists are shorter than they were.
                 if let n @ 1.. = v.lib.hidden_count() {
                     // (In a few words where the list is narrow, beside a tool.)

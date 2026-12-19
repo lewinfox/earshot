@@ -31,6 +31,8 @@ pub struct CollectionsUi {
 /// What the tree needs from the rest of the window.
 pub struct TreeCtx<'a> {
     pub collections: &'a Collections,
+    /// The tracks, for a playlist's or crate's length.
+    pub lib: &'a crate::core::index::LibraryIndex,
     /// The one showing (on the canvas or as the track list), highlighted.
     pub open: Option<CollectionId>,
     /// The browse knob's highlight, outlined; `scroll`: it just moved, so bring it
@@ -265,10 +267,38 @@ impl CollectionsUi {
             ),
             k => format!("{}: {n} track{}", k.label(), if n == 1 { "" } else { "s" }),
         };
+        // A playlist or crate: its name, then how many tracks and how long, dimmer.
+        let text: egui::WidgetText = match c.kind {
+            CollectionKind::Playlist | CollectionKind::Crate => {
+                let font = egui::TextStyle::Button.resolve(ui.style());
+                let mut job = egui::text::LayoutJob::default();
+                job.append(
+                    &c.name,
+                    0.0,
+                    egui::TextFormat::simple(font.clone(), egui::Color32::PLACEHOLDER),
+                );
+                job.append(
+                    &crate::ui::util::count_and_length(cx.lib, &c.tracks),
+                    6.0,
+                    egui::TextFormat::simple(font, THEME.muted),
+                );
+                job.into()
+            }
+            _ => c.name.as_str().into(),
+        };
         let r = ui
-            .selectable_label(cx.open == Some(c.id), &c.name)
+            .selectable_label(cx.open == Some(c.id), text)
             .interact(Sense::click_and_drag())
             .on_hover_text(tip);
+        // Named for what it is, without the count and length.
+        r.widget_info(|| {
+            egui::WidgetInfo::selected(
+                egui::WidgetType::SelectableLabel,
+                true,
+                cx.open == Some(c.id),
+                &c.name,
+            )
+        });
         super::outline(ui, &r, cx.cursor == Some(c.id), cx.scroll);
         r.dnd_set_drag_payload(DragPayload::Collection(c.id));
         if r.clicked() {
