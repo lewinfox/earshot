@@ -113,9 +113,9 @@ struct Facets {
     genres: Vec<(String, usize)>,
 }
 
-/// A track's genres: several are joined with "; ".
-fn genres_of(t: &Track) -> impl Iterator<Item = &str> {
-    t.genre.split(';').map(str::trim).filter(|g| !g.is_empty())
+/// A track's genres or artists: several are joined with ";".
+fn each(values: &str) -> impl Iterator<Item = &str> {
+    values.split(';').map(str::trim).filter(|v| !v.is_empty())
 }
 
 /// [`Facets`] of `tracks`. Values that differ only in case are one, under the
@@ -129,14 +129,13 @@ fn facets<'a>(tracks: impl Iterator<Item = &'a Track>) -> Facets {
             .1 += 1;
     };
     for t in tracks {
-        if !t.artist.trim().is_empty() {
-            count(&mut a, &t.artist);
-        }
-        // A track tagged with a genre twice counts once.
-        let mut seen = HashSet::new();
-        for genre in genres_of(t) {
-            if seen.insert(genre.to_lowercase()) {
-                count(&mut g, genre);
+        // Each of a track's artists and genres; one tagged twice counts once.
+        for (values, map) in [(&t.artist, &mut a), (&t.genre, &mut g)] {
+            let mut seen = HashSet::new();
+            for v in each(values) {
+                if seen.insert(v.to_lowercase()) {
+                    count(map, v);
+                }
             }
         }
     }
@@ -961,11 +960,13 @@ mod tests {
 
     #[test]
     fn facets_count_artists_and_genres() {
+        // (Several artists or genres on a track are each counted.)
         let tracks = [
             track(1, "Daft", "House; Techno"),
             track(2, "daft", "house"),
             track(3, "Someone", "Techno;Ambient; Techno"),
             track(4, "", ""),
+            track(5, "Someone;Guest; someone", ""),
         ];
         let owned = |v: &[(&str, usize)]| {
             v.iter()
@@ -975,7 +976,10 @@ mod tests {
         // Case folded, under the first spelling; untagged left out; a genre tagged
         // twice on one track counts once.
         let f = facets(tracks.iter());
-        assert_eq!(f.artists, owned(&[("Daft", 2), ("Someone", 1)]));
+        assert_eq!(
+            f.artists,
+            owned(&[("Daft", 2), ("Guest", 1), ("Someone", 2)])
+        );
         assert_eq!(
             f.genres,
             owned(&[("Ambient", 1), ("House", 2), ("Techno", 2)])

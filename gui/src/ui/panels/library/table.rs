@@ -567,7 +567,7 @@ pub enum Filter {
     /// Any of these colours (`None`: no colour).
     Colour(BTreeSet<Option<u32>>),
     /// Any of these values, whole (as a bucket pane's Artist and Genre lists pick
-    /// them); a genre matches one of a track's several.
+    /// them); a genre or artist matches one of a track's several.
     Values(BTreeSet<String>),
     /// Any of these keys (as the Camelot wheel picks them).
     Keys(BTreeSet<Camelot>),
