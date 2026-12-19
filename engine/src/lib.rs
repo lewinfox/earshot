@@ -60,6 +60,7 @@ pub struct Engine {
     events: rtrb::Consumer<EngineEvent>,
     monitor: Monitor,
     tap: Option<rtrb::Consumer<f32>>,
+    master_tap: Option<rtrb::Consumer<f32>>,
     stats: Arc<Stats>,
     decks: usize,
     info: OutputInfo,
@@ -124,6 +125,7 @@ impl Engine {
             events: app.events,
             monitor: app.monitor,
             tap: Some(app.tap),
+            master_tap: Some(app.master_tap),
             stats: app.stats,
             decks,
             info,
@@ -213,6 +215,51 @@ impl Engine {
             sample_rate: self.info.sample_rate,
         })
     }
+
+    /// A copy of the master bus (stereo, interleaved, after the master level and the
+    /// limiter: what the room hears), for recording (once: `None` after the first
+    /// call). Nothing is copied until [`MasterTap::set_recording`] turns it on.
+    pub fn take_master_tap(&mut self) -> Option<MasterTap> {
+        let samples = self.master_tap.take()?;
+        Some(MasterTap {
+            samples,
+            stats: self.stats.clone(),
+            sample_rate: self.info.sample_rate,
+        })
+    }
+}
+
+/// The master bus, copied while recording ([`Engine::take_master_tap`]): interleaved
+/// stereo at `sample_rate`. Read it often: when it's full, blocks are dropped (and
+/// counted, [`MasterTap::dropped`]).
+pub struct MasterTap {
+    pub samples: rtrb::Consumer<f32>,
+    stats: Arc<Stats>,
+    pub sample_rate: u32,
+}
+
+impl MasterTap {
+    /// Start or stop copying the master into the tap.
+    pub fn set_recording(&self, on: bool) {
+        self.stats.recording.store(on, Relaxed);
+    }
+
+    /// Frames dropped so far because the tap was full.
+    pub fn dropped(&self) -> u64 {
+        self.stats.record_dropped.load(Relaxed)
+    }
+
+    /// Whether the engine it came from has stopped (nothing more will come).
+    pub fn is_abandoned(&self) -> bool {
+        self.samples.is_abandoned()
+    }
+}
+
+impl Drop for MasterTap {
+    /// The engine stops copying once nobody reads.
+    fn drop(&mut self) {
+        self.stats.recording.store(false, Relaxed);
+    }
 }
 
 /// What an engine sends to its device, copied ([`Engine::take_output_tap`]): the
@@ -284,5 +331,40 @@ mod tests {
         assert_eq!(tap.channels(), STEPPED_CHANNELS);
         assert_eq!(tap.samples.slots(), 1024 * STEPPED_CHANNELS);
         assert_eq!(tap.dropped(), 0);
+    }
+
+    /// The master tap copies stereo frames only while recording is on, and stops
+    /// when it's dropped.
+    #[test]
+    fn the_master_tap_copies_the_master_while_recording() {
+        let opts = OutputOptions {
+            stepped: true,
+            buffer_frames: Some(256),
+            ..OutputOptions::default()
+        };
+        let mut e = Engine::start(&opts, 2).unwrap();
+        let tap = e.take_master_tap().expect("a tap");
+        assert!(e.take_master_tap().is_none(), "only once");
+        assert_eq!(tap.sample_rate, e.info().sample_rate);
+        e.advance(512);
+        assert_eq!(tap.samples.slots(), 0, "nothing until recording");
+        tap.set_recording(true);
+        e.advance(1024);
+        assert_eq!(tap.samples.slots(), 1024 * 2, "stereo, every frame");
+        tap.set_recording(false);
+        e.advance(512);
+        assert_eq!(tap.samples.slots(), 1024 * 2);
+        assert_eq!(tap.dropped(), 0);
+        tap.set_recording(true);
+        let stats = e.stats.clone();
+        drop(tap);
+        assert!(!stats.recording.load(Relaxed), "nobody reads: off");
+        drop(e);
+        // (The engine gone, a tap taken before would say so.)
+        let mut e = Engine::start(&opts, 2).unwrap();
+        let tap = e.take_master_tap().unwrap();
+        assert!(!tap.is_abandoned());
+        drop(e);
+        assert!(tap.is_abandoned());
     }
 }

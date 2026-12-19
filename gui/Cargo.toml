@@ -10,6 +10,8 @@ name = "earshot"
 path = "src/main.rs"
 
 [dependencies]
+# Recordings are named by the local time they started.
+chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
 directories = "6.0.0"
 earshot-engine = { version = "0.1.5", path = "../engine" }
 eframe = { version = "0.33.3", features = ["persistence"] }

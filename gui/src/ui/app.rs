@@ -43,6 +43,7 @@ use crate::core::library::{self, Library};
 use crate::core::midi::{self, Midi};
 use crate::core::notice::{self, Notices};
 use crate::core::player::{self, AudioSettings, DECKS, Player};
+use crate::core::recording::{RecordEvent, SetRecorder, Status as RecordStatus};
 use crate::core::services::Services;
 use crate::core::session;
 use crate::core::settings::{self, Settings};
@@ -92,6 +93,9 @@ pub struct EarshotApp {
     audio_name: Option<String>,
     /// Messages for the user, in the bottom bar.
     notices: Notices,
+    /// Recording the set (`core::recording`), and how it's going as of this frame.
+    set_recorder: SetRecorder,
+    recording: RecordStatus,
     /// "Do you really want to quit?" is showing; and the user said yes.
     asking_quit: bool,
     quitting: bool,
@@ -463,6 +467,8 @@ impl EarshotApp {
             loaded_from: Default::default(),
             load_taps: Default::default(),
             notices: Notices::default(),
+            set_recorder: SetRecorder::start(),
+            recording: RecordStatus::default(),
             asking_quit: false,
             asking_remove: None,
             quitting: false,
@@ -522,6 +528,7 @@ impl EarshotApp {
             app.panels.debug.mapping = Some(app.panels.controller.learned.clone());
             app.panels.debug.lights = Some(app.lights_monitor.clone());
         }
+        app.feed_set_recorder();
         app.panels.controller.lights = Some(app.lights_monitor.clone());
         // The user's own controller mappings (`core::controllers`).
         app.panels.controller.mine = Some(services.folders.config.join("controllers"));
@@ -607,6 +614,10 @@ impl EarshotApp {
     /// Quitting, in Mixxx's order: audio closed and the controller's sound card let go
     /// first, then the controller's lights put out and MIDI closed.
     fn shut_down(&mut self) {
+        // A recording that's still going is finished first, while there's audio to
+        // finish it with.
+        self.set_recorder.stop();
+        self.set_recorder.finish();
         eprintln!("[exit] audio: closing");
         self.preview = None;
         self.monitor = None;
@@ -655,6 +666,42 @@ impl EarshotApp {
         self.frame.snap = self.monitor.as_ref().map(|m| m.snapshot());
         self.phones_cue_only_at = None;
         self.feed_recorder();
+        self.feed_set_recorder();
+    }
+
+    /// Give the set recorder the (new) engine's master, so a recording carries on.
+    fn feed_set_recorder(&mut self) {
+        let tap = (self.player.lock().unwrap().engine.as_mut()).and_then(|e| e.take_master_tap());
+        self.set_recorder.feed(tap);
+    }
+
+    /// The recorder's state for this frame, and what it has to say.
+    fn poll_recording(&mut self, ctx: &egui::Context) {
+        self.recording = self.set_recorder.status();
+        if self.recording.recording {
+            // The counter ticks.
+            ctx.request_repaint_after(Duration::from_millis(250));
+        }
+        for e in self.set_recorder.take_events() {
+            match e {
+                RecordEvent::Saved { files, length } => {
+                    let secs = length.as_secs();
+                    let names: Vec<String> =
+                        files.iter().map(|f| f.display().to_string()).collect();
+                    self.notify(
+                        notice::Level::Info,
+                        format!(
+                            "Recording saved ({}:{:02}:{:02}): {}",
+                            secs / 3600,
+                            secs / 60 % 60,
+                            secs % 60,
+                            names.join(", ")
+                        ),
+                    );
+                }
+                RecordEvent::Failed(why) => self.notify(notice::Level::Warning, why),
+            }
+        }
     }
 
     /// Debug builds: give the recorder the (new) engine's output and state.
@@ -1265,6 +1312,38 @@ impl EarshotApp {
             }
             Command::App(AppCmd::ReloadKeymap) => self.reload_keymap(),
             Command::App(AppCmd::DismissNotice(id)) => self.notices.dismiss(id),
+            Command::App(AppCmd::ToggleRecording) => {
+                if self.set_recorder.status().recording {
+                    self.set_recorder.stop();
+                } else {
+                    self.set_recorder.record(self.settings.recordings_folder());
+                }
+                self.recording = self.set_recorder.status();
+            }
+            Command::App(AppCmd::RecordingsFolder(folder)) => {
+                self.settings.recordings_folder = folder;
+                self.lib.store.send(settings::save(
+                    settings::RECORDINGS_FOLDER,
+                    &self.settings.recordings_folder,
+                ));
+            }
+            Command::App(AppCmd::PickRecordingsFolder) => {
+                // The picker blocks, so on its own thread; what's picked comes back as
+                // a command.
+                let sink = self.sink.clone();
+                let now = self.settings.recordings_folder();
+                std::thread::spawn(move || {
+                    let mut d = rfd::FileDialog::new().set_title("A folder for recordings");
+                    if now.is_dir() {
+                        d = d.set_directory(now);
+                    }
+                    if let Some(dir) = d.pick_folder() {
+                        sink(Event::Command(Command::App(AppCmd::RecordingsFolder(
+                            Some(dir),
+                        ))));
+                    }
+                });
+            }
             Command::App(c @ (AppCmd::CountStale | AppCmd::QueueStale)) => {
                 if self.stale == Stale::Counting {
                     return;
@@ -1660,6 +1739,7 @@ impl EarshotApp {
     /// Draw the window, collecting what it asks for.
     fn draw(&mut self, ctx: &egui::Context) -> Vec<Command> {
         let jobs = self.jobs.list();
+        self.poll_recording(ctx);
         if let Some(next) = self.notices.expire(Instant::now()) {
             ctx.request_repaint_after(next.saturating_duration_since(Instant::now()));
         }
@@ -1743,6 +1823,7 @@ impl EarshotApp {
                         &self.index,
                         &self.panels.library.browser.selected(),
                     ),
+                    recording: &self.recording,
                 }
                 .ui(ui, &mut cx)
             });
@@ -1772,6 +1853,8 @@ impl EarshotApp {
             xf_curve: self.settings.xf_curve,
             cue_first_beat: self.settings.cue_first_beat,
             load_while_playing: self.settings.load_while_playing,
+            recordings_folder: self.settings.recordings_folder(),
+            recordings_folder_chosen: self.settings.recordings_folder.is_some(),
             auto_hide_mixer: self.prefs.auto_hide_mixer,
             ui_scale: self.prefs.ui_scale,
             stem_mode: self.prefs.stem_mode,

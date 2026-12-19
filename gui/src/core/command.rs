@@ -228,6 +228,12 @@ pub enum AppCmd {
     CopyKeymap,
     /// Close a message in the bottom bar.
     DismissNotice(u64),
+    /// Start recording the set (the master) to a WAV file, or stop and finish it.
+    ToggleRecording,
+    /// Where recordings go; `None`: the default, `~/earshot_recordings` (and save it).
+    RecordingsFolder(Option<std::path::PathBuf>),
+    /// Ask for a folder for recordings (answered with `RecordingsFolder`).
+    PickRecordingsFolder,
 }
 
 impl From<(DeckId, EngineCmd)> for Command {

@@ -79,6 +79,8 @@ pub struct TopBar<'a> {
     pub selected: Vec<crate::core::track::TrackId>,
     /// Why their metadata can't be edited just now ([`edit_blocked`]), if it can't.
     pub edit_blocked: Option<String>,
+    /// Recording the set: the record button and its counter.
+    pub recording: &'a crate::core::recording::Status,
 }
 
 /// What opens the metadata editor on `n` tracks is called: in the Edit menu and the
@@ -330,6 +332,10 @@ impl TopBar<'_> {
             deck_count(ui, cx);
             layers(ui, cx);
             panes(ui, cx);
+            // Perform's, and wherever a recording is going, so it can be stopped.
+            if mode == Mode::Perform || self.recording.recording {
+                record_button(ui, self.recording, cx);
+            }
             self.jobs_pill(ui, cx);
         }
     }
@@ -652,6 +658,73 @@ fn panes(ui: &mut Ui, cx: &mut Cx) {
         });
     if r.clicked() {
         cx.send(ViewCmd::ShowMixer(!mixer));
+    }
+}
+
+/// The record button: a red circle, a red square while recording, with how long the
+/// recording is beside it (amber if any of it was lost).
+fn record_button(ui: &mut Ui, rec: &crate::core::recording::Status, cx: &mut Cx) {
+    let side = ui.spacing().interact_size.y;
+    let (rect, r) = ui.allocate_exact_size(egui::vec2(side, side), egui::Sense::click());
+    let on = rec.recording;
+    let tip = if on {
+        "Stop recording (Ctrl+R)".to_string()
+    } else {
+        "Record the set: the master, as the room hears it, to a WAV file (Ctrl+R)".to_string()
+    };
+    let r = r.on_hover_text(tip);
+    r.widget_info(|| {
+        egui::WidgetInfo::labeled(
+            egui::WidgetType::Button,
+            true,
+            if on { "Stop recording" } else { "Record" },
+        )
+    });
+    if ui.is_rect_visible(rect) {
+        let p = ui.painter();
+        let v = ui.style().interact(&r);
+        p.rect(
+            rect,
+            v.corner_radius,
+            v.weak_bg_fill,
+            v.bg_stroke,
+            egui::StrokeKind::Inside,
+        );
+        let red = cx.theme.bad;
+        if on {
+            let s = side * 0.36;
+            p.rect_filled(
+                egui::Rect::from_center_size(rect.center(), egui::vec2(s, s)),
+                2.0,
+                red,
+            );
+        } else {
+            p.circle_filled(rect.center(), side * 0.24, red);
+        }
+    }
+    if r.clicked() {
+        cx.send(AppCmd::ToggleRecording);
+    }
+    if on {
+        let secs = rec.elapsed().as_secs();
+        let text = format!("{}:{:02}:{:02}", secs / 3600, secs / 60 % 60, secs % 60);
+        let colour = if rec.dropped > 0 {
+            cx.theme.warn
+        } else {
+            cx.theme.bad
+        };
+        let mut hover = match &rec.file {
+            Some(f) => format!("Recording to {}", f.display()),
+            None => "Starting…".to_string(),
+        };
+        if rec.dropped > 0 && rec.rate > 0 {
+            hover.push_str(&format!(
+                "\n{:.1} s of audio lost: the disk didn't keep up, or the audio restarted",
+                rec.dropped as f64 / rec.rate as f64
+            ));
+        }
+        ui.label(RichText::new(text).monospace().color(colour))
+            .on_hover_text(hover);
     }
 }
 

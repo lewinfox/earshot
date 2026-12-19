@@ -108,13 +108,16 @@ impl SettingsUi {
                 });
                 ui.separator();
                 match self.tab {
-                    SettingsTab::Audio => out.extend(self.audio.ui(
-                        ui,
-                        env.audio_settings,
-                        env.audio,
-                        env.controller,
-                        env.routing,
-                    )),
+                    SettingsTab::Audio => {
+                        out.extend(self.audio.ui(
+                            ui,
+                            env.audio_settings,
+                            env.audio,
+                            env.controller,
+                            env.routing,
+                        ));
+                        out.extend(recordings(ui, env));
+                    }
                     SettingsTab::Decks => out.extend(decks(ui, env)),
                     SettingsTab::Analysis => out.extend(analysis(ui, &env.analysis)),
                     SettingsTab::Keymap => out.extend(keymap(ui, &env.keymap_file)),
@@ -124,6 +127,41 @@ impl SettingsUi {
         );
         out
     }
+}
+
+/// Where recordings of the set go.
+fn recordings(ui: &mut Ui, env: &ModalEnv) -> Vec<Command> {
+    let mut out = vec![];
+    ui.add_space(8.0);
+    ui.separator();
+    ui.label(RichText::new("Recordings").strong());
+    ui.horizontal(|ui| {
+        ui.label("Folder");
+        ui.label(RichText::new(env.recordings_folder.display().to_string()).monospace());
+    });
+    ui.horizontal(|ui| {
+        if ui.button("Choose…").clicked() {
+            out.push(Command::App(AppCmd::PickRecordingsFolder));
+        }
+        if env.recordings_folder_chosen
+            && ui
+                .button("Use the default")
+                .on_hover_text(
+                    crate::core::recording::default_folder()
+                        .display()
+                        .to_string(),
+                )
+                .clicked()
+        {
+            out.push(Command::App(AppCmd::RecordingsFolder(None)));
+        }
+    });
+    muted(
+        ui,
+        "The record button (Perform's top bar, or Ctrl+R) records the master, as the room \
+         hears it, to a 24-bit WAV file named by when it started.",
+    );
+    out
 }
 
 /// The UI size: everything (text, controls, spacing) drawn bigger or smaller.

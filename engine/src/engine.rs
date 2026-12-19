@@ -42,6 +42,9 @@ const EVENT_SLOTS: usize = 256;
 const GARBAGE_SLOTS: usize = 64;
 /// The output tap's room, in samples: a few seconds of a 4-channel device.
 const TAP_SAMPLES: usize = 1 << 20;
+/// The master tap's room, in samples: about 10 s of stereo at 48 kHz, so a recorder's
+/// disk can stall a while before anything is lost.
+const MASTER_TAP_SAMPLES: usize = 1 << 20;
 
 // ---- output routing ----------------------------------------------------------------
 
@@ -155,6 +158,8 @@ pub(crate) struct AppEnds {
     pub monitor: Monitor,
     /// What goes to the device, copied (see [`crate::Engine::take_output_tap`]).
     pub tap: rtrb::Consumer<f32>,
+    /// The master bus, copied (see [`crate::Engine::take_master_tap`]).
+    pub master_tap: rtrb::Consumer<f32>,
     pub stats: Arc<Stats>,
 }
 
@@ -166,6 +171,7 @@ pub(crate) struct RendererEnds {
     snapshots: triple_buffer::Input<EngineSnapshot>,
     stats: Arc<Stats>,
     tap: rtrb::Producer<f32>,
+    master_tap: rtrb::Producer<f32>,
 }
 
 impl RendererEnds {
@@ -188,6 +194,7 @@ pub(crate) fn wire() -> (AppEnds, RendererEnds) {
     let (snap_in, snap_out) = triple_buffer::triple_buffer(&EngineSnapshot::default());
     let stats = Arc::new(Stats::default());
     let (tap_tx, tap) = rtrb::RingBuffer::new(TAP_SAMPLES);
+    let (master_tap_tx, master_tap) = rtrb::RingBuffer::new(MASTER_TAP_SAMPLES);
     (
         AppEnds {
             commands,
@@ -196,6 +203,7 @@ pub(crate) fn wire() -> (AppEnds, RendererEnds) {
             garbage,
             monitor: Monitor::new(snap_out, stats.clone()),
             tap,
+            master_tap,
             stats: stats.clone(),
         },
         RendererEnds {
@@ -205,6 +213,7 @@ pub(crate) fn wire() -> (AppEnds, RendererEnds) {
             snapshots: snap_in,
             stats,
             tap: tap_tx,
+            master_tap: master_tap_tx,
         },
     )
 }
@@ -1064,6 +1073,9 @@ pub struct Renderer {
     stats: Arc<Stats>,
     /// A copy of what goes to the device, while [`Stats::tapping`].
     out_tap: rtrb::Producer<f32>,
+    /// A copy of the master bus (stereo, after the limiter), while
+    /// [`Stats::recording`].
+    master_tap: rtrb::Producer<f32>,
     callbacks: u64,
     last_block_frames: u32,
     /// All [`MAX_DECKS`] exist, so a [`DeckId`] can always index them. Only the first
@@ -1195,6 +1207,7 @@ impl Renderer {
             snapshots: ends.snapshots,
             stats: ends.stats,
             out_tap: ends.tap,
+            master_tap: ends.master_tap,
             callbacks: 0,
             last_block_frames: 0,
             decks: std::array::from_fn(|i| {
@@ -1275,6 +1288,9 @@ impl Renderer {
         while done < total {
             let n = (total - done).min(MAX_BLOCK);
             self.render_block(n);
+            if self.stats.recording.load(Relaxed) {
+                self.copy_master(n);
+            }
             let chunk = &mut out[done * channels..(done + n) * channels];
             let Routing { master, mut phones } = self.routing;
             if let Some((tap, _)) = &mut self.phones_tap {
@@ -1659,6 +1675,19 @@ impl Renderer {
 
         // The headphones get their own limiter, after the preview is mixed in.
         self.limiters[1].process(&mut self.phones[..n * 2]);
+    }
+
+    /// Copy the block's master bus (`n` frames) to the master tap, or count it dropped
+    /// if there's no room for all of it (a recording gets whole blocks or none).
+    fn copy_master(&mut self, n: usize) {
+        match self.master_tap.write_chunk_uninit(2 * n) {
+            Ok(c) => {
+                c.fill_from_iter(self.master[..2 * n].iter().copied());
+            }
+            Err(_) => {
+                self.stats.record_dropped.fetch_add(n as u64, Relaxed);
+            }
+        }
     }
 
     /// The deck effects on the master mix follow: the sync leader if it's playing, else

@@ -37,6 +37,9 @@ pub struct ModalEnv<'a> {
     pub xf_curve: earshot_engine::XfCurve,
     pub cue_first_beat: bool,
     pub load_while_playing: bool,
+    /// Where recordings go, and whether that's a folder chosen (not the default).
+    pub recordings_folder: std::path::PathBuf,
+    pub recordings_folder_chosen: bool,
     pub auto_hide_mixer: bool,
     /// The UI size chosen (Settings > Display).
     pub ui_scale: f32,
