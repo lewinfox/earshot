@@ -425,7 +425,7 @@ impl UiControl {
             ),
             UiControl::Record => spec(
                 "record_toggle",
-                "start recording the set to a WAV file, or stop",
+                "record the set to a WAV file (from when a deck starts playing, with a marker and a tracklist line for each track), or stop",
                 Kind::Button,
             ),
         }

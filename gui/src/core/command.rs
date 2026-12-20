@@ -230,7 +230,8 @@ pub enum AppCmd {
     DismissNotice(u64),
     /// Start recording the set (the master) to a WAV file, or stop and finish it.
     ToggleRecording,
-    /// Where recordings go; `None`: the default, `~/earshot_recordings` (and save it).
+    /// Where recordings go; `None`: the default, `~/Music/earshot_recordings`
+    /// (`~/earshot_recordings` without a Music folder), and save it.
     RecordingsFolder(Option<std::path::PathBuf>),
     /// Ask for a folder for recordings (answered with `RecordingsFolder`).
     PickRecordingsFolder,

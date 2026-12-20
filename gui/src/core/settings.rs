@@ -141,7 +141,7 @@ impl Settings {
         }
     }
 
-    /// Where recordings go: the folder chosen, else `~/earshot_recordings`.
+    /// Where recordings go: the folder chosen, else `recording::default_folder`.
     pub fn recordings_folder(&self) -> std::path::PathBuf {
         self.recordings_folder
             .clone()

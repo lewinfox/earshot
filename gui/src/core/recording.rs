@@ -19,9 +19,10 @@
 //! The tracks that play ([`SetRecorder::mark`]) go into each file when it's finished,
 //! after the samples: a `LIST INFO` chunk (a name, the date, and the tracklist with
 //! times and SoundCloud links as its comment), a `cue ` marker at the start of each
-//! track, named in a `LIST adtl` chunk (`labl`, the link as a `note`), and the
-//! tracklist beside it as a `.txt`. A file left by a crash has none of them, only its
-//! audio.
+//! track, named in a `LIST adtl` chunk (`labl`, the link as a `note`), the same in an
+//! `id3 ` chunk (ID3v2.3, which Apple's apps and converters read and INFO's ASCII
+//! can't spell: a chapter for each track, with its link), and the tracklist beside it
+//! as a `.txt`. A file left by a crash has none of them, only its audio.
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufWriter, Seek, SeekFrom, Write};
@@ -34,8 +35,11 @@ use earshot_engine::MasterTap;
 
 use super::track::Track;
 
-/// The recordings folder until one is chosen (Settings > Audio): in the home folder.
+/// The recordings folder until one is chosen (Settings > Audio): in the Music folder,
+/// or the home folder if there's no Music folder.
 pub const DEFAULT_FOLDER: &str = "earshot_recordings";
+/// The Music folder, in the home folder.
+const MUSIC: &str = "Music";
 /// How often the thread empties the tap (it holds about ten seconds).
 const TICK: Duration = Duration::from_millis(20);
 /// How often the file's header is brought up to date, and the file flushed.
@@ -50,12 +54,21 @@ const PREROLL: Duration = Duration::from_secs(2);
 /// Quieter than this (about -80 dBFS) is silence, before the first track.
 const SILENCE: f32 = 1e-4;
 
-/// The recordings folder when none is chosen: `$HOME/earshot_recordings`.
+/// The recordings folder when none is chosen: `$HOME/Music/earshot_recordings`, or
+/// `$HOME/earshot_recordings` if there's no `$HOME/Music`.
 pub fn default_folder() -> PathBuf {
-    directories::UserDirs::new()
+    let home = directories::UserDirs::new()
         .map(|d| d.home_dir().to_path_buf())
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join(DEFAULT_FOLDER)
+        .unwrap_or_else(|| PathBuf::from("."));
+    default_folder_in(&home)
+}
+
+fn default_folder_in(home: &Path) -> PathBuf {
+    let music = home.join(MUSIC);
+    match music.is_dir() {
+        true => music.join(DEFAULT_FOLDER),
+        false => home.join(DEFAULT_FOLDER),
+    }
 }
 
 /// How the recording is going, for the button and its counter.
@@ -637,7 +650,12 @@ impl WavFile {
     fn finish(mut self) -> io::Result<()> {
         self.update_header()?;
         let list = tracklist(self.rate, &self.marks);
-        let tail = tags(&self.started, &self.marks, &list);
+        let mut tail = tags(&self.started, &self.marks, &list);
+        let length = self.frames();
+        match id3(&self.started, self.rate, length, &self.marks, &list) {
+            Ok(tag) => chunk(&mut tail, b"id3 ", &tag),
+            Err(e) => eprintln!("[record] no ID3 tag in {}: {e}", self.path.display()),
+        }
         self.out.write_all(&tail)?;
         let h = header(self.rate, self.data_bytes, tail.len() as u64);
         self.out.seek(SeekFrom::Start(0))?;
@@ -681,8 +699,7 @@ fn tags(
 ) -> Vec<u8> {
     let mut out = vec![];
     let mut info = b"INFO".to_vec();
-    let name = format!("Earshot set, {}", started.format("%-d %b %Y %H:%M"));
-    chunk(&mut info, b"INAM", &text(&name));
+    chunk(&mut info, b"INAM", &text(&set_name(started)));
     chunk(
         &mut info,
         b"ICRD",
@@ -719,6 +736,94 @@ fn tags(
     chunk(&mut out, b"cue ", &cue);
     chunk(&mut out, b"LIST", &adtl);
     out
+}
+
+/// The name a recording's tags give it.
+fn set_name(started: &chrono::DateTime<chrono::Local>) -> String {
+    format!("Earshot set, {}", started.format("%-d %b %Y %H:%M"))
+}
+
+/// An ID3v2.3 tag (the body of an `id3 ` chunk): the name, when it started, the
+/// tracklist as the comment, and a chapter for each track (`TIT2` its label, `TPE1`
+/// its artist, `WXXX` its link) until the next, in a table of contents.
+fn id3(
+    started: &chrono::DateTime<chrono::Local>,
+    rate: u32,
+    frames: u64,
+    marks: &[(u64, TrackMark)],
+    list: &str,
+) -> Result<Vec<u8>, String> {
+    use chrono::{Datelike, Timelike};
+    use lofty::TextEncoding;
+    use lofty::config::WriteOptions;
+    use lofty::id3::v2::{
+        ChapterFrame, ChapterTableOfContentsFrame, CtocFlags, ExtendedUrlFrame, Frame, FrameId,
+        FrameList, Id3v2Tag, TextInformationFrame,
+    };
+    use lofty::tag::items::Timestamp;
+    use lofty::tag::{Accessor, TagExt};
+
+    let text = |id: &'static str, value: String| {
+        Frame::Text(TextInformationFrame::new(
+            FrameId::Valid(id.into()),
+            TextEncoding::UTF16,
+            value,
+        ))
+    };
+    let ms = |frame: u64| (frame * 1000 / rate.max(1) as u64).min(u32::MAX as u64) as u32;
+    let mut tag = Id3v2Tag::new();
+    tag.set_title(set_name(started));
+    tag.set_date(Timestamp {
+        year: started.year() as u16,
+        month: Some(started.month() as u8),
+        day: Some(started.day() as u8),
+        hour: Some(started.hour() as u8),
+        minute: Some(started.minute() as u8),
+        second: None,
+    });
+    tag.insert(text("TSSE", "Earshot".into()));
+    if !list.is_empty() {
+        tag.set_comment(list.trim_end().to_string());
+    }
+    let ids: Vec<String> = (1..=marks.len()).map(|i| format!("chp{i}")).collect();
+    for (i, (frame, t)) in marks.iter().enumerate() {
+        let end = marks.get(i + 1).map_or(frames, |m| m.0).max(*frame);
+        let mut children = FrameList::new();
+        children.insert(text("TIT2", t.label()));
+        if !t.artist.is_empty() {
+            children.insert(text("TPE1", t.artist.clone()));
+        }
+        if let Some(url) = &t.url {
+            children.insert(Frame::UserUrl(ExtendedUrlFrame::new(
+                TextEncoding::Latin1,
+                "SoundCloud",
+                url.clone(),
+            )));
+        }
+        tag.insert(Frame::Chapter(ChapterFrame::new(
+            ids[i].clone(),
+            ms(*frame)..ms(end),
+            u32::MAX..u32::MAX, // by time, not bytes
+            children,
+        )));
+    }
+    if !marks.is_empty() {
+        let flags = CtocFlags {
+            top_level: true,
+            ordered: true,
+        };
+        let entries: Vec<_> = ids.into_iter().map(Into::into).collect();
+        tag.insert(Frame::TableOfContents(ChapterTableOfContentsFrame::new(
+            "toc",
+            flags,
+            entries,
+            FrameList::new(),
+        )));
+    }
+    let mut out = vec![];
+    tag.dump_to(&mut out, WriteOptions::default().use_id3v23(true))
+        .map_err(|e| e.to_string())?;
+    Ok(out)
 }
 
 /// A chunk: its id, its length, `body`, and a byte to make it even.
@@ -942,6 +1047,20 @@ mod tests {
     }
 
     #[test]
+    fn recordings_go_in_music_if_theres_one() {
+        let home = std::env::temp_dir().join(format!("earshot-rec-home-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        assert_eq!(default_folder_in(&home), home.join(DEFAULT_FOLDER));
+        std::fs::create_dir_all(home.join(MUSIC)).unwrap();
+        assert_eq!(
+            default_folder_in(&home),
+            home.join(MUSIC).join(DEFAULT_FOLDER)
+        );
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
     fn soundcloud_links_from_comments() {
         let url = |s| soundcloud_url(s);
         assert_eq!(
@@ -989,7 +1108,10 @@ mod tests {
         assert_eq!((r, data), (rate, 5000 * 6));
         let cs = chunks(&bytes);
         let ids: Vec<_> = cs.iter().map(|c| c.0).collect();
-        assert_eq!(ids, [*b"fmt ", *b"data", *b"LIST", *b"cue ", *b"LIST"]);
+        assert_eq!(
+            ids,
+            [*b"fmt ", *b"data", *b"LIST", *b"cue ", *b"LIST", *b"id3 "]
+        );
         let cue = &cs[3].1;
         assert_eq!(u32::from_le_bytes(cue[0..4].try_into().unwrap()), 2);
         let point = |i: usize, at: usize| {
@@ -1033,6 +1155,45 @@ mod tests {
         assert!(info.get("INAM").unwrap().starts_with("Earshot set, "));
         assert_eq!(info.get("ISFT"), Some("Earshot"));
         assert_eq!(info.get("ICMT"), Some(list.trim_end()));
+
+        use lofty::id3::v2::{Frame, FrameId};
+        use lofty::tag::Accessor;
+        let id3 = wav.id3v2().expect("an ID3 tag");
+        assert!(id3.title().unwrap().starts_with("Earshot set, "));
+        assert_eq!(id3.comment().as_deref(), Some(list.trim_end()));
+        let chapters: Vec<_> = id3
+            .into_iter()
+            .filter_map(|f| match f {
+                Frame::Chapter(c) => Some(c),
+                _ => None,
+            })
+            .collect();
+        let tit2 = FrameId::Valid("TIT2".into());
+        let got: Vec<_> = chapters
+            .iter()
+            .map(|c| {
+                (
+                    c.times.clone(),
+                    c.children.get_text(&tit2).unwrap().to_string(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (0..3500, "Doche – Pick Up The Pieces".to_string()),
+                (3500..5000, "THE REFLEX – Pusherman".to_string()),
+            ]
+        );
+        let link = chapters[1].children.get(&FrameId::Valid("WXXX".into()));
+        assert!(
+            matches!(link, Some(Frame::UserUrl(u)) if u.content == "https://soundcloud.com/thereflex/pusherman"),
+            "{link:?}"
+        );
+        assert!(
+            id3.into_iter()
+                .any(|f| matches!(f, Frame::TableOfContents(t) if t.entries.len() == 2))
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
