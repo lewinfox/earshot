@@ -346,20 +346,29 @@ pub struct TrackMark {
 impl TrackMark {
     pub fn of(t: &Track) -> TrackMark {
         TrackMark {
-            artist: t.artist.trim().to_string(),
-            title: t.title.trim().to_string(),
+            artist: one_line(&t.artist),
+            title: one_line(&t.title),
             url: soundcloud_url(&t.comment),
         }
     }
 
-    /// `Artist – Title` (the title alone without an artist).
+    /// `Artist – Title`; the title alone without an artist, or when it already says
+    /// who it's by (`Doche - Pick Up The Pieces`, `Dido - White Flag (Franco Edit)`, as
+    /// a remixer's or a download's tags often have it).
     pub fn label(&self) -> String {
+        let says_who = [" - ", " – ", " — "].iter().any(|d| self.title.contains(d));
         match (self.artist.as_str(), self.title.as_str()) {
             ("", t) => t.to_string(),
             (a, "") => a.to_string(),
+            (_, t) if says_who => t.to_string(),
             (a, t) => format!("{a} – {t}"),
         }
     }
+}
+
+/// `s` trimmed, its runs of spaces (and line ends) one space.
+fn one_line(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// The first SoundCloud link in `text` (a track's comment, as Rekordbox and
@@ -713,10 +722,13 @@ fn tags(
     if marks.is_empty() {
         return out;
     }
+    // Ids from 0, as FFmpeg numbers the ID3 chapters: it makes chapters of both and
+    // merges those with the same id, so from 1 a file would have one too many.
     let mut cue = (marks.len() as u32).to_le_bytes().to_vec();
     let mut adtl = b"adtl".to_vec();
+    let mut notes = vec![];
     for (i, (frame, t)) in marks.iter().enumerate() {
-        let id = (i as u32 + 1).to_le_bytes();
+        let id = (i as u32).to_le_bytes();
         let at = (*frame).min(u32::MAX as u64) as u32;
         cue.extend_from_slice(&id);
         cue.extend_from_slice(&at.to_le_bytes()); // position, in play order
@@ -730,9 +742,12 @@ fn tags(
         if let Some(url) = &t.url {
             let mut note = id.to_vec();
             note.extend_from_slice(&text(url));
-            chunk(&mut adtl, b"note", &note);
+            chunk(&mut notes, b"note", &note);
         }
     }
+    // Every label before the notes: FFmpeg stops reading labels at the first chunk
+    // that isn't one.
+    adtl.extend_from_slice(&notes);
     chunk(&mut out, b"cue ", &cue);
     chunk(&mut out, b"LIST", &adtl);
     out
@@ -1061,6 +1076,41 @@ mod tests {
     }
 
     #[test]
+    fn labels_say_who_once() {
+        let label = |artist: &str, title: &str| {
+            TrackMark {
+                artist: one_line(artist),
+                title: one_line(title),
+                url: None,
+            }
+            .label()
+        };
+        assert_eq!(
+            label("Jackers Revenge", "Oye Como Va"),
+            "Jackers Revenge – Oye Como Va"
+        );
+        assert_eq!(
+            label("Doche", "Doche - Pick Up The Pieces (Extended Mix)"),
+            "Doche - Pick Up The Pieces (Extended Mix)"
+        );
+        assert_eq!(
+            label(
+                "THE REFLEX",
+                "Curtis Mayfield - Pusherman [The Reflex Revision]"
+            ),
+            "Curtis Mayfield - Pusherman [The Reflex Revision]"
+        );
+        assert_eq!(
+            label(" D-NERVO", "Trinix Vs Dua Lipa  - Dance The Hotstepper "),
+            "Trinix Vs Dua Lipa - Dance The Hotstepper"
+        );
+        // A hyphen in a word isn't a separator.
+        assert_eq!(label("Jay-Z", "Hard-Knock Life"), "Jay-Z – Hard-Knock Life");
+        assert_eq!(label("", "Untitled"), "Untitled");
+        assert_eq!(label("Someone", ""), "Someone");
+    }
+
+    #[test]
     fn soundcloud_links_from_comments() {
         let url = |s| soundcloud_url(s);
         assert_eq!(
@@ -1117,7 +1167,7 @@ mod tests {
         let point = |i: usize, at: usize| {
             u32::from_le_bytes(cue[4 + 24 * i + at..8 + 24 * i + at].try_into().unwrap())
         };
-        assert_eq!((point(1, 0), point(1, 4), point(1, 20)), (2, 3500, 3500));
+        assert_eq!((point(1, 0), point(1, 4), point(1, 20)), (1, 3500, 3500));
         assert_eq!(&cue[4 + 24 + 8..4 + 24 + 12], b"data");
         let adtl = &cs[4].1;
         assert_eq!(&adtl[..4], b"adtl");
@@ -1129,11 +1179,11 @@ mod tests {
         assert_eq!(
             labels,
             [
-                (b"labl".to_vec(), 1, "Doche – Pick Up The Pieces".into()),
-                (b"labl".to_vec(), 2, "THE REFLEX – Pusherman".into()),
+                (b"labl".to_vec(), 0, "Doche – Pick Up The Pieces".into()),
+                (b"labl".to_vec(), 1, "THE REFLEX – Pusherman".into()),
                 (
                     b"note".to_vec(),
-                    2,
+                    1,
                     "https://soundcloud.com/thereflex/pusherman".into()
                 ),
             ]
