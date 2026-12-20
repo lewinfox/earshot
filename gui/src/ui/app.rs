@@ -43,7 +43,7 @@ use crate::core::library::{self, Library};
 use crate::core::midi::{self, Midi};
 use crate::core::notice::{self, Notices};
 use crate::core::player::{self, AudioSettings, DECKS, Player};
-use crate::core::recording::{RecordEvent, SetRecorder, Status as RecordStatus};
+use crate::core::recording::{RecordEvent, SetRecorder, Status as RecordStatus, TrackMark};
 use crate::core::services::Services;
 use crate::core::session;
 use crate::core::settings::{self, Settings};
@@ -684,14 +684,23 @@ impl EarshotApp {
         }
         for e in self.set_recorder.take_events() {
             match e {
-                RecordEvent::Saved { files, length } => {
+                RecordEvent::Saved {
+                    files,
+                    length,
+                    tracks,
+                } => {
                     let secs = length.as_secs();
                     let names: Vec<String> =
                         files.iter().map(|f| f.display().to_string()).collect();
+                    let tracks = match tracks {
+                        0 => String::new(),
+                        1 => ", 1 track".to_string(),
+                        n => format!(", {n} tracks"),
+                    };
                     self.notify(
                         notice::Level::Info,
                         format!(
-                            "Recording saved ({}:{:02}:{:02}): {}",
+                            "Recording saved ({}:{:02}:{:02}{tracks}): {}",
                             secs / 3600,
                             secs / 60 % 60,
                             secs % 60,
@@ -1317,6 +1326,12 @@ impl EarshotApp {
                     self.set_recorder.stop();
                 } else {
                     self.set_recorder.record(self.settings.recordings_folder());
+                    // What's already playing (and counted) is where it starts.
+                    for (id, since) in self.history.counted_now() {
+                        if let Some(t) = self.index.get(id) {
+                            self.set_recorder.mark(since, TrackMark::of(t));
+                        }
+                    }
                 }
                 self.recording = self.set_recorder.status();
             }
@@ -1686,16 +1701,28 @@ impl EarshotApp {
 
     /// Note which deck started playing last, and mark tracks played after 30 s. Each
     /// play is saved (the `plays` table), with when it ended.
+    /// A recording waiting for the music starts when a deck plays, and each play is
+    /// marked in it.
     fn track_plays(&mut self) {
         let decks = self.decks_now();
         let now = Instant::now();
+        if self.recording.waiting && decks.iter().any(|d| d.playing) {
+            self.set_recorder.go();
+        }
         for e in self.history.tick(now, &decks) {
             let cmd = match e {
-                PlayEvent::Counted { track, deck, since } => StoreCmd::SavePlay {
-                    track,
-                    deck,
-                    started_at: unix_seconds_at(now, since),
-                },
+                PlayEvent::Counted { track, deck, since } => {
+                    if self.recording.recording
+                        && let Some(t) = self.index.get(track)
+                    {
+                        self.set_recorder.mark(since, TrackMark::of(t));
+                    }
+                    StoreCmd::SavePlay {
+                        track,
+                        deck,
+                        started_at: unix_seconds_at(now, since),
+                    }
+                }
                 PlayEvent::Ended { deck } => StoreCmd::EndPlay { deck },
             };
             self.lib.store.send(cmd);

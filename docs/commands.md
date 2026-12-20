@@ -122,7 +122,7 @@ A name goes from the general to the particular: where, what, which part, what to
 | Command | Number | What it does |
 |---|---|---|
 | `ui_library_maximize_toggle` | pressed (1) or let go (0) | hide the waveforms for a bigger library, or show them |
-| `ui_record_toggle` | pressed (1) or let go (0) | start recording the set to a WAV file, or stop |
+| `ui_record_toggle` | pressed (1) or let go (0) | record the set to a WAV file (from when a deck starts playing, with a marker and a tracklist line for each track), or stop |
 
 ## Sampler: `sampler_N_`, N = 1 to 16
 

@@ -662,12 +662,15 @@ fn panes(ui: &mut Ui, cx: &mut Cx) {
 }
 
 /// The record button: a red circle, a red square while recording, with how long the
-/// recording is beside it (amber if any of it was lost).
+/// recording is beside it (amber if any of it was lost), or "Waiting…" until a deck
+/// starts playing.
 fn record_button(ui: &mut Ui, rec: &crate::core::recording::Status, cx: &mut Cx) {
     let side = ui.spacing().interact_size.y;
     let (rect, r) = ui.allocate_exact_size(egui::vec2(side, side), egui::Sense::click());
     let on = rec.recording;
-    let tip = if on {
+    let tip = if rec.waiting {
+        "Recording starts when a deck starts playing. Click to cancel (Ctrl+R)".to_string()
+    } else if on {
         "Stop recording (Ctrl+R)".to_string()
     } else {
         "Record the set: the master, as the room hears it, to a WAV file (Ctrl+R)".to_string()
@@ -705,7 +708,10 @@ fn record_button(ui: &mut Ui, rec: &crate::core::recording::Status, cx: &mut Cx)
     if r.clicked() {
         cx.send(AppCmd::ToggleRecording);
     }
-    if on {
+    if rec.waiting {
+        ui.label(RichText::new("Waiting…").color(cx.theme.bad))
+            .on_hover_text("Recording starts when a deck starts playing");
+    } else if on {
         let secs = rec.elapsed().as_secs();
         let text = format!("{}:{:02}:{:02}", secs / 3600, secs / 60 % 60, secs % 60);
         let colour = if rec.dropped > 0 {

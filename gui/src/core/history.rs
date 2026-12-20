@@ -135,6 +135,20 @@ impl History {
         true
     }
 
+    /// The plays under way that have counted, by when they started: what a recording
+    /// started now begins with.
+    pub fn counted_now(&self) -> Vec<(TrackId, Instant)> {
+        let mut now: Vec<_> = self
+            .playing
+            .iter()
+            .flatten()
+            .filter(|p| p.counted)
+            .filter_map(|p| Some((p.track?, p.since)))
+            .collect();
+        now.sort_by_key(|p| p.1);
+        now
+    }
+
     /// Note which deck started playing last, and count a track as played once its
     /// deck has been playing it for [`PLAYED_AFTER`]. Returns the plays that counted
     /// and the counted plays that ended (each play counts, even of a track played
