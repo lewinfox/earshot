@@ -396,7 +396,7 @@ pub fn dispatch(player: &Player, store: &Store, cmd: Command) -> Result<Option<C
                 // Snapped to the beat: the playhead goes there too, so what you hear
                 // next starts from the cue.
                 Some(g) => {
-                    let at = g.quantize(d.position).max(-LEAD_IN);
+                    let at = g.nearest_beat(d.position).max(-LEAD_IN);
                     inner.send(engine(EngineCmd::SetCue(Some(at))))?;
                     inner.send(engine(EngineCmd::Seek(at)))?;
                 }

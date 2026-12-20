@@ -518,17 +518,13 @@ impl Deck {
             .map(|g| g.bpm_at(self.pos(), SYNC_TEMPO_BEATS))
     }
 
-    /// `t`, or the nearest beat when quantising.
+    /// `t`, or the nearest beat when quantising ([`Beatgrid::nearest_beat`]): what
+    /// every quantised action (cue, loop in and out, beat loops, hot cues) starts on.
     fn snap(&self, t: f64) -> f64 {
         match (&self.grid, self.quantize) {
-            (Some(g), true) => g.quantize(t),
+            (Some(g), true) => g.nearest_beat(t),
             _ => t,
         }
-    }
-
-    /// Start of the beat the playhead is in (with a little tolerance for "just before").
-    fn current_beat_start(&self) -> f64 {
-        self.time_at((self.beat_at(self.pos()) + 0.05).floor())
     }
 
     /// After the tempo moved without the fader: the fader is in control again only
@@ -785,11 +781,8 @@ impl Deck {
                     self.loop_().active = false;
                 } else {
                     self.slip_begin();
-                    let start = if self.quantize {
-                        self.current_beat_start()
-                    } else {
-                        self.pos()
-                    };
+                    // The nearest beat, as for a cue: one just ahead is played on into.
+                    let start = self.snap(self.pos());
                     let end = self.time_at(self.beat_at(start) + beats);
                     *self.loop_() = LoopState {
                         start: Some(start),
@@ -3278,6 +3271,48 @@ mod tests {
         assert_eq!(s.cue_point, 3.0);
     }
 
+    /// Quantised, a beat loop starts on the nearest beat, as a cue or a loop in does:
+    /// pressed late in a beat, on the next one (played on into), not back on the
+    /// one before.
+    #[test]
+    fn a_beat_loop_starts_on_the_nearest_beat() {
+        let mut rig = Rig::new();
+        let grid = rig.load(0, 120.0, 120.0);
+        let beat = |b: f64| grid.time_at(b);
+        let loop_at = |rig: &mut Rig, at: f64| {
+            rig.deck(0, DeckCmd::Reloop(Set::Off));
+            rig.deck(0, DeckCmd::Seek(at));
+            rig.deck(0, DeckCmd::BeatLoop(4.0));
+            rig.run(0.01);
+            let s = rig.snap().decks[0];
+            assert!(s.loop_active, "{s:?}");
+            (s.loop_in.unwrap(), s.loop_out.unwrap())
+        };
+        // 80% of the way from beat 20 to 21: from 21.
+        let (lin, lout) = loop_at(&mut rig, beat(20.0) + 0.8 * (beat(21.0) - beat(20.0)));
+        assert!((lin - beat(21.0)).abs() < 1e-6, "{lin} vs {}", beat(21.0));
+        assert!((lout - beat(25.0)).abs() < 1e-6);
+        // 20% of the way: from 20.
+        let (lin, _) = loop_at(&mut rig, beat(30.0) + 0.2 * (beat(31.0) - beat(30.0)));
+        assert!((lin - beat(30.0)).abs() < 1e-6, "{lin} vs {}", beat(30.0));
+        // Playing, just before a beat: it plays on into the loop and stays in it.
+        rig.deck(0, DeckCmd::Reloop(Set::Off));
+        rig.deck(0, DeckCmd::Seek(beat(40.0) - 0.05));
+        rig.deck(0, DeckCmd::Play(Set::On));
+        rig.deck(0, DeckCmd::BeatLoop(1.0));
+        rig.run(0.01);
+        assert!((rig.snap().decks[0].loop_in.unwrap() - beat(40.0)).abs() < 1e-6);
+        rig.run(3.0);
+        let pos = rig.pos(0);
+        assert!(pos >= beat(40.0) - 0.01 && pos < beat(41.0) + 0.01, "{pos}");
+        // Without quantise: where the playhead is.
+        rig.deck(0, DeckCmd::Play(Set::Off));
+        rig.deck(0, DeckCmd::Quantize(Set::Off));
+        let at = beat(50.0) + 0.3;
+        let (lin, _) = loop_at(&mut rig, at);
+        assert!((lin - at).abs() < 1e-6, "{lin} vs {at}");
+    }
+
     /// OUT with no loop in set (nothing yet, or only an old loop) loops from the cue
     /// point; with a loop in just set, from there.
     #[test]
@@ -3332,7 +3367,7 @@ mod tests {
             rig.deck(0, DeckCmd::Seek(10.0));
             rig.deck(0, DeckCmd::BeatLoop(8.0));
             let lin = rig.snap().decks[0].loop_in.unwrap_or(10.0);
-            let lin = grid.time_at(grid.beat_at(lin).round());
+            let lin = grid.nearest_beat(lin);
             rig.run(0.05);
             let lin = rig.snap().decks[0].loop_in.unwrap_or(lin);
             // 3.25 beats in (half a second a beat), then cut to 2 beats.
@@ -3619,14 +3654,18 @@ mod tests {
             (grid.beat_at(lin) - grid.beat_at(lin).round()).abs() < 1e-6,
             "starts on a beat"
         );
+        // The nearest beat may be just ahead: played on into, then never left.
+        let mut inside = false;
         for _ in 0..50 {
             rig.run(0.1);
             let p = rig.pos(0);
+            inside |= p >= lin - 1e-9;
             assert!(
-                p >= lin - 1e-9 && p < lout + 1e-9,
+                p < lout + 1e-9 && (!inside || p >= lin - 1e-9),
                 "{p} outside {lin}..{lout}"
             );
         }
+        assert!(inside, "reached the loop");
     }
 
     #[test]

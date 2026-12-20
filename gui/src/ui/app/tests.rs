@@ -2304,11 +2304,14 @@ fn the_slip_label_toggles_slip_mode() {
             .slip_position
             .is_some()
     });
-    // A second on, the track is well past the one-beat loop underneath.
+    // A second on, the track is well past the one-beat loop underneath (which may
+    // start on the beat just ahead: the nearest).
     play(&mut h, 1.0);
     let d = h.state().frame.snap.as_ref().unwrap().deck(deck);
     assert!(
-        d.slip_position.is_some_and(|p| p > d.position + 0.5),
+        d.slip_position
+            .zip(d.loop_out)
+            .is_some_and(|(p, out)| p > out + 0.25),
         "{d:?}"
     );
     render(&mut h, "slip");

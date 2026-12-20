@@ -298,9 +298,16 @@ impl Beatgrid {
         t0 + (beat - i as f64) * (t1 - t0)
     }
 
-    /// Time of the nearest beat (kept or extrapolated) to `t`.
-    pub fn quantize(&self, t: f64) -> f64 {
-        self.time_at(self.beat_at(t).round())
+    /// The beat nearest `t` (kept or extrapolated), as its number: before or after,
+    /// whichever is closer. Every snap to the beat goes by this (quantise, cues,
+    /// loops, grid edits), through [`nearest_beat`](Self::nearest_beat) for a time.
+    pub fn nearest_beat_number(&self, t: f64) -> f64 {
+        self.beat_at(t).round()
+    }
+
+    /// Time of the beat nearest `t` (kept or extrapolated): what quantise snaps to.
+    pub fn nearest_beat(&self, t: f64) -> f64 {
+        self.time_at(self.nearest_beat_number(t))
     }
 
     /// Local tempo at `t`, averaged over `half_window` beats either side. A steady
@@ -427,7 +434,8 @@ impl Beatgrid {
 
     /// Index of the kept beat nearest `t`.
     fn nearest_kept(&self, t: f64) -> usize {
-        self.beat_at(t).round().clamp(0.0, (self.len() - 1) as f64) as usize
+        self.nearest_beat_number(t)
+            .clamp(0.0, (self.len() - 1) as f64) as usize
     }
 
     /// Make beat `i` a 1-beat and renumber everything from it (in the steady grid's
@@ -634,8 +642,8 @@ mod tests {
         }
         assert!(close(g.beat_at(0.5), -1.0));
         assert!(close(g.beat_at(3.1), 4.0));
-        assert!(close(g.quantize(1.7), 1.5));
-        assert!(close(g.quantize(1.9), 2.1));
+        assert!(close(g.nearest_beat(1.7), 1.5));
+        assert!(close(g.nearest_beat(1.9), 2.1));
     }
 
     #[test]
@@ -645,9 +653,9 @@ mod tests {
         assert!(close(g.time_at(-4.0), 0.0));
         assert!(close(g.time_at(-6.0), -1.0), "before 0 s");
         assert!(close(g.beat_at(-1.0), -6.0));
-        assert!(close(g.quantize(-0.76), -1.0));
+        assert!(close(g.nearest_beat(-0.76), -1.0));
         assert!(close(g.time_at(6.0), 4.2 + 2.0 * 0.6));
-        assert!(close(g.quantize(5.3), 5.4));
+        assert!(close(g.nearest_beat(5.3), 5.4));
         // Bar positions carry on in 4/4 from each end.
         assert_eq!(
             (-6..0).map(|i| g.position_of(i)).collect::<Vec<_>>(),
@@ -666,14 +674,14 @@ mod tests {
             Beatgrid::from_model(GridModel::Constant(Constant::new(120.0, 61.0)), 90.0).unwrap();
         assert!(close(g.times()[0], 0.0));
         for t in [-10.0, -2.0, -0.5, 0.0, 61.0, 89.5, 95.0] {
-            assert!(close(g.quantize(t), t), "a beat at {t}");
+            assert!(close(g.nearest_beat(t), t), "a beat at {t}");
             assert!(close(g.time_at(g.beat_at(t + 0.1)), t + 0.1));
         }
-        assert!(close(g.quantize(-0.26), -0.5));
+        assert!(close(g.nearest_beat(-0.26), -0.5));
         // 0 s is 122 beats before the anchor, a 3 (122 = 30 bars and 2 beats).
         assert_eq!(g.positions()[0], 3);
         // Before 0 s, Euclidean: -0.5 s is a 2, -1.0 s a 1, -3.0 s a 1 again.
-        let pos = |t: f64| g.position_of(g.beat_at(t).round() as i64);
+        let pos = |t: f64| g.position_of(g.nearest_beat_number(t) as i64);
         assert_eq!([pos(-0.5), pos(-1.0), pos(-1.5), pos(-3.0)], [2, 1, 4, 1]);
         assert_eq!([pos(91.0), pos(93.0)], [1, 1]);
     }

@@ -93,7 +93,7 @@ impl Panel for TrimPanel<'_> {
         }
         let grid = cx.engine.deck(target(cx)).grid.clone();
         let snapped = |t: f64, on: bool| match (&grid, on) {
-            (Some(g), true) => g.quantize(t).clamp(0.0, s.duration),
+            (Some(g), true) => g.nearest_beat(t).clamp(0.0, s.duration),
             _ => t,
         };
 
