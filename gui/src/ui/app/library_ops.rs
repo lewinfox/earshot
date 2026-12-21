@@ -119,13 +119,13 @@ impl EarshotApp {
                         store.send(StoreCmd::LoadFlow(id));
                     }
                     if kind != CollectionKind::Flow || !self.prefs.flow_tab() {
-                        lib.browser.set_scope(Scope::Collection(id));
+                        lib.main.browser.set_scope(Scope::Collection(id));
                     }
                 }
             }
             CollectionCmd::Show(id) => {
                 if self.collections.get(id).is_some() {
-                    lib.browser.set_scope(Scope::Collection(id));
+                    lib.main.browser.set_scope(Scope::Collection(id));
                     // Picked in the tree: the browse knob is there.
                     lib.level = crate::ui::panels::library::Level::Tree;
                     lib.tree_cursor = Some(crate::ui::panels::library::TreeKey::Collection(id));
@@ -185,7 +185,7 @@ impl EarshotApp {
                     // its tree, its name ready to type over (`pending_rename`).
                     self.library_on_screen();
                     let lib = &mut self.panels.library;
-                    lib.browser.set_scope(Scope::Collection(id));
+                    lib.main.browser.set_scope(Scope::Collection(id));
                     let tab = match kind.section() {
                         Some(Section::Crates) => Some(Source::Crates),
                         _ => Some(Source::Playlists),
@@ -403,7 +403,7 @@ impl EarshotApp {
     }
 
     pub(super) fn rescan(&mut self) {
-        self.panels.library.browser.scanning = true;
+        self.panels.library.set_scanning(true);
         let (store, sink, work) = (self.lib.store.clone(), self.sink.clone(), self.work.clone());
         let job = self.jobs.start("Scanning the music folders");
         crate::core::background::spawn("earshot-library", move || {
@@ -433,7 +433,11 @@ impl EarshotApp {
         }
         let lib = &self.panels.library;
         self.loaded_from[deck.index()] = lib
-            .here(self.prefs.layout().source, &self.panels.flow)
+            .here(
+                self.prefs.layout().source,
+                self.prefs.layout().browse_source,
+                &self.panels.flow,
+            )
             .map(|f| (track_id, f));
         // Show the track's details at once; the audio follows when it has decoded.
         // Only the newest request lands: an older one still decoding is dropped.

@@ -321,6 +321,8 @@ pub struct Layout {
     pub source: Option<Source>,
     /// The pane open right of the track list.
     pub aside: Option<Aside>,
+    /// The source shown in the Browse pane's left pane (`None`: closed).
+    pub browse_source: Option<Source>,
     /// Prepare's tool tab.
     pub tool: Tool,
     /// The cue list is open, right of the library in Prepare's Cues tab.
@@ -333,6 +335,7 @@ impl Default for Layout {
         Layout {
             source: Some(Source::AllTracks),
             aside: Some(Aside::Suggestions),
+            browse_source: Some(Source::Playlists),
             tool: Tool::default(),
             cues: true,
             sizes: Sizes::default(),
@@ -352,6 +355,10 @@ pub struct Sizes {
     pub source: f32,
     /// The library's right pane, of the library's width.
     pub aside: f32,
+    /// The Browse pane (on the library's right), of the library's width.
+    pub browse: f32,
+    /// The Browse pane's left pane (its source), of the Browse pane's width.
+    pub browse_source: f32,
     /// The library beside a Prepare tool, of the two's width.
     pub flow_library: f32,
     /// The cue list beside the library (Prepare's Cues tab), of the two's width.
@@ -364,6 +371,8 @@ impl Default for Sizes {
             waves: 0.16,
             source: 0.17,
             aside: 0.24,
+            browse: 0.45,
+            browse_source: 0.3,
             flow_library: 0.42,
             cues: 0.22,
         }
@@ -385,6 +394,8 @@ impl Sizes {
             waves: share(self.waves, d.waves),
             source: share(self.source, d.source),
             aside: share(self.aside, d.aside),
+            browse: share(self.browse, d.browse),
+            browse_source: share(self.browse_source, d.browse_source),
             flow_library: share(self.flow_library, d.flow_library),
             cues: share(self.cues, d.cues),
         }

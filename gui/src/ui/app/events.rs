@@ -15,7 +15,7 @@ impl EarshotApp {
                     self.panels.library.media.art.insert(id, tex);
                 }
                 Event::Sample { slot, result } => self.sample_loaded(slot, result),
-                Event::Scanned(Ok(())) => self.panels.library.browser.scanning = false,
+                Event::Scanned(Ok(())) => self.panels.library.set_scanning(false),
                 Event::Store(e) => self.store_event(e),
                 Event::External(e) => self.external_event(e),
                 Event::Bucket(e) => self.bucket_event(e),
@@ -23,7 +23,7 @@ impl EarshotApp {
                 Event::Export(e) => self.export_event(e),
                 Event::Drives(d) => self.drives_changed(d),
                 Event::MidiDevices(found) => self.midi_devices_changed(found),
-                Event::Duplicates(Ok(groups)) => self.panels.library.browser.set_duplicates(groups),
+                Event::Duplicates(Ok(groups)) => self.panels.library.set_duplicates(groups),
                 Event::Duplicates(Err(e)) => eprintln!("finding duplicates: {e}"),
                 Event::Stale { queued, result } => {
                     self.stale = match result {
@@ -33,7 +33,7 @@ impl EarshotApp {
                     };
                 }
                 Event::Scanned(Err(e)) => {
-                    self.panels.library.browser.scanning = false;
+                    self.panels.library.set_scanning(false);
                     eprintln!("scan: {e}");
                 }
                 Event::Loaded {
@@ -135,19 +135,21 @@ impl EarshotApp {
         match e {
             StoreEvent::Sources(list) => {
                 // The music folders, for the Explorer tree and where new files go.
-                self.panels.library.browser.folders = list
-                    .iter()
-                    .filter(|s| s.enabled && s.kind.is_folder())
-                    .filter_map(|s| s.location.as_ref())
-                    .map(|p| p.to_string_lossy().into_owned())
-                    .collect();
+                self.panels.library.set_folders(
+                    list.iter()
+                        .filter(|s| s.enabled && s.kind.is_folder())
+                        .filter_map(|s| s.location.as_ref())
+                        .map(|p| p.to_string_lossy().into_owned())
+                        .collect(),
+                );
                 self.panels.library.external.set_sources(list.clone());
                 self.panels.library.buckets.set_sources(&list);
-                self.panels.library.browser.buckets = list
-                    .iter()
-                    .filter(|s| s.enabled)
-                    .filter_map(|s| Some((s.bucket_url()?, s.name.clone())))
-                    .collect();
+                self.panels.library.set_bucket_names(
+                    list.iter()
+                        .filter(|s| s.enabled)
+                        .filter_map(|s| Some((s.bucket_url()?, s.name.clone())))
+                        .collect(),
+                );
                 self.buckets.set_sources(&list);
                 self.sources = list;
             }
@@ -156,7 +158,7 @@ impl EarshotApp {
                 self.sync_offline();
                 self.refresh_previews(None);
                 // Tracks came or went: the duplicates may have changed.
-                if *self.panels.library.browser.scope() == Scope::Duplicates {
+                if self.panels.library.shows_duplicates() {
                     self.dispatch(LibraryCmd::FindDuplicates.into());
                 }
             }
@@ -185,6 +187,7 @@ impl EarshotApp {
                 {
                     self.panels
                         .library
+                        .main
                         .collections
                         .start_rename(collections.get(id).unwrap());
                 }
@@ -206,11 +209,11 @@ impl EarshotApp {
                     self.flow().load(None, None);
                 }
                 let lib = &mut self.panels.library;
-                if matches!(lib.browser.scope(), Scope::Collection(id) if ids.contains(id)) {
-                    lib.browser.set_scope(Scope::All);
+                if matches!(lib.main.browser.scope(), Scope::Collection(id) if ids.contains(id)) {
+                    lib.main.browser.set_scope(Scope::All);
                 }
             }
-            StoreEvent::Sessions(s) => self.panels.library.browser.set_sessions(s),
+            StoreEvent::Sessions(s) => self.panels.library.set_sessions(s),
             StoreEvent::MetaSources(m) => self.modals.meta_sources(m),
             StoreEvent::Edited(e) => self.edits.record(e),
             StoreEvent::Error(e) => eprintln!("library: {e}"),

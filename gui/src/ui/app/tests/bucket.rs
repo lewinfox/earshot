@@ -124,7 +124,7 @@ fn a_bucket_is_added_browsed_and_downloaded_from_when_a_track_is_loaded() {
         "the pane and the list"
     );
     assert!(h.query_by_label("sets").is_none());
-    assert_eq!(h.state().panels.library.browser.shown().len(), 3);
+    assert_eq!(h.state().panels.library.main.browser.shown().len(), 3);
     h.get_by_label("All tracks  (3)");
     // Another view, then its icon again: back on its tracks.
     h.state_mut()
@@ -133,7 +133,7 @@ fn a_bucket_is_added_browsed_and_downloaded_from_when_a_track_is_loaded() {
     h.get_by_label_contains("All tracks  (").click();
     steps(&mut h, 2);
     assert_eq!(
-        h.state().panels.library.browser.shown().len(),
+        h.state().panels.library.main.browser.shown().len(),
         TRACKS.len() + 3
     );
     // The library's Storage tree has it too, after Local: picking it there lists its
@@ -142,12 +142,12 @@ fn a_bucket_is_added_browsed_and_downloaded_from_when_a_track_is_loaded() {
     h.get_by_label("Gig box  (3)").click();
     steps(&mut h, 3);
     assert_eq!(h.state().prefs.layout().source, Some(Pane::AllTracks));
-    assert_eq!(h.state().panels.library.browser.shown().len(), 3);
+    assert_eq!(h.state().panels.library.main.browser.shown().len(), 3);
     render(&mut h, "bucket-in-storage");
     h.state_mut().dispatch(ViewCmd::Source(Some(pane)).into());
     steps(&mut h, 3);
     assert_eq!(h.state().prefs.layout().source, Some(pane));
-    assert_eq!(h.state().panels.library.browser.shown().len(), 3);
+    assert_eq!(h.state().panels.library.main.browser.shown().len(), 3);
 
     // The + pane only adds sources: the bucket isn't listed there; its button opens
     // the window that adds another.
@@ -192,6 +192,7 @@ fn a_bucket_is_added_browsed_and_downloaded_from_when_a_track_is_loaded() {
             .state_mut()
             .panels
             .library
+            .main
             .tables
             .get_mut(TableView::Library);
         assert!(all.columns.iter().any(|c| c.0 == ColumnId::Download));
@@ -374,7 +375,7 @@ fn a_buckets_pane_filters_its_tracks_by_artist_and_genre() {
     steps(&mut h, 3);
     let shown = |h: &H| -> Vec<String> {
         let a = h.state();
-        let mut v: Vec<String> = (a.panels.library.browser.shown().iter())
+        let mut v: Vec<String> = (a.panels.library.main.browser.shown().iter())
             .map(|id| a.index.get(*id).unwrap().title.clone())
             .collect();
         v.sort();
@@ -386,7 +387,7 @@ fn a_buckets_pane_filters_its_tracks_by_artist_and_genre() {
 
     let filters = |h: &H| {
         use crate::ui::panels::library::table::{ColumnId, TableView};
-        let t = &h.state().panels.library.tables.0[&TableView::Bucket];
+        let t = &h.state().panels.library.main.tables.0[&TableView::Bucket];
         (t.values(ColumnId::Artist), t.values(ColumnId::Genre))
     };
     let none = || -> (BTreeSet<String>, BTreeSet<String>) { Default::default() };

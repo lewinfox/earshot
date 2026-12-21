@@ -141,6 +141,9 @@ pub enum Aside {
     Suggestions,
     /// The Camelot wheel: the playing key, the moves from it, and a key filter.
     Camelot,
+    /// A second library browser, to drag tracks from into what the main one shows
+    /// (a playlist being built, say).
+    Browse,
 }
 
 /// Prepare's tool tabs, under the player: what we're doing to the track.
@@ -200,6 +203,8 @@ pub enum Pane {
     /// The library's track table.
     #[default]
     Library,
+    /// The Browse pane's track table.
+    Browse,
     Suggest,
     /// The Flow canvas (its selected card).
     Flow,
@@ -257,6 +262,8 @@ pub enum ViewCmd {
     Source(Option<Source>),
     /// Open a pane on the library's right (`None` closes it).
     Aside(Option<Aside>),
+    /// Show a source in the Browse pane's left pane (`None` closes that pane).
+    BrowseSource(Option<Source>),
     /// Open or close the cue list beside the library (Prepare's Cues tab).
     CuesPane(bool),
     Tool(Tool),
@@ -293,6 +300,10 @@ pub enum Region {
     Source,
     /// The library's right pane (its width).
     Aside,
+    /// The Browse pane, on the library's right (its width).
+    Browse,
+    /// The Browse pane's own left pane, its source (its width).
+    BrowseSource,
     /// The library beside the Flow canvas (its width).
     FlowLibrary,
     /// The cue list beside the library, in Prepare's Cues tab (its width).

@@ -60,7 +60,7 @@ fn history_lists_a_session_in_play_order() {
         .dispatch(ViewCmd::Source(Some(Source::AllTracks)).into());
     steps(&mut h, 2);
     h.get_by_label("History").click();
-    let shown = |a: &EarshotApp| a.panels.library.browser.shown().to_vec();
+    let shown = |a: &EarshotApp| a.panels.library.main.browser.shown().to_vec();
     settle_until(&mut h, |a| shown(a) == [ids[2], ids[0], ids[2]]);
     h.get_by_label("3 plays, in the order they played.");
     {
@@ -68,6 +68,7 @@ fn history_lists_a_session_in_play_order() {
             .state_mut()
             .panels
             .library
+            .main
             .tables
             .get_mut(TableView::History);
         t.toggle_column(ColumnId::Plays);
@@ -91,6 +92,7 @@ fn history_lists_a_session_in_play_order() {
     h.state_mut()
         .panels
         .library
+        .main
         .tables
         .get_mut(TableView::History)
         .sort = Some((ColumnId::Plays, crate::core::query::Dir::Desc));

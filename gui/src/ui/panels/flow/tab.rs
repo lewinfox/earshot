@@ -10,7 +10,6 @@ use crate::core::view::{Aside, Pane, Region};
 use crate::ui::flex::{self, Flex, TuiBuilderLogic, leaf, row};
 use crate::ui::layout::{ASIDE_MIN_W, TOOL_MIN_W};
 use crate::ui::panels::library::LibraryPane;
-use crate::ui::panels::library::table::TableView;
 use crate::ui::panels::{Cx, Panel, RightPanes};
 use crate::ui::widgets::StackItem;
 
@@ -73,20 +72,8 @@ impl Panel for FlowTab<'_> {
                 region: Region::Aside,
                 row: row_w,
             };
-            let picked = panes.show(t, cx, |ui, aside, cx| match aside {
-                Aside::Camelot => self.library.camelot(ui, cx),
-                Aside::Suggestions => {
-                    let lib = &mut *self.library;
-                    let focus = lib.focused_pane == Pane::Suggest;
-                    let table = lib.tables.get_mut(TableView::Suggest);
-                    if lib
-                        .suggest
-                        .show(ui, &cx.core, focus, &mut lib.media, table, cx.out)
-                    {
-                        cx.send(ViewCmd::FocusPane(Pane::Suggest));
-                    }
-                }
-            });
+            // The library's own side panes (the Flow tab offers two of them).
+            let picked = panes.show(t, cx, |ui, aside, cx| self.library.aside(ui, aside, cx));
             if let Some(a) = picked {
                 cx.send(ViewCmd::Aside(a));
             }

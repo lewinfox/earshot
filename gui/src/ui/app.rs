@@ -1509,7 +1509,7 @@ impl EarshotApp {
             ViewCmd::ToggleLibraryMaximized => {
                 self.prefs.library_maximized = !self.prefs.library_maximized;
             }
-            ViewCmd::FocusSearch => lib.browser.search_focus = true,
+            ViewCmd::FocusSearch => lib.main.browser.search_focus = true,
             ViewCmd::LoadSelected(deck) => {
                 // Pressed twice quickly (as rekordbox's LOAD): instant doubles.
                 if double_tap(&mut self.load_taps[deck.index()], Instant::now()) {
@@ -1623,11 +1623,12 @@ impl EarshotApp {
                         .and_then(|b| b.bucket_url())
                 {
                     let lib = &mut self.panels.library;
-                    lib.browser.set_scope(Scope::Folder(url));
+                    lib.main.browser.set_scope(Scope::Folder(url));
                     lib.external.close();
                 }
             }
             ViewCmd::Aside(a) => self.prefs.layout_mut().aside = a,
+            ViewCmd::BrowseSource(s) => self.prefs.layout_mut().browse_source = s,
             ViewCmd::CuesPane(open) => self.prefs.layout_mut().cues = open,
             ViewCmd::Tool(t) => self.prefs.layout_mut().tool = t,
             ViewCmd::ToggleModal(m) => {
@@ -1657,6 +1658,8 @@ impl EarshotApp {
                     Region::Waves => sizes.waves = size,
                     Region::Source => sizes.source = size,
                     Region::Aside => sizes.aside = size,
+                    Region::Browse => sizes.browse = size,
+                    Region::BrowseSource => sizes.browse_source = size,
                     Region::FlowLibrary => sizes.flow_library = size,
                     Region::Cues => sizes.cues = size,
                 }
@@ -1727,7 +1730,9 @@ impl EarshotApp {
             };
             self.lib.store.send(cmd);
             // A new play: the History lists it (after it's saved).
-            if matches!(e, PlayEvent::Counted { .. }) && self.panels.library.browser.in_history() {
+            if matches!(e, PlayEvent::Counted { .. })
+                && self.panels.library.main.browser.in_history()
+            {
                 self.lib.store.send(StoreCmd::ListSessions);
             }
         }
@@ -1741,7 +1746,7 @@ impl EarshotApp {
         let (lib, flow) = (&mut self.panels.library, &self.panels.flow);
         // The suggestions' own selection isn't a reference for themselves.
         let selected = match lib.focused_pane {
-            Pane::Suggest => lib.browser.focused(),
+            Pane::Suggest => lib.main.browser.focused(),
             _ => lib.focused_track(flow),
         };
         let activity = self.buckets.activity();
@@ -1845,10 +1850,10 @@ impl EarshotApp {
                     },
                     undo: self.edits.next_undo().map(|e| e.label()),
                     redo: self.edits.next_redo().map(|e| e.label()),
-                    selected: self.panels.library.browser.selected(),
+                    selected: self.panels.library.main.browser.selected(),
                     edit_blocked: crate::ui::panels::status::edit_blocked(
                         &self.index,
-                        &self.panels.library.browser.selected(),
+                        &self.panels.library.main.browser.selected(),
                     ),
                     recording: &self.recording,
                 }
@@ -1976,7 +1981,7 @@ impl eframe::App for EarshotApp {
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
-        self.prefs.tables = self.panels.library.tables.clone();
+        self.prefs.tables = self.panels.library.main.tables.clone();
         eframe::set_value(storage, prefs::KEY, &self.prefs);
     }
 

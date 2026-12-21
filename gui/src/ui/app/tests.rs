@@ -389,12 +389,15 @@ fn duplicates() {
     steps(&mut h, 2);
     h.get_by_label("Duplicates").click();
     steps(&mut h, 2);
-    assert_eq!(*h.state().panels.library.browser.scope(), Scope::Duplicates);
+    assert_eq!(
+        *h.state().panels.library.main.browser.scope(),
+        Scope::Duplicates
+    );
     // The copy's audio hash was worked out after the scan, so it's found.
-    let groups = |a: &EarshotApp| a.panels.library.browser.duplicates().map(<[_]>::len);
+    let groups = |a: &EarshotApp| a.panels.library.main.browser.duplicates().map(<[_]>::len);
     settle(&mut h);
     assert_eq!(groups(h.state()), Some(1));
-    let group = h.state().panels.library.browser.duplicates().unwrap()[0].clone();
+    let group = h.state().panels.library.main.browser.duplicates().unwrap()[0].clone();
     steps(&mut h, 3);
     render(&mut h, "duplicates");
 
@@ -870,7 +873,7 @@ fn ctrl_arrows_load_the_next_track() {
     // The list as the library shows it, with the focus on the loaded track.
     h.state_mut().dispatch(ViewCmd::Browse(-100).into());
     let list: Vec<i64> = {
-        let lib = &mut h.state_mut().panels.library.browser;
+        let lib = &mut h.state_mut().panels.library.main.browser;
         let mut ids = vec![];
         for _ in 0..TRACKS.len() {
             ids.extend(lib.focused());
@@ -898,7 +901,10 @@ fn ctrl_arrows_load_the_next_track() {
     press(&mut h, egui::Modifiers::NONE, Key::ArrowDown);
     steps(&mut h, 10);
     assert_eq!(prepared(h.state()), Some(list[1]));
-    assert_eq!(h.state().panels.library.browser.focused(), Some(list[2]));
+    assert_eq!(
+        h.state().panels.library.main.browser.focused(),
+        Some(list[2])
+    );
 }
 
 /// Two loads onto one player in quick succession: only the newer one lands, so the
@@ -914,7 +920,7 @@ fn only_the_newest_load_lands() {
     h.state_mut().dispatch(ViewCmd::Browse(-100).into());
     press(&mut h, egui::Modifiers::COMMAND, Key::ArrowDown);
     press(&mut h, egui::Modifiers::COMMAND, Key::ArrowDown);
-    let want = h.state().panels.library.browser.focused();
+    let want = h.state().panels.library.main.browser.focused();
     settle_until(&mut h, |a| shown(a).is_none() && prepared(a) == want);
     steps(&mut h, 30);
     assert_eq!(prepared(h.state()), want);
@@ -1611,7 +1617,7 @@ fn a_columns_edge_follows_the_pointer_from_the_first_drag() {
     steps(&mut h, 3);
     use crate::ui::panels::library::table::{ColumnId, TableView};
     let sized = |h: &H| {
-        h.state().panels.library.tables.0[&TableView::Library]
+        h.state().panels.library.main.tables.0[&TableView::Library]
             .sized
             .contains(&ColumnId::Title)
     };
@@ -1716,6 +1722,163 @@ fn tracks_drag_into_collections_and_playlist_rows_reorder() {
     });
 }
 
+/// The Browse pane is a second library beside the first: its own source, list and
+/// filters. With a playlist open in the main one, tracks dragged from it go in.
+#[test]
+fn the_browse_pane_is_a_second_library() {
+    use crate::core::view::Aside;
+    use crate::ui::panels::library::browser::Scope;
+    use crate::ui::panels::library::table::TableView;
+    let click_at = |h: &mut H, pos: Pos2| {
+        h.hover_at(pos);
+        h.step();
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+            h.step();
+        }
+    };
+    let mut h = start("browse");
+    let ids = ids(&h);
+    let set = make(&mut h, CollectionKind::Playlist, "Building", vec![]);
+    let other = make(
+        &mut h,
+        CollectionKind::Playlist,
+        "Other",
+        ids[1..3].to_vec(),
+    );
+    // The main library on the playlist being built; Browse on All tracks.
+    h.state_mut()
+        .dispatch(ViewCmd::Source(Some(Source::Playlists)).into());
+    h.state_mut().dispatch(CollectionCmd::Show(set).into());
+    h.state_mut()
+        .dispatch(ViewCmd::Aside(Some(Aside::Browse)).into());
+    h.state_mut()
+        .dispatch(ViewCmd::BrowseSource(Some(Source::AllTracks)).into());
+    steps(&mut h, 4);
+    render(&mut h, "browse");
+    let scopes = |h: &H| {
+        let l = &h.state().panels.library;
+        (
+            l.main.browser.scope().clone(),
+            l.browse.browser.scope().clone(),
+        )
+    };
+    assert_eq!(scopes(&h), (Scope::Collection(set), Scope::All));
+    assert_eq!(
+        h.state().panels.library.browse.browser.shown().len(),
+        ids.len()
+    );
+
+    // A track dragged from Browse into the playlist's (empty) list.
+    let track = title(&h, ids[0]);
+    let from = at(&h, &track).center();
+    let list = h.state().panels.library.main.browser.strip.unwrap().rect;
+    let to = Pos2::new(list.center().x, list.bottom() + 80.0);
+    drag(&mut h, from, to, |_| {});
+    settle_until(&mut h, |a| {
+        a.collections.get(set).unwrap().tracks == vec![ids[0]]
+    });
+    assert_eq!(
+        scopes(&h),
+        (Scope::Collection(set), Scope::All),
+        "both stay"
+    );
+
+    // Browse's own tree: a playlist picked there lists in Browse alone, with the focus.
+    h.state_mut()
+        .dispatch(ViewCmd::BrowseSource(Some(Source::Playlists)).into());
+    steps(&mut h, 3);
+    let rows: Vec<egui::Rect> = h.get_all_by_label("Other").map(|n| n.rect()).collect();
+    assert_eq!(rows.len(), 2, "in both trees");
+    let right = rows
+        .iter()
+        .max_by(|a, b| a.left().total_cmp(&b.left()))
+        .unwrap();
+    click_at(&mut h, right.center());
+    steps(&mut h, 3);
+    assert_eq!(
+        scopes(&h),
+        (Scope::Collection(set), Scope::Collection(other))
+    );
+    assert_eq!(h.state().panels.library.focused_pane, Pane::Browse);
+    assert_eq!(
+        h.state()
+            .panels
+            .library
+            .focused_track(&h.state().panels.flow),
+        None
+    );
+
+    // Its key strip filters its list, not the main one's. (The stand-in analysis
+    // puts every track in 8A.)
+    h.state_mut()
+        .dispatch(ViewCmd::BrowseSource(Some(Source::AllTracks)).into());
+    h.state_mut()
+        .panels
+        .library
+        .browse
+        .browser
+        .set_scope(Scope::All);
+    steps(&mut h, 3);
+    let have = h.state().index.get(ids[0]).unwrap().key.expect("analysed");
+    let other_key = crate::core::keys::Camelot {
+        n: have.n % 12 + 1,
+        minor: have.minor,
+    };
+    let click_key = |h: &mut H, k| {
+        let chip = h
+            .state()
+            .panels
+            .library
+            .browse
+            .browser
+            .strip
+            .unwrap()
+            .cell(k);
+        click_at(h, chip.center());
+        steps(h, 3);
+    };
+    let browse_shown = |h: &H| h.state().panels.library.browse.browser.shown().len();
+    click_key(&mut h, other_key);
+    let lib = &mut h.state_mut().panels.library;
+    assert_eq!(
+        lib.browse.tables.get_mut(TableView::Library).keys(),
+        [other_key].into()
+    );
+    assert!(
+        lib.main
+            .tables
+            .get_mut(TableView::Library)
+            .keys()
+            .is_empty()
+    );
+    assert!(
+        lib.main
+            .tables
+            .get_mut(TableView::Playlist)
+            .keys()
+            .is_empty()
+    );
+    assert_eq!(browse_shown(&h), 0, "none in {other_key:?}");
+    click_key(&mut h, have);
+    assert_eq!(browse_shown(&h), ids.len(), "all in {have:?}");
+    // Clicked again: no key filter.
+    click_key(&mut h, have);
+    let lib = &mut h.state_mut().panels.library;
+    assert!(
+        lib.browse
+            .tables
+            .get_mut(TableView::Library)
+            .keys()
+            .is_empty()
+    );
+}
+
 /// Folders in a section: made, nested and their contents listed; a playlist can't
 /// go in a crate folder.
 #[test]
@@ -1759,6 +1922,7 @@ fn folders_in_each_section() {
             .state_mut()
             .panels
             .library
+            .main
             .tables
             .get_mut(TableView::Folder);
         *t.filter_mut(ColumnId::Bpm) = Filter::Text(">=100".into());
@@ -1802,7 +1966,7 @@ fn browsing_with_the_knob() {
         };
         (l.level, id)
     };
-    let showing = |h: &H| h.state().panels.library.browser.scope().clone();
+    let showing = |h: &H| h.state().panels.library.main.browser.scope().clone();
     let nav = |h: &mut H, cmd: ViewCmd| {
         h.state_mut().dispatch(cmd.into());
         steps(h, 3);
@@ -1815,6 +1979,7 @@ fn browsing_with_the_knob() {
         let a = h.state();
         a.panels
             .library
+            .main
             .collections
             .visible(&a.collections, Section::Crates)
     };
@@ -1833,13 +1998,13 @@ fn browsing_with_the_knob() {
     // Into its tracks, on the first: the knob moves on through them.
     nav(&mut h, ViewCmd::PaneStep(1));
     assert_eq!(lib(&h).0, Level::List);
-    let focused = |h: &H| h.state().panels.library.browser.focused();
-    let first = h.state().panels.library.browser.shown()[0];
+    let focused = |h: &H| h.state().panels.library.main.browser.focused();
+    let first = h.state().panels.library.main.browser.shown()[0];
     assert_eq!(focused(&h), Some(first));
     nav(&mut h, ViewCmd::Browse(1));
     assert_eq!(
         focused(&h),
-        Some(h.state().panels.library.browser.shown()[1])
+        Some(h.state().panels.library.main.browser.shown()[1])
     );
     // Back out: the crate, then its folder (closed), then the sources.
     nav(&mut h, ViewCmd::PaneStep(-1));
@@ -1850,6 +2015,7 @@ fn browsing_with_the_knob() {
     let rows = a
         .panels
         .library
+        .main
         .collections
         .visible(&a.collections, Section::Crates);
     assert!(rows.iter().all(|(id, _)| *id != inner), "the folder closed");
@@ -1994,7 +2160,10 @@ fn a_new_playlist_from_the_track_menu_opens_in_playlists() {
     let id = made(h.state()).unwrap();
     let a = h.state();
     assert_eq!(a.prefs.layout().source, Some(Source::Playlists));
-    assert_eq!(a.panels.library.browser.scope(), &Scope::Collection(id));
+    assert_eq!(
+        a.panels.library.main.browser.scope(),
+        &Scope::Collection(id)
+    );
     assert_eq!(a.collections.get(id).unwrap().tracks, vec![ids[1]]);
     name_ready_to_type(&h, "New playlist");
     render(&mut h, "new-playlist-from-menu");
@@ -2055,7 +2224,10 @@ fn a_new_playlist_from_a_deck_menu_shows_the_library() {
     let a = h.state();
     assert_eq!(a.panels.fx_lab.tab, LabTab::Library);
     assert_eq!(a.prefs.layout().source, Some(Source::Playlists));
-    assert_eq!(a.panels.library.browser.scope(), &Scope::Collection(id));
+    assert_eq!(
+        a.panels.library.main.browser.scope(),
+        &Scope::Collection(id)
+    );
     assert_eq!(a.collections.get(id).unwrap().tracks, vec![track]);
     name_ready_to_type(&h, "New playlist");
     render(&mut h, "new-playlist-from-deck");
@@ -2142,7 +2314,7 @@ fn library_columns_fit_their_contents_until_dragged() {
     let row = title(&h, ids(&h)[0]);
     h.get_by_label(&row).click();
     steps(&mut h, 3);
-    let state = |h: &H| h.state().panels.library.tables.0[&TableView::Library].clone();
+    let state = |h: &H| h.state().panels.library.main.tables.0[&TableView::Library].clone();
     assert!(state(&h).sized.is_empty());
 
     let edge = Pos2::new(artist.left() - 4.0, artist.center().y);
@@ -3379,7 +3551,7 @@ fn show_in_library_goes_back_to_where_it_came_from() {
     h.state_mut()
         .dispatch(ViewCmd::Source(Some(Source::Crates)).into());
     let lib = &mut h.state_mut().panels.library;
-    lib.browser.set_scope(Scope::Collection(boxed));
+    lib.main.browser.set_scope(Scope::Collection(boxed));
     lib.focused_pane = crate::core::view::Pane::Library;
     h.state_mut()
         .dispatch(Command::Deck(deck, DeckCmd::Load(track)));
@@ -3389,13 +3561,18 @@ fn show_in_library_goes_back_to_where_it_came_from() {
     // Looking somewhere else meanwhile.
     h.state_mut()
         .dispatch(ViewCmd::Source(Some(Source::AllTracks)).into());
-    h.state_mut().panels.library.browser.set_scope(Scope::All);
+    h.state_mut()
+        .panels
+        .library
+        .main
+        .browser
+        .set_scope(Scope::All);
     steps(&mut h, 2);
     h.state_mut().dispatch(ViewCmd::ShowInLibrary(deck).into());
     let shown_in = |a: &EarshotApp, scope: &Scope, source| {
         let lib = &a.panels.library;
-        lib.browser.scope() == scope
-            && lib.browser.focused() == Some(track)
+        lib.main.browser.scope() == scope
+            && lib.main.browser.focused() == Some(track)
             && a.prefs.layout().source == Some(source)
     };
     settle_until(&mut h, |a| {
@@ -3928,7 +4105,7 @@ fn folders_are_in_the_librarys_storage() {
     use crate::ui::panels::library::browser::Scope;
     let mut h = start("storage");
     let all = h.state().index.tracks().len();
-    let music = h.state().panels.library.browser.folders[0].clone();
+    let music = h.state().panels.library.main.browser.folders[0].clone();
     let name = std::path::Path::new(&music)
         .file_name()
         .unwrap()
@@ -3949,7 +4126,7 @@ fn folders_are_in_the_librarys_storage() {
     h.get_by_label(&format!("Local  ({all})"));
     h.get_by_label(&row).click();
     steps(&mut h, 3);
-    let browser = &h.state().panels.library.browser;
+    let browser = &h.state().panels.library.main.browser;
     assert_eq!(*browser.scope(), Scope::Folder(music));
     assert_eq!(browser.shown().len(), all);
     render(&mut h, "storage");
@@ -4050,6 +4227,7 @@ fn the_camelot_wheel_filters_the_list() {
         let a = h.state();
         a.panels
             .library
+            .main
             .browser
             .shown()
             .iter()
@@ -4091,7 +4269,8 @@ fn the_camelot_wheel_filters_the_list() {
     assert!(keys.iter().all(|x| *x == Some(a) || *x == Some(b)));
     // The list shows All tracks.
     let table = |h: &H| {
-        h.state().panels.library.tables.0[&crate::ui::panels::library::table::TableView::Library]
+        h.state().panels.library.main.tables.0
+            [&crate::ui::panels::library::table::TableView::Library]
             .clone()
     };
     assert_eq!(table(&h).keys(), [a, b].into());
@@ -4141,7 +4320,7 @@ fn the_camelot_wheel_filters_the_list() {
     h.state_mut().panels.library.camelot.source = RefSource::Selected;
     press(&mut h, egui::Modifiers::NONE, Key::ArrowDown);
     steps(&mut h, 3);
-    let focused = h.state().panels.library.browser.focused();
+    let focused = h.state().panels.library.main.browser.focused();
     assert!(focused.is_some());
     assert_eq!(wheel(&h), focused);
     render(&mut h, "camelot_selected");

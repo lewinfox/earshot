@@ -108,6 +108,12 @@ type BuiltFor = ((u64, u64, u64), Sort, Result<Expr, String>);
 
 #[derive(Default)]
 pub struct LibraryUi {
+    /// Its track table's id, unique on screen (there are two browsers).
+    table_id: &'static str,
+    /// The key the key strip measures moves from: the Camelot pane's reference.
+    pub reference_key: Option<crate::core::keys::Camelot>,
+    /// Where the key strip was last drawn.
+    pub strip: Option<super::camelot::Strip>,
     /// *By analysis* is open, as of the last frame: its rows are the knob's then.
     analysis_open: bool,
     /// How many tracks each folder shown in the Storage tree has.
@@ -152,6 +158,14 @@ pub struct LibraryUi {
 }
 
 impl LibraryUi {
+    /// `table_id`: its track table's, unique on screen.
+    pub fn new(table_id: &'static str) -> LibraryUi {
+        LibraryUi {
+            table_id,
+            ..LibraryUi::default()
+        }
+    }
+
     pub fn scope(&self) -> &Scope {
         &self.scope
     }
@@ -795,6 +809,8 @@ impl LibraryUi {
                 }
             });
         });
+        // The keys, to filter by (as the Camelot wheel does).
+        self.strip = Some(super::camelot::key_strip(ui, table, self.reference_key));
         if self.scope == Scope::Duplicates {
             let text = match &self.duplicates {
                 None => "Looking for tracks with the same audio…".to_string(),
@@ -887,7 +903,7 @@ impl LibraryUi {
             .is_some_and(|c| c.kind.takes_tracks());
         let shown = std::mem::take(&mut self.shown);
         let res = TrackTable {
-            id: "library",
+            id: self.table_id,
             rows: &shown,
             state: table,
             available: self.view(v).available(),
