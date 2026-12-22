@@ -16,12 +16,13 @@ The first pass was only checked off-screen (kittest renders and frame timing).
 - [x] Scorer in `core/suggest.rs` (key 0.35, tempo 0.3, vibe 0.25, energy 0.1), half and
       double tempo, per-part breakdown, unit tests. Vibe is a neutral 0.5 until there
       are sound-alike embeddings.
-- [x] Reference track, picked with *Master / A / B / Selected*: the playing deck (the
-      one started most recently), either deck's track, or the library's selection.
+- [x] Reference track, picked with *Auto / A / B / Selected*: the playing deck (the
+      one started most recently; with none playing, the one loaded last, then the
+      library's selection), either deck's track, or the library's selection.
       Deck tracks count at their actual tempo and key.
 - [x] "Played this session": counts after 30 s of play; dimmed in both lists and
       scored lower.
-- [x] Suggestions pane on the right: Drop / Hold / Build, ranked rows with score bars
+- [x] Suggestions pane on the right: ranked rows with score bars
       (hover for numbers), double-click, drag or right-click to load. Tab (or the
       controller's browse button) switches the keyboard between library and suggestions.
 - [ ] Try it in a real set: are the rankings sensible?
@@ -34,7 +35,7 @@ The first pass was only checked off-screen (kittest renders and frame timing).
       energy and time, with curved edges between them.
 - [x] Add tracks with *Add track* (search), by dragging from the list, or with
       right-click > *Add to Flow* (works on a multi-selection).
-- [x] "+" on each card opens nine suggestions with Drop / Hold / Build; picking one
+- [x] "+" on each card opens nine suggestions; picking one
       adds a connected card. Tracks already in the Flow are left out.
 - [x] Play button previews the track in the headphones (stop square while playing,
       progress along the card's bottom). Double-click or right-click loads to a deck.

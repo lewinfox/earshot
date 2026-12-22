@@ -1,6 +1,6 @@
 //! The Camelot pane: the wheel of keys in their colours, the reference track's key
 //! marked and the harmonic moves from it highlighted (`core::suggest::Move`, named
-//! on hover). Master / A / B / Selected picks the reference, as in Suggestions (each
+//! on hover). Auto / A / B / Selected picks the reference, as in Suggestions (each
 //! pane has its own). A click on a key shows only tracks in that key in the
 //! library's track list; Ctrl (or Cmd) + click adds a key or takes it out. "BPM
 //! within ±5%" adds the reference's tempo range as a filter too (the range is the

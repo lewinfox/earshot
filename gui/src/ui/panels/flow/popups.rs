@@ -1,5 +1,4 @@
-//! The canvas's popups: the "+" suggestions beside a card (nine tiles, with Drop /
-//! Hold / Build), and "Add track", a library search for a starting card.
+//! The canvas's popups: the "+" suggestions beside a card (nine tiles), and "Add track", a library search for a starting card.
 
 use egui::{Align, Align2, Pos2, Rect, RichText, Sense, Stroke, Ui, UiBuilder, vec2};
 
@@ -8,12 +7,12 @@ use super::{FlowUi, POP_W, PickStamp, Pop};
 use crate::core::collections::{GraphOp, NodeId};
 use crate::core::history::RefTrack;
 use crate::core::query;
+use crate::core::suggest::Direction;
 use crate::core::track::{Track, TrackId};
 use crate::ui::panels::CoreView;
-use crate::ui::panels::library::suggest::directions;
 use crate::ui::panels::library::tracks::Media;
 use crate::ui::theme::THEME;
-use crate::ui::widgets::{Button, segmented};
+use crate::ui::widgets::Button;
 
 impl FlowUi {
     /// The open popup, if any.
@@ -54,7 +53,6 @@ impl FlowUi {
         let Some(t) = v.lib.get(track) else { return };
         let stamp = PickStamp {
             track,
-            direction: self.direction,
             lib: v.lib.rev(),
             history: v.history.rev(),
             exclude: self.graph.tracks(),
@@ -66,11 +64,12 @@ impl FlowUi {
             self.picks = v.history.suggest(
                 v.lib,
                 &RefTrack::of(t),
-                self.direction,
+                Direction::Hold,
                 &stamp.exclude,
                 9,
                 false,
                 v.bpm_range,
+                &Default::default(),
             );
             self.picks_for = Some(stamp);
         }
@@ -85,9 +84,6 @@ impl FlowUi {
                 egui::Frame::popup(ui.style()).show(ui, |ui| {
                     ui.set_width(POP_W);
                     ui.horizontal(|ui| {
-                        if let Some(d) = segmented(ui, self.direction, &directions()) {
-                            self.direction = d;
-                        }
                         ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                             if ui.add(Button::subtle("Close")).clicked() {
                                 close = true;

@@ -23,7 +23,9 @@ const UNMIXABLE: f64 = 0.3;
 /// Multiplies the total for a track already played this session.
 const PLAYED: f64 = 0.2;
 
-/// Desired energy change after the reference.
+/// Desired energy change after the reference. (The UI asks only for `Hold`: the energy
+/// measured so far is a stand-in, too rough to choose by.)
+#[allow(dead_code)]
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Direction {
     Drop,

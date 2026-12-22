@@ -187,14 +187,14 @@ its budget, with slow-callback and xrun counts. The footer is a MIDI monitor.
   jumps the queue. Grid edits on a deck are saved and are never overwritten by
   automatic analysis (an explicit _Analyse_ does overwrite them).
 
-- **Suggestions** (right-hand pane) follow the most recently started deck at its
+- **Suggestions** (right-hand pane) follow the most recently started deck (_Auto_: with
+  none playing, the one loaded last, then the selected track) at its
   actual pitch (pitch shifts the key, since there is no keylock yet). Each row shows
-  bars for key, tempo, vibe and energy; _Drop / Hold / Build_ sets the energy
-  direction. Tracks played this session are dimmed and ranked lower. Real files have
+  bars for key, tempo, vibe and energy. Tracks played this session are dimmed and ranked lower. Real files have
   no vibe yet, so suggestions rely on key, tempo and energy.
 - **Flow** (tab beside _Tracks_): build a set as a chain of cards. _Add track_, drag
   from the list or right-click → _Add to Flow_ places a card; the **+** on a card
-  opens nine suggested next tracks (_Drop / Hold / Build_), and picking one adds a
+  opens nine suggested next tracks, and picking one adds a
   joined card. Drag from a **+** to another card to link them. ▶ previews a card in the
   headphones; double-click or right-click loads it to a deck. Drag the background to
   pan, wheel to zoom; _Full screen_ hides the decks. The Flow is kept between runs.

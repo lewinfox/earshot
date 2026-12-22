@@ -49,7 +49,10 @@ impl EarshotApp {
                     }
                     if self.panels.decks[deck.index()].finish_load(ticket) {
                         match result {
-                            Ok(()) => self.refresh_cues(deck),
+                            Ok(()) => {
+                                self.history.loaded(deck.index());
+                                self.refresh_cues(deck);
+                            }
                             Err(e) => eprintln!("load to deck {}: {e}", deck.index() + 1),
                         }
                     }

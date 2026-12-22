@@ -2166,6 +2166,52 @@ fn a_crate_made_in_the_browse_pane_opens_there() {
     assert_eq!(scopes(&h), (Scope::All, Scope::All));
 }
 
+/// The suggestions have the key strip too: a click lists only that key's tracks, in
+/// this pane alone, and another click on it lists them all again.
+#[test]
+fn the_suggestions_filter_by_key() {
+    use crate::core::view::Aside;
+    use crate::ui::panels::library::table::TableView;
+    let mut h = start("suggest-keys");
+    let id = ids(&h)[0];
+    h.state_mut()
+        .dispatch(ViewCmd::Aside(Some(Aside::Suggestions)).into());
+    h.state_mut().load(Some(DeckId::new(0).unwrap()), id);
+    settle_until(&mut h, |a| a.panels.decks[0].wave.is_some());
+    steps(&mut h, 4);
+    render(&mut h, "suggest-keys");
+    let count = |h: &H| h.state().panels.library.suggest.list.len();
+    let all = count(&h);
+    assert!(all > 0);
+    // (The stand-in analysis puts every track in one key.)
+    let have = h.state().index.get(id).unwrap().key.unwrap();
+    let other = crate::core::keys::Camelot {
+        n: have.n % 12 + 1,
+        minor: have.minor,
+    };
+    let click = |h: &mut H, k| {
+        let pos = h.state().panels.library.suggest.strip.unwrap().cell(k);
+        let pos = pos.center();
+        h.hover_at(pos);
+        h.step();
+        h.drag_at(pos);
+        h.step();
+        h.drop_at(pos);
+        steps(h, 4);
+    };
+    click(&mut h, other);
+    assert_eq!(count(&h), 0, "none in {other:?}");
+    let tables = &mut h.state_mut().panels.library.main.tables;
+    assert_eq!(tables.get_mut(TableView::Suggest).keys(), [other].into());
+    assert!(tables.get_mut(TableView::Library).keys().is_empty());
+    click(&mut h, have);
+    assert_eq!(count(&h), all);
+    click(&mut h, have);
+    let tables = &mut h.state_mut().panels.library.main.tables;
+    assert!(tables.get_mut(TableView::Suggest).keys().is_empty());
+    assert_eq!(count(&h), all);
+}
+
 /// Folders in a section: made, nested and their contents listed; a playlist can't
 /// go in a crate folder.
 #[test]
@@ -2520,17 +2566,30 @@ fn a_new_playlist_from_a_deck_menu_shows_the_library() {
     render(&mut h, "new-playlist-from-deck");
 }
 
-/// In Prepare, the suggestions' Master is the deck that plays, as in Perform. Then the
+/// In Prepare, the suggestions' Auto is the deck loaded, and then playing, as in
+/// Perform (before that, the selected track). Then the
 /// suggestions take focus: browsing and "load selected" use them.
 #[test]
-fn master_in_prepare_is_the_playing_deck() {
-    let mut h = start("prepare-master");
+fn auto_in_prepare_is_the_loaded_then_playing_deck() {
+    let mut h = start("prepare-auto");
     let id = ids(&h)[1];
     h.state_mut()
         .dispatch(ViewCmd::SetMode(Mode::Prepare).into());
+    let auto = |h: &H| {
+        let r = h.state().panels.library.suggest.reference;
+        r.map(|r| (r.id, r.deck, r.playing))
+    };
+    steps(&mut h, 3);
+    press(&mut h, egui::Modifiers::NONE, Key::ArrowDown);
+    steps(&mut h, 3);
+    let picked = h.state().panels.library.main.browser.focused();
+    assert!(picked.is_some());
+    assert_eq!(auto(&h), picked.map(|p| (p, None, false)), "nothing loaded");
     h.state_mut().dispatch(LibraryCmd::Load(id).into());
     let prep = DeckId::new(0).unwrap();
     settle_until(&mut h, |a| a.panels.decks[prep.index()].wave.is_some());
+    steps(&mut h, 3);
+    assert_eq!(auto(&h), Some((id, Some(prep.index()), false)));
     h.state_mut().dispatch(Command::from((
         prep,
         EngineCmd::Play(earshot_engine::Set::On),
@@ -2542,7 +2601,7 @@ fn master_in_prepare_is_the_playing_deck() {
             .reference
             .is_some_and(|r| r.id == id && r.deck == Some(prep.index()) && r.playing)
     });
-    render(&mut h, "prepare-master");
+    render(&mut h, "prepare-auto");
 
     let app = h.state_mut();
     app.dispatch(ViewCmd::FocusPane(Pane::Suggest).into());
@@ -4600,7 +4659,7 @@ fn the_camelot_wheel_filters_the_list() {
     steps(&mut h, 3);
     assert_eq!(table(&h).text_filter(ColumnId::Bpm), None);
 
-    // Its own Master / A / B / Selected, as Suggestions has: B is empty...
+    // Its own Auto / A / B / Selected, as Suggestions has: B is empty...
     let wheel = |h: &H| h.state().panels.library.camelot.reference.map(|r| r.id);
     h.state_mut().panels.library.camelot.source = RefSource::Deck(1);
     steps(&mut h, 3);

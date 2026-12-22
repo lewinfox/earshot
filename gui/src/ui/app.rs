@@ -21,6 +21,7 @@ use super::modals::{ModalEnv, Modals};
 use super::panels::deck::{DeckInfo, PendingLoad};
 use super::panels::flow::FlowUi;
 use super::panels::library::browser::Scope;
+use super::panels::library::table::TableView;
 use super::panels::library::tracks::take_wanted_art;
 use super::panels::library::{Level, LibraryPane, LoadedFrom, Nav, Which, drag};
 use super::panels::status::{AnalysisSummary, Meter, StatusLine, TopBar};
@@ -1747,8 +1748,7 @@ impl EarshotApp {
     }
 
     /// Suggestions after the source's reference: a deck's track at its actual tempo
-    /// and key (in Prepare, the player's while it plays), or the focused list's
-    /// selected track.
+    /// and key, or the focused list's selected track.
     fn refresh_suggestions(&mut self) {
         let decks = self.decks_now();
         let (lib, flow) = (&mut self.panels.library, &self.panels.flow);
@@ -1772,7 +1772,8 @@ impl EarshotApp {
             sources: &self.sources,
             bpm_range: self.prefs.bpm_range / 100.0,
         };
-        lib.suggest.refresh(&view, &decks, selected);
+        let keys = lib.main.tables.get_mut(TableView::Suggest).keys();
+        lib.suggest.refresh(&view, &decks, selected, &keys);
         lib.camelot.refresh(&view, &decks, selected);
     }
 

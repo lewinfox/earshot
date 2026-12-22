@@ -1,6 +1,6 @@
 //! Flow: a set-building canvas, Prepare's Flow tab. Add a track or two, then grow the
 //! set from suggestions. Each card has a "+" on its right that opens nine suggested
-//! next tracks (with Drop / Hold / Build); picking one adds it as a new card joined to
+//! next tracks; picking one adds it as a new card joined to
 //! the first. Drag cards to move them, drag the background to pan, wheel to zoom. Link
 //! two cards by dragging from one's "+" (out) to another's left port (in), or the other
 //! way; a card can follow several. Drop tracks from the library to add cards. Save a
@@ -37,7 +37,7 @@ use crate::core::collections::{
     CollectionId, FlowCmd, FlowGraph, FlowNode, GraphOp, NodeId, Spacing,
 };
 use crate::core::command::Command;
-use crate::core::suggest::{Direction, Scored};
+use crate::core::suggest::Scored;
 use crate::core::track::TrackId;
 
 const NODE_W: f32 = 236.0;
@@ -71,7 +71,6 @@ enum Pop {
 #[derive(PartialEq)]
 struct PickStamp {
     track: TrackId,
-    direction: Direction,
     lib: u64,
     history: u64,
     exclude: HashSet<TrackId>,
@@ -110,7 +109,6 @@ pub struct FlowUi {
     to_screen: TSTransform,
     /// Hide the player while planning.
     pub full: bool,
-    direction: Direction,
     pop: Option<Pop>,
     search: String,
     focus_search: bool,
@@ -134,7 +132,6 @@ impl Default for FlowUi {
             camera: Camera::default(),
             to_screen: TSTransform::IDENTITY,
             full: false,
-            direction: Direction::Hold,
             pop: None,
             search: String::new(),
             focus_search: false,

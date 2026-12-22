@@ -3,7 +3,7 @@
 //! app; the plays themselves are saved (the `plays` table) as [`History::tick`]
 //! reports them, but "played" means played in this run.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::time::{Duration, Instant};
 
 use super::index::LibraryIndex;
@@ -28,9 +28,10 @@ pub struct DeckNow {
 /// Where the suggestions' reference track comes from.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum RefSource {
-    /// Whichever deck is playing (the one started most recently, if both are).
+    /// The deck playing (the one started most recently, if several are); with none
+    /// playing, the one loaded most recently; with nothing loaded, the track selected.
     #[default]
-    Master,
+    Auto,
     /// What's loaded on a deck, playing or not.
     Deck(usize),
     /// The track selected in the focused list (or the selected Flow card).
@@ -111,6 +112,8 @@ pub struct History {
     history: Vec<TrackId>,
     /// The deck that most recently started playing (the live reference).
     last_started: Option<usize>,
+    /// The decks loaded, the most recent last.
+    loaded: Vec<usize>,
     /// Each deck's play under way.
     playing: Vec<Option<DeckPlay>>,
     rev: u64,
@@ -147,6 +150,12 @@ impl History {
             .collect();
         now.sort_by_key(|p| p.1);
         now
+    }
+
+    /// A track has gone on deck `d`: it's the one loaded most recently.
+    pub fn loaded(&mut self, d: usize) {
+        self.loaded.retain(|&l| l != d);
+        self.loaded.push(d);
     }
 
     /// Note which deck started playing last, and count a track as played once its
@@ -214,21 +223,25 @@ impl History {
             })
         };
         let on_deck = |d: usize| as_ref(decks.get(d)?, d);
+        let chosen = || lib.get(selected?).map(RefTrack::of);
         match source {
-            RefSource::Master => self
+            RefSource::Auto => self
                 .last_started
                 .into_iter()
                 .chain(0..decks.len())
                 .filter_map(on_deck)
-                .find(|r| r.playing),
+                .find(|r| r.playing)
+                .or_else(|| self.loaded.iter().rev().copied().find_map(on_deck))
+                .or_else(chosen),
             RefSource::Deck(d) => on_deck(d),
-            RefSource::Selected => lib.get(selected?).map(RefTrack::of),
+            RefSource::Selected => chosen(),
         }
     }
 
     /// The best `n` tracks to play after `r`, leaving out `exclude` (e.g. the tracks
     /// already in a Flow). Tracks played this session score lower. `outside`: other
-    /// libraries' tracks too (not for a Flow, which holds earshot's).
+    /// libraries' tracks too (not for a Flow, which holds earshot's). `keys`: only
+    /// tracks in these (empty: any).
     #[allow(clippy::too_many_arguments)]
     pub fn suggest(
         &self,
@@ -239,12 +252,17 @@ impl History {
         n: usize,
         outside: bool,
         bpm_range: f64,
+        keys: &BTreeSet<Camelot>,
     ) -> Vec<Scored> {
         let r = Reference {
             bpm_range,
             ..r.reference(direction, &self.played, exclude)
         };
-        suggest::suggest(&r, &lib.candidates(outside), n)
+        let mut from = lib.candidates(outside);
+        if !keys.is_empty() {
+            from.retain(|c| c.key.is_some_and(|k| keys.contains(&k)));
+        }
+        suggest::suggest(&r, &from, n)
     }
 }
 
@@ -366,11 +384,8 @@ mod tests {
         let mut s = History::default();
         let decks = [deck(1, false), deck(3, true)];
         s.tick(Instant::now(), &decks);
-        let master = s.reference(&ix, RefSource::Master, &decks, None).unwrap();
-        assert_eq!(
-            (master.id, master.deck, master.bpm),
-            (3, Some(1), Some(126.0))
-        );
+        let auto = s.reference(&ix, RefSource::Auto, &decks, None).unwrap();
+        assert_eq!((auto.id, auto.deck, auto.bpm), (3, Some(1), Some(126.0)));
         let a = s.reference(&ix, RefSource::Deck(0), &decks, None).unwrap();
         assert_eq!((a.id, a.playing), (1, false));
         let sel = s
@@ -381,13 +396,29 @@ mod tests {
             s.reference(&ix, RefSource::Selected, &decks, None)
                 .is_none()
         );
-        // Nothing playing: no master.
-        let idle = [deck(1, false), deck(3, false)];
-        assert!(
-            History::default()
-                .reference(&ix, RefSource::Master, &idle, None)
-                .is_none()
+        // Nothing playing: the deck loaded last (again, too), passing over one that's
+        // empty now, whatever is selected.
+        let mut idle = [deck(1, false), deck(3, false)];
+        let auto = |s: &History, decks: &[DeckNow], selected| {
+            s.reference(&ix, RefSource::Auto, decks, selected)
+                .map(|r| (r.id, r.deck))
+        };
+        s.loaded(0);
+        s.loaded(1);
+        assert_eq!(auto(&s, &idle, Some(2)), Some((3, Some(1))));
+        s.loaded(0);
+        assert_eq!(auto(&s, &idle, Some(2)), Some((1, Some(0))));
+        assert_eq!(
+            auto(&s, &decks, Some(2)),
+            Some((3, Some(1))),
+            "playing wins"
         );
+        idle[0].track = None;
+        assert_eq!(auto(&s, &idle, Some(2)), Some((3, Some(1))));
+        // Nothing loaded: the selected track, if there is one.
+        idle[1].track = None;
+        assert_eq!(auto(&s, &idle, Some(2)), Some((2, None)));
+        assert_eq!(auto(&s, &idle, None), None);
         // Pitched up a semitone without keylock: the key moves.
         let up = [DeckNow {
             key_speed: 2f64.powf(1.0 / 12.0),
@@ -400,21 +431,65 @@ mod tests {
     #[test]
     fn excluded_tracks_are_left_out_and_played_ones_score_lower() {
         let ix = lib();
+        let any = BTreeSet::new();
         let mut s = History::default();
         let r = RefTrack::of(ix.get(1).unwrap());
         let ids = |v: Vec<Scored>| v.into_iter().map(|s| s.id).collect::<Vec<_>>();
         assert_eq!(
-            ids(s.suggest(&ix, &r, Direction::Hold, &HashSet::new(), 9, false, 0.1)),
+            ids(s.suggest(
+                &ix,
+                &r,
+                Direction::Hold,
+                &HashSet::new(),
+                9,
+                false,
+                0.1,
+                &any
+            )),
             vec![2, 3]
         );
         s.mark_played(2);
         assert_eq!(
-            ids(s.suggest(&ix, &r, Direction::Hold, &HashSet::new(), 9, false, 0.1)),
+            ids(s.suggest(
+                &ix,
+                &r,
+                Direction::Hold,
+                &HashSet::new(),
+                9,
+                false,
+                0.1,
+                &any
+            )),
             vec![3, 2]
         );
         assert_eq!(
-            ids(s.suggest(&ix, &r, Direction::Hold, &HashSet::from([3]), 9, false, 0.1)),
+            ids(s.suggest(
+                &ix,
+                &r,
+                Direction::Hold,
+                &HashSet::from([3]),
+                9,
+                false,
+                0.1,
+                &any
+            )),
             vec![2]
+        );
+        // Only the best one in a key, though another key's track scores higher.
+        let nine = BTreeSet::from([ix.get(3).unwrap().key.unwrap()]);
+        let fresh = History::default();
+        assert_eq!(
+            ids(fresh.suggest(
+                &ix,
+                &r,
+                Direction::Hold,
+                &HashSet::new(),
+                1,
+                false,
+                0.1,
+                &nine
+            )),
+            vec![3]
         );
     }
 }
