@@ -982,8 +982,10 @@ impl TrackTable<'_> {
         // So is which columns are sized by hand, for what the table is to egui
         // (below): the first drag of a column makes it one, and a table that became
         // another one halfway would lose the drag.
+        // (Not while tracks are dragged: the list under them can become another one,
+        // with columns of its own.)
         let keep = ui.id().with((id, "filled"));
-        let dragging = ui.input(|i| i.pointer.primary_down());
+        let dragging = ui.input(|i| i.pointer.primary_down()) && drag::payload(ui.ctx()).is_none();
         type Kept = (Vec<(ColumnId, f32)>, BTreeSet<ColumnId>);
         let (shown, sized): Kept = match ui.data(|d| d.get_temp::<Kept>(keep)) {
             Some(old) if dragging => old,
@@ -1143,7 +1145,6 @@ impl TrackTable<'_> {
             res.changed = true;
         }
         // Widths as dragged (not as a new table first lays itself out).
-        let dragging = ui.input(|i| i.pointer.primary_down());
         for (c, w) in widths.into_iter().filter(|_| dragging) {
             // Dragged: its width moved from what it was given.
             let given = shown.iter().find(|e| e.0 == c).map_or(w, |e| e.1);

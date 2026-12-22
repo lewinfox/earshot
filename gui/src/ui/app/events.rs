@@ -142,8 +142,7 @@ impl EarshotApp {
                         .map(|p| p.to_string_lossy().into_owned())
                         .collect(),
                 );
-                self.panels.library.external.set_sources(list.clone());
-                self.panels.library.buckets.set_sources(&list);
+                self.panels.library.set_sources(&list);
                 self.panels.library.set_bucket_names(
                     list.iter()
                         .filter(|s| s.enabled)
@@ -181,13 +180,13 @@ impl EarshotApp {
                 self.collections.set(list);
                 self.sync_offline();
                 let collections = &self.collections;
-                if let Some(id) = self
+                if let Some((which, id)) = self
                     .pending_rename
-                    .take_if(|id| collections.get(*id).is_some())
+                    .take_if(|(_, id)| collections.get(*id).is_some())
                 {
                     self.panels
                         .library
-                        .main
+                        .view_mut(which)
                         .collections
                         .start_rename(collections.get(id).unwrap());
                 }
@@ -208,9 +207,10 @@ impl EarshotApp {
                 if self.flow().flow.is_some_and(|id| ids.contains(&id)) {
                     self.flow().load(None, None);
                 }
-                let lib = &mut self.panels.library;
-                if matches!(lib.main.browser.scope(), Scope::Collection(id) if ids.contains(id)) {
-                    lib.main.browser.set_scope(Scope::All);
+                for v in self.panels.library.views_mut() {
+                    if matches!(v.browser.scope(), Scope::Collection(id) if ids.contains(id)) {
+                        v.browser.set_scope(Scope::All);
+                    }
                 }
             }
             StoreEvent::Sessions(s) => self.panels.library.set_sessions(s),

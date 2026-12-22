@@ -44,7 +44,7 @@ pub use button::{HwButton, Icon, held};
 pub use chips::{key_chip, key_chip_sized};
 pub use dialog::{Choice, close_only, dialog, go_cancel};
 pub use fader::Fader;
-pub use icon_stack::{Opens, StackItem, icon_stack, icon_stack_with_menu};
+pub use icon_stack::{Opens, StackItem, icon_stack, icon_stack_with_menu, spring};
 pub use intent::Intent;
 pub use knob::Knob;
 pub use meter::Meter;

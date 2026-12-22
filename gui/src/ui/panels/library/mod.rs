@@ -40,7 +40,7 @@ use egui::{RichText, Ui};
 
 use self::browser::{AllRow, LibraryUi, Scope};
 use self::collections::{CollectionsUi, TreeCtx};
-use self::external::{ExternalUi, Middle, NodeKey};
+use self::external::{ExtView, ExternalUi, Middle, NodeKey};
 use self::suggest::SuggestUi;
 use self::table::{TableView, Tables};
 use self::tracks::Media;
@@ -48,7 +48,7 @@ use super::flow::FlowUi;
 use super::{Cx, Panel, RightPanes, drag_to_resize};
 use crate::core::collections::{CollectionCmd, CollectionId, CollectionKind, Collections, Section};
 use crate::core::command::{Command, ViewCmd};
-use crate::core::external::NodePath;
+use crate::core::external::{ExternalEvent, NodePath};
 use crate::core::outside::is_outside;
 use crate::core::sources::SourceId;
 use crate::core::track::TrackId;
@@ -78,8 +78,8 @@ pub const ASIDES: [StackItem<Aside>; 3] = [
     StackItem::new(
         Aside::Browse,
         "🔎",
-        "Browse: a second library beside this one. Drag tracks from it into the \
-         playlist or crate on the left",
+        "Browse: a second library beside this one. Drag tracks between the two, into \
+         playlists and crates",
     ),
 ];
 
@@ -178,22 +178,32 @@ pub enum Nav {
 /// One library browser's own state: what its track list shows (with its search and
 /// selection), its tree's open folders, and its tables' columns, sorts and filters.
 /// The library has two, drawn by the same code ([`LibraryPane::draw`]): the main one,
-/// and the Browse pane's beside it, to drag tracks from. Everything else (other
-/// libraries, buckets, thumbnails) is the library's, shared by both.
+/// and the Browse pane's beside it, to drag tracks between. What they list from
+/// (other libraries, buckets, thumbnails) is the library's, shared by both.
 pub struct BrowserView {
     /// The track list and the Explorer tree.
     pub browser: LibraryUi,
     pub collections: CollectionsUi,
+    /// What it shows of the other libraries and the sticks.
+    pub external: ExtView,
+    /// What it shows of the buckets' panes.
+    pub buckets: buckets::BucketView,
+    /// The source open when last drawn.
+    source: Option<Source>,
     /// Every table's columns and sort, by view.
     pub tables: Tables,
 }
 
 impl BrowserView {
-    /// `id`: its track table's, unique on screen.
-    pub fn new(id: &'static str, tables: Tables) -> BrowserView {
+    /// `id` and `external`: its track tables' (earshot's, another library's), unique
+    /// on screen.
+    pub fn new(id: &'static str, external: &'static str, tables: Tables) -> BrowserView {
         BrowserView {
             browser: LibraryUi::new(id),
             collections: CollectionsUi::default(),
+            external: ExtView::new(external),
+            buckets: buckets::BucketView::default(),
+            source: None,
             tables,
         }
     }
@@ -240,15 +250,13 @@ pub struct LibraryPane {
     pub nav: Vec<Nav>,
     /// The knob just moved: bring its highlight into view.
     scroll: bool,
-    /// The source open when last drawn.
-    source: Option<Source>,
 }
 
 impl LibraryPane {
     pub fn new(tables: Tables) -> LibraryPane {
         LibraryPane {
-            browse: BrowserView::new("browse", tables.clone()),
-            main: BrowserView::new("library", tables),
+            browse: BrowserView::new("browse", "browse-external", tables.clone()),
+            main: BrowserView::new("library", "external", tables),
             external: ExternalUi::default(),
             buckets: buckets::BucketsUi::default(),
             suggest: SuggestUi::default(),
@@ -259,7 +267,6 @@ impl LibraryPane {
             tree_cursor: None,
             nav: vec![],
             scroll: false,
-            source: None,
         }
     }
 
@@ -275,7 +282,49 @@ impl LibraryPane {
         [&mut self.main, &mut self.browse]
     }
 
+    /// Browser `which`, and the libraries and buckets it draws from.
+    fn parts(
+        &mut self,
+        which: Which,
+    ) -> (&mut BrowserView, &mut ExternalUi, &mut buckets::BucketsUi) {
+        let view = match which {
+            Which::Main => &mut self.main,
+            Which::Browse => &mut self.browse,
+        };
+        (view, &mut self.external, &mut self.buckets)
+    }
+
     // What both browsers list from, as the app learns it.
+
+    /// Every source, whenever they change.
+    pub fn set_sources(&mut self, sources: &[crate::core::sources::Source]) {
+        self.external.set_sources(sources.to_vec());
+        self.buckets.set_sources(sources);
+        self.prune();
+    }
+
+    /// The USB sticks plugged in now.
+    pub fn set_drives(&mut self, drives: Vec<crate::core::drives::Drive>) {
+        self.external.set_drives(drives);
+        self.prune();
+    }
+
+    /// The browsers stop showing libraries and sticks that are gone.
+    fn prune(&mut self) {
+        for v in [&mut self.main, &mut self.browse] {
+            self.external.prune(&mut v.external);
+        }
+    }
+
+    /// What came of an `ExternalCmd`.
+    pub fn external_event(&mut self, e: ExternalEvent) {
+        if matches!(e, ExternalEvent::Copied(_)) {
+            for v in self.views_mut() {
+                ExternalUi::copied(&mut v.external);
+            }
+        }
+        self.external.event(e);
+    }
 
     /// A library scan started (true) or finished.
     pub fn set_scanning(&mut self, on: bool) {
@@ -320,9 +369,19 @@ impl LibraryPane {
             .any(|v| *v.browser.scope() == Scope::Duplicates)
     }
 
-    /// The middle lists another library's tracks (not earshot's list).
-    fn external_list(&self) -> bool {
-        self.source.and_then(|s| self.external.middle(s)) == Some(Middle::Tracks)
+    /// What the middle of browser `which` shows, if not earshot's list: another
+    /// library's tracks, or a stick.
+    fn elsewhere(&self, which: Which) -> Option<Middle> {
+        let view = match which {
+            Which::Main => &self.main,
+            Which::Browse => &self.browse,
+        };
+        self.external.middle(&view.external, view.source?)
+    }
+
+    /// Browser `which` lists another library's tracks (not earshot's list).
+    fn external_list(&self, which: Which) -> bool {
+        self.elsewhere(which) == Some(Middle::Tracks)
     }
 
     /// Into a list, onto its first track.
@@ -331,8 +390,9 @@ impl LibraryPane {
         self.focus(pane);
         match pane {
             Pane::Suggest => self.suggest.focus_top(),
+            Pane::Browse if self.external_list(Which::Browse) => self.browse.external.focus_top(),
             Pane::Browse => self.browse.browser.focus_top(),
-            _ if self.external_list() => self.external.focus_top(),
+            _ if self.external_list(Which::Main) => self.main.external.focus_top(),
             _ => self.main.browser.focus_top(),
         }
     }
@@ -386,7 +446,7 @@ impl LibraryPane {
             Source::Program(_) | Source::Library(_) => self
                 .external
                 .pane_library(source)
-                .map_or(vec![], |id| self.external.nav_rows(id))
+                .map_or(vec![], |id| self.external.nav_rows(&self.main.external, id))
                 .into_iter()
                 .map(|(key, parent, folder)| TreeRow {
                     key: TreeKey::Node(key),
@@ -396,7 +456,7 @@ impl LibraryPane {
                 .collect(),
             Source::Bucket(id) => self
                 .buckets
-                .nav_rows(id)
+                .nav_rows(&self.main.buckets, id)
                 .into_iter()
                 .map(|(row, parent, branch)| TreeRow {
                     key: TreeKey::Bucket(id, row),
@@ -428,12 +488,14 @@ impl LibraryPane {
                 self.main.browser.show_row(row, table, cx.out);
                 self.main.browser.nav_cursor = Some(row.clone());
             }
-            TreeKey::Node(node) => self.external.open_node(node, cx.out),
+            TreeKey::Node(node) => self
+                .external
+                .open_node(&mut self.main.external, node, cx.out),
             TreeKey::Bucket(id, row) => {
                 let table = self.main.tables.get_mut(TableView::Bucket);
                 if let Some(scope) = self.buckets.show_row(*id, row, table) {
                     self.main.browser.set_scope(scope);
-                    self.external.close();
+                    self.main.external.close();
                 }
             }
         }
@@ -443,8 +505,10 @@ impl LibraryPane {
     fn set_folder_open(&mut self, key: &TreeKey, open: bool) {
         match key {
             TreeKey::Collection(id) => self.main.collections.set_open(*id, open),
-            TreeKey::Node((id, Some(path))) => self.external.set_node_open(*id, path.clone(), open),
-            TreeKey::Bucket(id, row) => self.buckets.set_open(*id, row.clone(), open),
+            TreeKey::Node((id, Some(path))) => {
+                self.main.external.set_node_open(*id, path.clone(), open)
+            }
+            TreeKey::Bucket(id, row) => self.main.buckets.set_open(*id, row.clone(), open),
             // The History's sessions show while it's listed.
             TreeKey::All(_) | TreeKey::Node(_) => {}
         }
@@ -567,17 +631,17 @@ impl LibraryPane {
             Some(k @ TreeKey::All(row)) if on(k) => Some(row.clone()),
             _ => None,
         };
-        self.external.nav_cursor = match &self.tree_cursor {
+        self.main.external.nav_cursor = match &self.tree_cursor {
             Some(k @ TreeKey::Node(node)) if on(k) => Some(node.clone()),
             _ => None,
         };
-        self.buckets.nav_cursor = match &self.tree_cursor {
+        self.main.buckets.nav_cursor = match &self.tree_cursor {
             Some(k @ TreeKey::Bucket(id, row)) if on(k) => Some((*id, row.clone())),
             _ => None,
         };
         self.main.browser.nav_scroll = self.scroll;
-        self.external.nav_scroll = self.scroll;
-        self.buckets.nav_scroll = self.scroll;
+        self.main.external.nav_scroll = self.scroll;
+        self.main.buckets.nav_scroll = self.scroll;
     }
 
     /// Out of a list or a Flow, one step up: to the source's tree, on the row it came
@@ -599,8 +663,9 @@ impl LibraryPane {
     /// suggestions' *Selected* is. `flow`: the Flow canvas, for its selected card.
     pub fn focused_track(&self, flow: &FlowUi) -> Option<TrackId> {
         match self.focused_pane {
-            Pane::Library if self.external_list() => self.external.focused(),
+            Pane::Library if self.external_list(Which::Main) => self.main.external.focused(),
             Pane::Library => self.main.browser.focused(),
+            Pane::Browse if self.external_list(Which::Browse) => self.browse.external.focused(),
             Pane::Browse => self.browse.browser.focused(),
             Pane::Suggest => self.suggest.focused(),
             Pane::Flow => flow.selected_track().or(self.main.browser.focused()),
@@ -616,28 +681,28 @@ impl LibraryPane {
         browsing: Option<Source>,
         flow: &FlowUi,
     ) -> Option<LoadedFrom> {
+        let list = |view: &BrowserView, source: Option<Source>| match source
+            .and_then(|s| Some((s, self.external.middle(&view.external, s)?)))
+        {
+            Some((pane, Middle::Tracks)) => {
+                let (library, node) = view.external.open_list()?;
+                Some(LoadedFrom::Elsewhere {
+                    pane,
+                    library,
+                    node,
+                })
+            }
+            // A stick's own page lists no tracks.
+            Some((_, Middle::Stick)) => None,
+            None => Some(LoadedFrom::List {
+                source,
+                scope: view.browser.scope().clone(),
+            }),
+        };
         match self.focused_pane {
             // "Show in library" shows it in the main browser, as the Browse pane had it.
-            Pane::Browse => Some(LoadedFrom::List {
-                source: browsing,
-                scope: self.browse.browser.scope().clone(),
-            }),
-            Pane::Library => match source.and_then(|s| Some((s, self.external.middle(s)?))) {
-                Some((pane, Middle::Tracks)) => {
-                    let (library, node) = self.external.open_list()?;
-                    Some(LoadedFrom::Elsewhere {
-                        pane,
-                        library,
-                        node,
-                    })
-                }
-                // A stick's own page lists no tracks.
-                Some((_, Middle::Stick)) => None,
-                None => Some(LoadedFrom::List {
-                    source,
-                    scope: self.main.browser.scope().clone(),
-                }),
-            },
+            Pane::Browse => list(&self.browse, browsing),
+            Pane::Library => list(&self.main, source),
             Pane::Flow => flow.flow.map(|id| LoadedFrom::List {
                 source: Some(Source::Flows),
                 scope: Scope::Collection(id),
@@ -663,7 +728,9 @@ impl LibraryPane {
                 library,
                 node,
             }) => {
-                if !self.external.pane_gone(pane) && self.external.reveal(library, node, track, out)
+                let view = &mut self.main.external;
+                if !self.external.pane_gone(pane)
+                    && self.external.reveal(view, library, node, track, out)
                 {
                     *source = Some(pane);
                     self.focus(Pane::Library);
@@ -693,7 +760,12 @@ impl LibraryPane {
     /// Move the focused list's selection (the keyboard, the browse knob).
     pub fn browse(&mut self, delta: i32) {
         match self.focused_pane {
-            Pane::Library if self.external_list() => self.external.move_focus(delta),
+            Pane::Library if self.external_list(Which::Main) => {
+                self.main.external.move_focus(delta)
+            }
+            Pane::Browse if self.external_list(Which::Browse) => {
+                self.browse.external.move_focus(delta)
+            }
             Pane::Library | Pane::Flow => self.main.browser.move_focus(delta),
             Pane::Browse => self.browse.browser.move_focus(delta),
             Pane::Suggest => self.suggest.move_focus(delta),
@@ -729,23 +801,8 @@ impl LibraryPane {
                 offline: self.buckets.any().then_some(cx.core.offline),
             };
             let mut cmds: Vec<CollectionCmd> = vec![];
-            let view = match which {
-                Which::Main => &mut self.main,
-                Which::Browse => &mut self.browse,
-            };
+            let (view, ..) = self.parts(which);
             view.collections.show(ui, section, &tree, &mut cmds);
-            // Picked in the Browse pane's tree: it lists it (a Flow too, as a list;
-            // the canvas stays as it is). The rest is the app's.
-            if which == Which::Browse {
-                cmds.retain(|c| match c {
-                    CollectionCmd::Show(id) | CollectionCmd::Open(id) => {
-                        view.browser.set_scope(Scope::Collection(*id));
-                        cx.out.push(ViewCmd::FocusPane(which.pane()).into());
-                        false
-                    }
-                    _ => true,
-                });
-            }
             for (id, drive, kind) in sends.into_inner() {
                 let what = crate::ui::panels::library::external::Sending::Earshot(id);
                 self.external.send_to_stick(&drive, what, kind);
@@ -759,10 +816,7 @@ impl LibraryPane {
         }
         match source {
             Source::AllTracks => {
-                let view = match which {
-                    Which::Main => &mut self.main,
-                    Which::Browse => &mut self.browse,
-                };
+                let (view, _, buckets) = self.parts(which);
                 let table = view.tables.get_mut(TableView::Library);
                 let before = view.browser.scope().clone();
                 // More views than the pane is tall: they scroll.
@@ -775,7 +829,7 @@ impl LibraryPane {
                         ui.add_space(4.0);
                         heading(ui, cx, "Storage");
                         view.browser.storage_local(ui, &cx.core, cx.out);
-                        if let Some(scope) = self.buckets.storage(ui, &cx.core, &before) {
+                        if let Some(scope) = buckets.storage(ui, &cx.core, &before) {
                             view.browser.set_scope(scope);
                         }
                         ui.add_space(4.0);
@@ -783,16 +837,16 @@ impl LibraryPane {
                         clicked
                     })
                     .inner;
-                if which == Which::Browse {
-                    return;
-                }
                 // A folder was picked: it's what the middle lists now.
-                if *self.main.browser.scope() != before
-                    && matches!(self.main.browser.scope(), Scope::Folder(_))
+                if *view.browser.scope() != before
+                    && matches!(view.browser.scope(), Scope::Folder(_))
                 {
-                    self.external.close();
+                    view.external.close();
                 }
-                if clicked && let Some(row) = self.main.browser.nav_cursor.clone() {
+                if knob
+                    && clicked
+                    && let Some(row) = self.main.browser.nav_cursor.clone()
+                {
                     // Clicked: the knob is there.
                     self.level = Level::Tree;
                     self.tree_cursor = Some(TreeKey::All(row));
@@ -804,19 +858,21 @@ impl LibraryPane {
                     cx.send(ViewCmd::Source(None));
                     return;
                 }
-                let scope = self.main.browser.scope().clone();
-                let table = self.main.tables.get_mut(TableView::Bucket);
-                let before = self.buckets.nav_cursor.clone();
-                if let Some(picked) = self.buckets.pane(ui, id, &cx.core, &scope, table, cx.out) {
-                    self.main.browser.set_scope(picked);
-                    self.external.close();
+                let (view, _, buckets) = self.parts(which);
+                let scope = view.browser.scope().clone();
+                let table = view.tables.get_mut(TableView::Bucket);
+                let before = view.buckets.nav_cursor.clone();
+                let at = &mut view.buckets;
+                if let Some(picked) = buckets.pane(at, ui, id, &cx.core, &scope, table, cx.out) {
+                    view.browser.set_scope(picked);
+                    view.external.close();
                 }
                 // A row clicked: the knob is there.
-                if let Some((id, row)) = self
+                if let Some((id, row)) = view
                     .buckets
                     .nav_cursor
                     .clone()
-                    .filter(|c| Some(c) != before.as_ref())
+                    .filter(|c| knob && Some(c) != before.as_ref())
                 {
                     self.level = Level::Tree;
                     self.tree_cursor = Some(TreeKey::Bucket(id, row));
@@ -827,14 +883,15 @@ impl LibraryPane {
                     cx.send(ViewCmd::Source(None));
                     return;
                 }
-                let before = self.external.nav_cursor.clone();
-                self.external.pane(ui, source, &cx.core, cx.out);
+                let (view, external, _) = self.parts(which);
+                let before = view.external.nav_cursor.clone();
+                external.pane(&mut view.external, ui, source, &cx.core, cx.out);
                 // A row clicked: the knob is there.
-                if let Some(node) = self
+                if let Some(node) = view
                     .external
                     .nav_cursor
                     .clone()
-                    .filter(|n| Some(n) != before.as_ref())
+                    .filter(|n| knob && Some(n) != before.as_ref())
                 {
                     self.level = Level::Tree;
                     self.tree_cursor = Some(TreeKey::Node(node));
@@ -868,20 +925,11 @@ impl LibraryPane {
     /// while one is shown there).
     pub fn camelot(&mut self, ui: &mut Ui, cx: &mut Cx) {
         // The Browse pane's list, when it has the focus.
-        if self.focused_pane == Pane::Browse {
-            let table = self
-                .browse
-                .tables
-                .get_mut(self.browse.browser.view(&cx.core));
-            self.camelot.show(ui, &cx.core, table, cx.out);
-            return;
-        }
-        let view = match cx
-            .prefs
-            .layout()
-            .source
-            .and_then(|s| self.external.middle(s))
-        {
+        let which = match self.focused_pane {
+            Pane::Browse => Which::Browse,
+            _ => Which::Main,
+        };
+        let view = match self.elsewhere(which) {
             Some(Middle::Tracks) => TableView::External,
             Some(Middle::Stick) => {
                 ui.label(
@@ -889,9 +937,12 @@ impl LibraryPane {
                 );
                 return;
             }
-            None => self.main.browser.view(&cx.core),
+            None => self.view_mut(which).browser.view(&cx.core),
         };
-        let table = self.main.tables.get_mut(view);
+        let table = match which {
+            Which::Main => self.main.tables.get_mut(view),
+            Which::Browse => self.browse.tables.get_mut(view),
+        };
         self.camelot.show(ui, &cx.core, table, cx.out);
     }
 
@@ -914,46 +965,34 @@ impl LibraryPane {
         }
     }
 
-    /// The middle of browser `which`: its track list (in the main one, another
-    /// library's while one is picked there).
+    /// The middle of browser `which`: its track list (another library's, or a stick,
+    /// while one is picked there).
     fn middle(&mut self, ui: &mut Ui, which: Which, cx: &mut Cx) {
-        if which == Which::Browse {
-            let reference = self.camelot.reference.and_then(|r| r.key);
-            let v = &mut self.browse;
-            let table = v.tables.get_mut(v.browser.view(&cx.core));
-            v.browser.reference_key = reference;
-            if v.browser.list(ui, &cx.core, &mut self.media, table, cx.out) {
-                cx.send(ViewCmd::FocusPane(Pane::Browse));
+        let elsewhere = self.elsewhere(which);
+        let reference = self.camelot.reference.and_then(|r| r.key);
+        let v = match which {
+            Which::Main => &mut self.main,
+            Which::Browse => &mut self.browse,
+        };
+        let clicked = match elsewhere {
+            Some(Middle::Stick) => {
+                self.external
+                    .stick_view(&mut v.external, ui, &cx.core, cx.out);
+                false
             }
-            return;
-        }
-        match cx
-            .prefs
-            .layout()
-            .source
-            .and_then(|s| self.external.middle(s))
-        {
-            Some(Middle::Stick) => return self.external.stick_view(ui, &cx.core, cx.out),
             Some(Middle::Tracks) => {
-                let table = self.main.tables.get_mut(TableView::External);
-                if self
-                    .external
-                    .list(ui, &cx.core, &mut self.media, table, cx.out)
-                {
-                    cx.send(ViewCmd::FocusPane(Pane::Library));
-                }
-                return;
+                let table = v.tables.get_mut(TableView::External);
+                let (at, media) = (&mut v.external, &mut self.media);
+                self.external.list(at, ui, &cx.core, media, table, cx.out)
             }
-            None => {}
-        }
-        let table = self.main.tables.get_mut(self.main.browser.view(&cx.core));
-        self.main.browser.reference_key = self.camelot.reference.and_then(|r| r.key);
-        if self
-            .main
-            .browser
-            .list(ui, &cx.core, &mut self.media, table, cx.out)
-        {
-            cx.send(ViewCmd::FocusPane(Pane::Library));
+            None => {
+                let table = v.tables.get_mut(v.browser.view(&cx.core));
+                v.browser.reference_key = reference;
+                v.browser.list(ui, &cx.core, &mut self.media, table, cx.out)
+            }
+        };
+        if clicked {
+            cx.send(ViewCmd::FocusPane(which.pane()));
         }
     }
 
@@ -982,29 +1021,32 @@ impl LibraryPane {
 
     /// Draw browser `which`: `| stack | source | track list |`, the main one with
     /// its side panes after (`asides`). The Browse pane's is the same browser drawn
-    /// small: earshot's own sources (not other libraries, sticks or buckets' icons),
-    /// its own source and track list, and no browse knob.
+    /// small, with its own source and track list, and no browse knob.
     fn draw(&mut self, ui: &mut Ui, cx: &mut Cx, which: Which, asides: bool) {
         let main = which == Which::Main;
         let layout = cx.prefs.layout().clone();
         let mut items: Vec<StackItem<Source>> = VIEWS.into_iter().collect();
+        items.extend(self.external.stack_items(&cx.core));
+        // The buckets, before Manage (the last, which adds sources).
+        let manage = items.len() - 1;
+        items.splice(manage..manage, self.buckets.stack_items(cx.core.buckets));
+        let from = cx.out.len();
         let (source, source_share, source_region) = if main {
-            self.source = layout.source;
+            self.main.source = layout.source;
             // The import and add-to-stick windows, wherever their drop was.
             self.external.set_music(&self.main.browser.folders);
-            self.external.windows(ui.ctx(), &cx.core, cx.out);
+            self.external
+                .windows(&mut self.main.external, ui.ctx(), &cx.core, cx.out);
             self.buckets.window(ui.ctx(), cx.out);
-            items.extend(self.external.stack_items(&cx.core));
-            // The buckets, before Manage (the last, which adds sources).
-            let manage = items.len() - 1;
-            items.splice(manage..manage, self.buckets.stack_items(cx.core.buckets));
             self.navigate(&items, cx);
             (layout.source, layout.sizes.source, Region::Source)
         } else {
-            let source = layout
-                .browse_source
-                .filter(|s| VIEWS.iter().any(|v| v.id == *s));
-            (source, layout.sizes.browse_source, Region::BrowseSource)
+            self.browse.source = layout.browse_source;
+            (
+                layout.browse_source,
+                layout.sizes.browse_source,
+                Region::BrowseSource,
+            )
         };
         let width = ui.available_width();
         let stack_w = cx.theme.spacing.stack_w;
@@ -1057,6 +1099,46 @@ impl LibraryPane {
                 self.asides(t, cx, asides, width);
             }
         });
+        if !main {
+            self.keep_in_browse(from, cx);
+        }
+    }
+
+    /// What the Browse pane asked to show since `cx.out` was `from` long, it shows
+    /// itself, and the main browser stays as it is. (A Flow too, as a list; the
+    /// canvas stays as it is.) The rest is the app's.
+    fn keep_in_browse(&mut self, from: usize, cx: &mut Cx) {
+        for cmd in cx.out.split_off(from) {
+            match cmd {
+                Command::Collection(CollectionCmd::Show(id) | CollectionCmd::Open(id)) => {
+                    self.browse.browser.set_scope(Scope::Collection(id));
+                    cx.send(ViewCmd::FocusPane(Pane::Browse));
+                }
+                Command::View(ViewCmd::Source(s)) => cx.send(ViewCmd::BrowseSource(s)),
+                // Its tree's "+" (a Flow goes on the canvas; a track menu's has tracks).
+                Command::Collection(c @ CollectionCmd::CreateFolder { .. }) => {
+                    cx.send(Command::NewInBrowse(c))
+                }
+                Command::Collection(CollectionCmd::Create {
+                    kind,
+                    parent,
+                    tracks,
+                    query,
+                }) if tracks.is_empty() && kind != CollectionKind::Flow => {
+                    cx.send(Command::NewInBrowse(CollectionCmd::Create {
+                        kind,
+                        parent,
+                        tracks,
+                        query,
+                    }))
+                }
+                other => cx.out.push(other),
+            }
+        }
+        // The knob's highlight is the main browser's: a row clicked here has none.
+        self.browse.browser.nav_cursor = None;
+        self.browse.external.nav_cursor = None;
+        self.browse.buckets.nav_cursor = None;
     }
 
     /// The right icon stack and the pane it has open, in row `t` (`width` wide).

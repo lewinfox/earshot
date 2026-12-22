@@ -22,7 +22,7 @@ use super::panels::deck::{DeckInfo, PendingLoad};
 use super::panels::flow::FlowUi;
 use super::panels::library::browser::Scope;
 use super::panels::library::tracks::take_wanted_art;
-use super::panels::library::{Level, LibraryPane, LoadedFrom, Nav, drag};
+use super::panels::library::{Level, LibraryPane, LoadedFrom, Nav, Which, drag};
 use super::panels::status::{AnalysisSummary, Meter, StatusLine, TopBar};
 use super::panels::{CoreView, Cx, EngineFrame, Panel, PreviewState};
 use super::prefs::{self, UiPrefs};
@@ -178,7 +178,7 @@ pub struct EarshotApp {
     /// Deck and audio settings, as saved in the Store.
     settings: Settings,
     /// A collection just made, to rename once the Store's list has it.
-    pending_rename: Option<CollectionId>,
+    pending_rename: Option<(Which, CollectionId)>,
     keymap: Keymap,
     /// The user's keymap file, and whether the keymap in use came from it.
     keymap_path: std::path::PathBuf,
@@ -1428,6 +1428,7 @@ impl EarshotApp {
             Command::Stems(c) => self.stems.run(c),
             Command::Trim(c) => self.trim_cmd(c),
             Command::Collection(c) => self.collection_cmd(c),
+            Command::NewInBrowse(c) => self.collection_cmd_in(c, Which::Browse),
             Command::Flow(c) => self.flow_cmd(c),
             Command::Edit(c) => self.edit_cmd(c),
             Command::Undo => self.undo(),
@@ -1478,6 +1479,21 @@ impl EarshotApp {
             format!("audio stopped for {ms} ms; restarted it"),
             Some(now + Duration::from_secs(30)),
         ));
+    }
+
+    /// A bucket's icon picked in browser `which`: its tracks are what the list shows.
+    fn list_bucket(&mut self, picked: Option<crate::core::view::Source>, which: Which) {
+        if let Some(crate::core::view::Source::Bucket(id)) = picked
+            && let Some(url) = self
+                .sources
+                .iter()
+                .find(|b| b.id == id)
+                .and_then(|b| b.bucket_url())
+        {
+            let view = self.panels.library.view_mut(which);
+            view.browser.set_scope(Scope::Folder(url));
+            view.external.close();
+        }
     }
 
     /// What's on screen: the mode, the layout, focus, windows and zoom.
@@ -1614,21 +1630,13 @@ impl EarshotApp {
             ViewCmd::Source(s) => {
                 self.prefs.layout_mut().source = s;
                 self.panels.library.level = Level::Sources;
-                // A bucket's icon: its tracks are what the list shows.
-                if let Some(crate::core::view::Source::Bucket(id)) = s
-                    && let Some(url) = self
-                        .sources
-                        .iter()
-                        .find(|b| b.id == id)
-                        .and_then(|b| b.bucket_url())
-                {
-                    let lib = &mut self.panels.library;
-                    lib.main.browser.set_scope(Scope::Folder(url));
-                    lib.external.close();
-                }
+                self.list_bucket(s, Which::Main);
             }
             ViewCmd::Aside(a) => self.prefs.layout_mut().aside = a,
-            ViewCmd::BrowseSource(s) => self.prefs.layout_mut().browse_source = s,
+            ViewCmd::BrowseSource(s) => {
+                self.prefs.layout_mut().browse_source = s;
+                self.list_bucket(s, Which::Browse);
+            }
             ViewCmd::CuesPane(open) => self.prefs.layout_mut().cues = open,
             ViewCmd::Tool(t) => self.prefs.layout_mut().tool = t,
             ViewCmd::ToggleModal(m) => {

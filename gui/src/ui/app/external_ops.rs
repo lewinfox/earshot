@@ -441,7 +441,7 @@ impl EarshotApp {
             }
             e => e,
         };
-        self.panels.library.external.event(e);
+        self.panels.library.external_event(e);
     }
 
     /// A library's tracks become usable like earshot's: each one earshot has (the same

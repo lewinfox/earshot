@@ -62,9 +62,15 @@ struct Report {
     shown_in: Option<(i64, Section)>,
 }
 
-/// What the list's rows were worked out for: the index, the library and node shown,
-/// the sort and the filters.
-type RowsKey = (u64, SourceId, Option<NodePath>, Sort, Result<Expr, String>);
+/// What the list's rows were worked out for: the index and the libraries' tracks,
+/// the library and node shown, the sort and the filters.
+type RowsKey = (
+    (u64, u64),
+    SourceId,
+    Option<NodePath>,
+    Sort,
+    Result<Expr, String>,
+);
 
 /// The import window, open.
 struct Dialog {
@@ -79,13 +85,93 @@ struct Dialog {
 /// folder in it (`None`: its All tracks).
 pub type NodeKey = (SourceId, Option<NodePath>);
 
-#[derive(Default)]
-pub struct ExternalUi {
+/// What one browser shows of the other libraries: its trees' open folders, and its
+/// list with its selection. The libraries themselves ([`ExternalUi`]) are shared by
+/// both browsers.
+pub struct ExtView {
+    /// Its track table's id, unique on screen (there are two browsers).
+    table_id: &'static str,
     /// The browse knob's highlight in a library's tree, and whether it just moved.
     pub nav_cursor: Option<NodeKey>,
     pub nav_scroll: bool,
     /// The folders open in the trees.
     open_nodes: std::collections::HashSet<(SourceId, NodePath)>,
+    /// What the middle lists: a library, and a node in it (`None`: all its tracks).
+    open: Option<(SourceId, Option<NodePath>)>,
+    /// The list's rows, and what they were worked out for.
+    rows: Option<(RowsKey, Vec<TrackId>)>,
+    sel: Selection,
+    /// A track to select and scroll to once the list has it ([`ExternalUi::reveal`]).
+    reveal: Option<TrackId>,
+    /// The row to scroll to on the next frame (the knob moved).
+    scroll_to: Option<usize>,
+    /// Focus the first track once the list has rows ([`Self::focus_top`]).
+    want_top: bool,
+    /// The stick view: which stick, and where in its files.
+    stick: sticks::StickView,
+}
+
+impl ExtView {
+    /// `table_id`: its track table's, unique on screen.
+    pub fn new(table_id: &'static str) -> ExtView {
+        ExtView {
+            table_id,
+            nav_cursor: None,
+            nav_scroll: false,
+            open_nodes: Default::default(),
+            open: None,
+            rows: None,
+            sel: Selection::default(),
+            reveal: None,
+            scroll_to: None,
+            want_top: false,
+            stick: Default::default(),
+        }
+    }
+
+    /// Open or close a folder in a library's tree.
+    pub fn set_node_open(&mut self, id: SourceId, path: NodePath, open: bool) {
+        if open {
+            self.open_nodes.insert((id, path));
+        } else {
+            self.open_nodes.remove(&(id, path));
+        }
+    }
+
+    /// Stop listing a library's tracks in the middle (a folder was picked).
+    pub fn close(&mut self) {
+        self.open = None;
+        self.stick.open = None;
+    }
+
+    /// The list's focused track: what "load selected" loads from it.
+    pub fn focused(&self) -> Option<TrackId> {
+        self.sel.focused()
+    }
+
+    /// Move the list's focus (the keyboard, the browse knob).
+    pub fn move_focus(&mut self, delta: i32) {
+        let rows = self
+            .rows
+            .as_ref()
+            .map(|(_, r)| r.clone())
+            .unwrap_or_default();
+        self.scroll_to = self.sel.move_focus(delta, &rows);
+    }
+
+    /// Put the focus on the list's first track, once it has one.
+    pub fn focus_top(&mut self) {
+        self.want_top = true;
+    }
+
+    /// What the list shows: a library, and a node in it (`None`: all its tracks).
+    pub fn open_list(&self) -> Option<(SourceId, Option<NodePath>)> {
+        self.open.clone()
+    }
+}
+
+#[derive(Default)]
+pub struct ExternalUi {
     /// Every source, as the Store has them (the libraries are drawn from these).
     sources: Vec<Source>,
     /// Looked in each program's usual place yet: only when the user asks
@@ -95,8 +181,6 @@ pub struct ExternalUi {
     find_error: Option<String>,
     /// Each library's read.
     status: HashMap<SourceId, Status>,
-    /// What the middle lists: a library, and a node in it (`None`: all its tracks).
-    open: Option<(SourceId, Option<NodePath>)>,
     dialog: Option<Dialog>,
     /// An import running, and what it's doing.
     importing: Option<(SourceId, String)>,
@@ -104,16 +188,9 @@ pub struct ExternalUi {
     report: Option<Report>,
     /// Its tracks earshot can play, by library: their id there → ours.
     ids: HashMap<SourceId, HashMap<String, TrackId>>,
-    /// The list's rows, and what they were worked out for.
-    rows: Option<(RowsKey, Vec<TrackId>)>,
-    sel: Selection,
-    /// A track to select and scroll to once the list has it ([`Self::reveal`]).
-    reveal: Option<TrackId>,
-    /// The row to scroll to on the next frame (the knob moved).
-    scroll_to: Option<usize>,
-    /// Focus the first track once the list has rows ([`Self::focus_top`]).
-    want_top: bool,
-    /// The USB sticks plugged in, and the stick views' state (`sticks.rs`).
+    /// Bumped when `ids` change, so the lists' rows are worked out again.
+    ids_rev: u64,
+    /// The USB sticks plugged in, and what's being done to them (`sticks.rs`).
     drives: Vec<Drive>,
     stick: sticks::StickUi,
     /// earshot's music folders, where copies off a stick go.
@@ -137,10 +214,6 @@ impl ExternalUi {
             }
         }
         self.sources = sources;
-        let listed = |id| self.listed(id);
-        if self.open.as_ref().is_some_and(|o| !listed(o.0)) {
-            self.open = None;
-        }
     }
 
     /// The library a program's or library's pane shows (`None`: not set up, or a
@@ -159,9 +232,9 @@ impl ExternalUi {
 
     /// A library's tree top to bottom (not inside closed folders): each row, its
     /// folder, and whether it's a folder. Empty until it has been read.
-    pub fn nav_rows(&self, id: SourceId) -> Vec<(NodeKey, Option<NodeKey>, bool)> {
+    pub fn nav_rows(&self, view: &ExtView, id: SourceId) -> Vec<(NodeKey, Option<NodeKey>, bool)> {
         fn walk(
-            ui: &ExternalUi,
+            view: &ExtView,
             id: SourceId,
             nodes: &[Node],
             parent: Option<NodePath>,
@@ -176,8 +249,8 @@ impl ExternalUi {
                     parent.clone().map(|p| (id, Some(p))),
                     folder,
                 ));
-                if folder && ui.open_nodes.contains(&(id, path.clone())) {
-                    walk(ui, id, &n.children, Some(path), out);
+                if folder && view.open_nodes.contains(&(id, path.clone())) {
+                    walk(view, id, &n.children, Some(path), out);
                 }
             }
         }
@@ -185,24 +258,15 @@ impl ExternalUi {
             return vec![];
         };
         let mut out = vec![((id, None), None, false)];
-        walk(self, id, &lib.playlists, None, &mut out);
+        walk(view, id, &lib.playlists, None, &mut out);
         out
     }
 
-    /// Open or close a folder in a library's tree.
-    pub fn set_node_open(&mut self, id: SourceId, path: NodePath, open: bool) {
-        if open {
-            self.open_nodes.insert((id, path));
-        } else {
-            self.open_nodes.remove(&(id, path));
-        }
-    }
-
     /// List a library's tracks, or a node's, in the middle (as clicking it does).
-    pub fn open_node(&mut self, key: &NodeKey, out: &mut Vec<Command>) {
+    pub fn open_node(&mut self, view: &mut ExtView, key: &NodeKey, out: &mut Vec<Command>) {
         if let Some(source) = self.source(key.0).cloned() {
-            self.show(&source, key.1.clone(), out);
-            self.nav_cursor = Some(key.clone());
+            self.show(view, &source, key.1.clone(), out);
+            view.nav_cursor = Some(key.clone());
         }
     }
 
@@ -268,11 +332,15 @@ impl ExternalUi {
     /// The sticks plugged in now.
     pub fn set_drives(&mut self, drives: Vec<Drive>) {
         self.drives = drives;
-        let listed = |id| self.listed(id);
-        if self.open.as_ref().is_some_and(|o| !listed(o.0)) {
-            self.open = None;
-        }
         self.stick.drives_changed(&self.drives);
+    }
+
+    /// The sources or the sticks changed: `view` stops showing what's gone.
+    pub fn prune(&self, view: &mut ExtView) {
+        if view.open.as_ref().is_some_and(|o| !self.listed(o.0)) {
+            view.open = None;
+        }
+        view.stick.drives_changed(&self.drives);
     }
 
     /// earshot's music folders.
@@ -363,12 +431,19 @@ impl ExternalUi {
         }
     }
 
-    /// The windows the pane opens: importing, and adding to a stick.
-    pub fn windows(&mut self, ctx: &egui::Context, v: &CoreView, out: &mut Vec<Command>) {
+    /// The windows the pane opens: importing, and adding to a stick. `view`: the main
+    /// browser's, which shows a stick again once it's formatted.
+    pub fn windows(
+        &mut self,
+        view: &mut ExtView,
+        ctx: &egui::Context,
+        v: &CoreView,
+        out: &mut Vec<Command>,
+    ) {
         self.import_window(ctx, out);
         self.confirm_window(ctx, out);
         self.to_stick_window(ctx, v, out);
-        self.format_window(ctx, v, out);
+        self.format_window(view, ctx, v, out);
     }
 
     /// What an import is doing, or how the last one went, in a box: where its
@@ -413,17 +488,17 @@ impl ExternalUi {
         });
     }
 
-    /// Stop listing a library's tracks in the middle (a folder was picked).
-    pub fn close(&mut self) {
-        self.open = None;
-        self.stick.open = None;
-    }
-
     /// A library's pane body: its name (click for all its tracks; drag it, or
     /// right-click it) and its playlists, read when first shown.
-    fn library(&mut self, ui: &mut Ui, source: &Source, out: &mut Vec<Command>) {
+    fn library(
+        &mut self,
+        view: &mut ExtView,
+        ui: &mut Ui,
+        source: &Source,
+        out: &mut Vec<Command>,
+    ) {
         self.read_once(source, out);
-        let selected = self.open == Some((source.id, None));
+        let selected = view.open == Some((source.id, None));
         let count = match self.status.get(&source.id) {
             Some(Status::Ready(lib)) => format!(" ({})", lib.tracks.len()),
             _ => String::new(),
@@ -449,12 +524,12 @@ impl ExternalUi {
         super::outline(
             ui,
             &r,
-            self.nav_cursor == Some((source.id, None)),
-            self.nav_scroll,
+            view.nav_cursor == Some((source.id, None)),
+            view.nav_scroll,
         );
         if r.clicked() {
-            self.show(source, None, out);
-            self.nav_cursor = Some((source.id, None));
+            self.show(view, source, None, out);
+            view.nav_cursor = Some((source.id, None));
         }
         r.context_menu(|ui| {
             self.import_item(ui, source, Target::Library);
@@ -494,7 +569,7 @@ impl ExternalUi {
                     muted(ui, "No playlists");
                 }
                 for (i, n) in lib.playlists.iter().enumerate() {
-                    self.node(ui, source, n, vec![i], out);
+                    self.node(view, ui, source, n, vec![i], out);
                 }
             }
         }
@@ -502,6 +577,7 @@ impl ExternalUi {
 
     fn node(
         &mut self,
+        view: &mut ExtView,
         ui: &mut Ui,
         source: &Source,
         n: &Node,
@@ -511,37 +587,38 @@ impl ExternalUi {
         if n.kind != NodeKind::Folder || n.children.is_empty() {
             ui.horizontal(|ui| {
                 ui.add_space(ui.spacing().indent);
-                self.node_label(ui, source, n, &path, out);
+                self.node_label(view, ui, source, n, &path, out);
             });
             return;
         }
         let id = ui.make_persistent_id(("external", source.id, &path));
         let mut state =
             egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, false);
-        state.set_open(self.open_nodes.contains(&(source.id, path.clone())));
-        let header = state.show_header(ui, |ui| self.node_label(ui, source, n, &path, out));
+        state.set_open(view.open_nodes.contains(&(source.id, path.clone())));
+        let header = state.show_header(ui, |ui| self.node_label(view, ui, source, n, &path, out));
         header.body(|ui| {
             for (i, c) in n.children.iter().enumerate() {
                 let mut p = path.clone();
                 p.push(i);
-                self.node(ui, source, c, p, out);
+                self.node(view, ui, source, c, p, out);
             }
         });
         // Its arrow clicked: keep what it says.
         if let Some(s) = egui::collapsing_header::CollapsingState::load(ui.ctx(), id) {
-            self.set_node_open(source.id, path.clone(), s.is_open());
+            view.set_node_open(source.id, path.clone(), s.is_open());
         }
     }
 
     fn node_label(
         &mut self,
+        view: &mut ExtView,
         ui: &mut Ui,
         source: &Source,
         n: &Node,
         path: &NodePath,
         out: &mut Vec<Command>,
     ) {
-        let selected = self.open == Some((source.id, Some(path.clone())));
+        let selected = view.open == Some((source.id, Some(path.clone())));
         let icon = match n.kind {
             NodeKind::Folder => "📁",
             NodeKind::Playlist => "☰",
@@ -558,12 +635,12 @@ impl ExternalUi {
         super::outline(
             ui,
             &r,
-            self.nav_cursor == Some((source.id, Some(path.clone()))),
-            self.nav_scroll,
+            view.nav_cursor == Some((source.id, Some(path.clone()))),
+            view.nav_scroll,
         );
         if r.clicked() {
-            self.show(source, Some(path.clone()), out);
-            self.nav_cursor = Some((source.id, Some(path.clone())));
+            self.show(view, source, Some(path.clone()), out);
+            view.nav_cursor = Some((source.id, Some(path.clone())));
         }
         r.context_menu(|ui| {
             self.import_item(ui, source, Target::Node(path.clone()));
@@ -631,35 +708,11 @@ impl ExternalUi {
         ExternalCmd::Read(source.clone())
     }
 
-    /// The list's focused track: what "load selected" loads from it.
-    pub fn focused(&self) -> Option<TrackId> {
-        self.sel.focused()
-    }
-
-    /// Move the list's focus (the keyboard, the browse knob).
-    pub fn move_focus(&mut self, delta: i32) {
-        let rows = self
-            .rows
-            .as_ref()
-            .map(|(_, r)| r.clone())
-            .unwrap_or_default();
-        self.scroll_to = self.sel.move_focus(delta, &rows);
-    }
-
-    /// Put the focus on the list's first track, once it has one.
-    pub fn focus_top(&mut self) {
-        self.want_top = true;
-    }
-
-    /// What the list shows: a library, and a node in it (`None`: all its tracks).
-    pub fn open_list(&self) -> Option<(SourceId, Option<NodePath>)> {
-        self.open.clone()
-    }
-
     /// List library `id`'s `node` again and select `track` there. False if the
     /// library isn't listed any more (its stick unplugged, say).
     pub fn reveal(
         &mut self,
+        view: &mut ExtView,
         id: SourceId,
         node: Option<NodePath>,
         track: TrackId,
@@ -668,28 +721,35 @@ impl ExternalUi {
         let Some(source) = self.source(id).cloned().filter(|_| self.listed(id)) else {
             return false;
         };
-        self.show(&source, node, out);
-        self.reveal = Some(track);
+        self.show(view, &source, node, out);
+        view.reveal = Some(track);
         true
     }
 
-    fn show(&mut self, source: &Source, node: Option<NodePath>, out: &mut Vec<Command>) {
+    fn show(
+        &mut self,
+        view: &mut ExtView,
+        source: &Source,
+        node: Option<NodePath>,
+        out: &mut Vec<Command>,
+    ) {
         self.read_once(source, out);
-        self.open = Some((source.id, node));
-        self.stick.open = None;
+        view.open = Some((source.id, node));
+        view.stick.open = None;
     }
 
     /// The middle: the picked library's or node's tracks. True when a row was
     /// clicked (the list takes focus).
     pub fn list(
         &mut self,
+        view: &mut ExtView,
         ui: &mut Ui,
         v: &CoreView,
         media: &mut Media,
         table: &mut TableState,
         out: &mut Vec<Command>,
     ) -> bool {
-        let Some((id, node)) = self.open.clone() else {
+        let Some((id, node)) = view.open.clone() else {
             return false;
         };
         let Some(source) = self.source(id).cloned() else {
@@ -775,8 +835,14 @@ impl ExternalUi {
         // The rows: its tracks earshot can play (ours, or outside ones), sorted and
         // filtered as the table says; worked out again when any of that changes.
         let (sort, filter) = (table.sort(), table.filter());
-        let key = (v.lib.rev(), id, node.clone(), sort.clone(), filter.clone());
-        if self.rows.as_ref().is_none_or(|(k, _)| *k != key) {
+        let key = (
+            (v.lib.rev(), self.ids_rev),
+            id,
+            node.clone(),
+            sort.clone(),
+            filter.clone(),
+        );
+        if view.rows.as_ref().is_none_or(|(k, _)| *k != key) {
             let within: Vec<TrackId> = tracks
                 .iter()
                 .filter_map(|t| ids.and_then(|m| m.get(&t.id)).copied())
@@ -786,39 +852,39 @@ impl ExternalUi {
                 sort: sort.clone(),
             };
             let rows = v.lib.query(&q, v.collections, Some(&within));
-            self.sel.retain(&rows);
-            self.rows = Some((key, rows));
+            view.sel.retain(&rows);
+            view.rows = Some((key, rows));
         }
-        let rows = self
+        let rows = view
             .rows
             .as_ref()
             .map(|(_, r)| r.clone())
             .unwrap_or_default();
         // A track to show: select it and scroll there, clearing filters that hide it.
-        let mut scroll_to = self.scroll_to.take();
-        if self.want_top && !rows.is_empty() {
-            self.want_top = false;
-            self.sel = Selection::default();
-            scroll_to = self.sel.move_focus(0, &rows);
+        let mut scroll_to = view.scroll_to.take();
+        if view.want_top && !rows.is_empty() {
+            view.want_top = false;
+            view.sel = Selection::default();
+            scroll_to = view.sel.move_focus(0, &rows);
         }
-        if let Some(t) = self.reveal {
+        if let Some(t) = view.reveal {
             if let Some(i) = rows.iter().position(|&r| r == t) {
-                self.sel.select_only(t);
+                view.sel.select_only(t);
                 scroll_to = Some(i);
-                self.reveal = None;
+                view.reveal = None;
             } else if table.has_filters() {
                 table.filters.clear();
                 ui.ctx().request_repaint();
             } else {
-                self.reveal = None; // not in that list any more
+                view.reveal = None; // not in that list any more
             }
         }
         TrackTable {
-            id: "external",
+            id: view.table_id,
             rows: &rows,
             state: table,
             available: TableView::External.available(),
-            sel: &mut self.sel,
+            sel: &mut view.sel,
             origin: Origin::Library,
             menu: MenuAt::default(),
             row_height: 26.0,
@@ -894,7 +960,7 @@ impl ExternalUi {
     /// track with the same file, or an outside one).
     pub fn set_ids(&mut self, source: SourceId, ids: HashMap<String, TrackId>) {
         self.ids.insert(source, ids);
-        self.rows = None;
+        self.ids_rev += 1;
     }
 
     fn import_button(&mut self, ui: &mut Ui, source: &Source, target: Target) {

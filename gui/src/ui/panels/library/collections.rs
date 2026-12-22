@@ -2,7 +2,8 @@
 //! folders and sub-folders you can make, rename, move (drag one onto a folder, or
 //! onto the heading for the top level) and delete. Each kind has its own icon; a
 //! Flow that is one chain of cards gets a list, one that branches a fork. Click one
-//! to list its tracks; drop tracks on a crate, playlist or Flow to add them.
+//! to list its tracks; drop tracks on a crate, playlist or Flow to add them. Tracks
+//! held over a playlist or crate list it, and over a closed folder open it.
 
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -17,6 +18,7 @@ use crate::core::drives::Drive;
 use crate::core::export::TargetKind;
 use crate::ui::panels::library::external::send_menu;
 use crate::ui::theme::THEME;
+use crate::ui::widgets::spring;
 
 #[derive(Default)]
 pub struct CollectionsUi {
@@ -184,12 +186,20 @@ impl CollectionsUi {
                 if let Some(s) = egui::collapsing_header::CollapsingState::load(ui.ctx(), id) {
                     self.set_open(c.id, s.is_open());
                 }
+                let closed = self.closed.contains(&c.id);
+                if held_over(ui, &header.response, c.id, closed) {
+                    self.set_open(c.id, true);
+                }
             } else {
                 let r = ui.horizontal(|ui| {
                     ui.add_space(ui.spacing().indent - 14.0);
                     icon(ui, c);
                     self.label(ui, c, cx, out);
                 });
+                let lists = matches!(c.kind, CollectionKind::Playlist | CollectionKind::Crate);
+                if held_over(ui, &r.response, c.id, lists && cx.open != Some(c.id)) {
+                    out.push(CollectionCmd::Show(c.id));
+                }
                 drop_target(ui, &r.response, Some(c), cx, out);
             }
         }
@@ -445,6 +455,18 @@ fn move_menu(ui: &mut Ui, c: &Collection, cs: &Collections, out: &mut Vec<Collec
             }
         }
     });
+}
+
+/// Tracks have been held over row `r` (collection `id`'s) long enough to open it, if
+/// it `opens`.
+fn held_over(ui: &Ui, r: &egui::Response, id: CollectionId, opens: bool) -> bool {
+    let over = opens
+        && ui.rect_contains_pointer(r.rect)
+        && matches!(
+            drag::payload(ui.ctx()).as_deref(),
+            Some(DragPayload::Tracks { .. })
+        );
+    spring(ui, ui.id().with(("tree-spring", id)), over)
 }
 
 /// Highlight while something that fits is dragged over `r`. A collection dropped

@@ -52,6 +52,9 @@ pub enum Command {
     Library(LibraryCmd),
     /// Crates, playlists, smart playlists, Flows and their folders.
     Collection(CollectionCmd),
+    /// A new playlist, crate or folder, from the Browse pane's tree: shown and named
+    /// there, not in the main browser.
+    NewInBrowse(CollectionCmd),
     /// The Flow on the canvas.
     Flow(FlowCmd),
     /// Other DJ programs' libraries: find, read, import. Run by the UI, like `Library`.
@@ -501,6 +504,16 @@ impl Command {
                 }
                 .into()
             }
+            Command::Collection(CollectionCmd::Insert {
+                playlist,
+                tracks,
+                at,
+            }) => CollectionCmd::Insert {
+                playlist,
+                tracks: map(tracks),
+                at,
+            }
+            .into(),
             Command::Collection(CollectionCmd::SavePlaylist { name, tracks }) => {
                 CollectionCmd::SavePlaylist {
                     name,

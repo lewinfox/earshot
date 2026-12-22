@@ -37,6 +37,28 @@ struct Dialog {
     error: Option<String>,
 }
 
+/// What one browser shows of the buckets' panes. The buckets themselves
+/// ([`BucketsUi`]) are shared by both browsers.
+#[derive(Default)]
+pub struct BucketView {
+    /// The branches and folders open in each bucket's pane.
+    open: HashSet<(SourceId, BucketRow)>,
+    /// The row the browse knob is on, and whether it just moved (the pane brings it
+    /// into view). A row clicked is the knob's too.
+    pub nav_cursor: Option<(SourceId, BucketRow)>,
+    pub nav_scroll: bool,
+}
+
+impl BucketView {
+    /// Open or close a branch of a bucket's pane.
+    pub fn set_open(&mut self, id: SourceId, row: BucketRow, open: bool) {
+        match open {
+            true => self.open.insert((id, row)),
+            false => self.open.remove(&(id, row)),
+        };
+    }
+}
+
 #[derive(Default)]
 pub struct BucketsUi {
     /// The bucket sources, by name.
@@ -51,15 +73,9 @@ pub struct BucketsUi {
     tree: HashMap<SourceId, (u64, std::rc::Rc<Vec<String>>)>,
     /// How many tracks each bucket and folder shown in the Storage tree has.
     counts: FolderCounts,
-    /// The artists and genres of the bucket whose pane is open, as of a library
-    /// revision ([`BucketsUi::facets`]).
-    facets: Option<(SourceId, u64, Rc<Facets>)>,
-    /// The branches and folders open in each bucket's pane.
-    open: HashSet<(SourceId, BucketRow)>,
-    /// The row the browse knob is on, and whether it just moved (the pane brings it
-    /// into view). A row clicked is the knob's too.
-    pub nav_cursor: Option<(SourceId, BucketRow)>,
-    pub nav_scroll: bool,
+    /// The artists and genres of each bucket whose pane has been open, as of a
+    /// library revision ([`BucketsUi::facets`]).
+    facets: HashMap<SourceId, (u64, Rc<Facets>)>,
 }
 
 /// A row of a bucket's pane, for the browse knob. The branches (Artists, Genres,
@@ -382,8 +398,10 @@ impl BucketsUi {
     /// A bucket's own pane: what it is, how much of it is downloaded, what can be
     /// done to it, and its folders (picking one narrows the list to it). Returns
     /// the scope picked, if one was.
+    #[allow(clippy::too_many_arguments)]
     pub fn pane(
         &mut self,
+        view: &mut BucketView,
         ui: &mut Ui,
         id: SourceId,
         v: &CoreView,
@@ -497,10 +515,10 @@ impl BucketsUi {
                 let folders = self.folders(&s, &root, v);
                 let mut pick: Option<(BucketRow, Pick)> = None;
                 // The knob's row, and the branches open (and those clicked).
-                let cursor = self.nav_cursor.clone().filter(|c| c.0 == s.id).map(|c| c.1);
-                let scroll = self.nav_scroll;
+                let cursor = view.nav_cursor.clone().filter(|c| c.0 == s.id).map(|c| c.1);
+                let scroll = view.nav_scroll;
                 let on = |row: &BucketRow| (cursor.as_ref() == Some(row), scroll);
-                let open = |row: BucketRow| self.open.contains(&(s.id, row));
+                let open = |row: BucketRow| view.open.contains(&(s.id, row));
                 let mut toggled: Vec<BucketRow> = vec![];
                 let r = ui.selectable_label(whole && !by_value, format!("All tracks  ({all})"));
                 let (here, _) = on(&BucketRow::All);
@@ -553,7 +571,7 @@ impl BucketsUi {
                     let clicked = std::cell::RefCell::new(vec![]);
                     let nav = FolderNav {
                         id: s.id,
-                        open: &self.open,
+                        open: &view.open,
                         cursor: cursor.as_ref(),
                         scroll,
                         toggled: &clicked,
@@ -587,14 +605,14 @@ impl BucketsUi {
                 }
                 for row in toggled {
                     let key = (s.id, row);
-                    if !self.open.remove(&key) {
-                        self.open.insert(key);
+                    if !view.open.remove(&key) {
+                        view.open.insert(key);
                     }
                 }
                 // A row clicked shows what it lists, and the knob is there.
                 if let Some((row, p)) = pick {
                     picked = Some(apply(p, &root, table));
-                    self.nav_cursor = Some((s.id, row));
+                    view.nav_cursor = Some((s.id, row));
                 }
             });
         picked
@@ -603,11 +621,15 @@ impl BucketsUi {
     /// A bucket's pane's rows for the browse knob, top to bottom: each with the
     /// branch it's in, and whether it's a branch itself (it opens onto its rows).
     /// As the pane last drew them: none before it has.
-    pub fn nav_rows(&self, id: SourceId) -> Vec<(BucketRow, Option<BucketRow>, bool)> {
-        let Some((_, _, facets)) = self.facets.as_ref().filter(|f| f.0 == id) else {
+    pub fn nav_rows(
+        &self,
+        view: &BucketView,
+        id: SourceId,
+    ) -> Vec<(BucketRow, Option<BucketRow>, bool)> {
+        let Some((_, facets)) = self.facets.get(&id) else {
             return vec![];
         };
-        let open = |row: &BucketRow| self.open.contains(&(id, row.clone()));
+        let open = |row: &BucketRow| view.open.contains(&(id, row.clone()));
         let mut rows = vec![(BucketRow::All, None, false)];
         let branches = [
             (
@@ -667,24 +689,16 @@ impl BucketsUi {
         Some(apply(pick, &root, table))
     }
 
-    /// Open or close a branch of a bucket's pane.
-    pub fn set_open(&mut self, id: SourceId, row: BucketRow, open: bool) {
-        match open {
-            true => self.open.insert((id, row)),
-            false => self.open.remove(&(id, row)),
-        };
-    }
-
     /// The bucket's [`Facets`]: worked out again only when the library changes.
     fn facets(&mut self, s: &Source, root: &str, v: &CoreView) -> Rc<Facets> {
         let rev = v.lib.rev();
-        if let Some((id, at, f)) = &self.facets
-            && (*id, *at) == (s.id, rev)
+        if let Some((at, f)) = self.facets.get(&s.id)
+            && *at == rev
         {
             return f.clone();
         }
         let f = Rc::new(facets(v.lib.tracks().iter().filter(|t| t.in_folder(root))));
-        self.facets = Some((s.id, rev, f.clone()));
+        self.facets.insert(s.id, (rev, f.clone()));
         f
     }
 

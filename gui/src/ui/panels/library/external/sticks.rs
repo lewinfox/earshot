@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 
 use egui::{Rect, RichText, Stroke, Ui};
 
-use super::{Dialog, ExternalUi, Status};
+use super::{Dialog, ExtView, ExternalUi, Status};
 use crate::core::collections::CollectionId;
 use crate::core::command::{Command, ViewCmd};
 use crate::core::drives::{self, Copied, Drive, Entry};
@@ -71,8 +71,9 @@ struct FormatDialog {
     result: Option<Result<PathBuf, String>>,
 }
 
+/// What one browser shows of a stick.
 #[derive(Default)]
-pub(super) struct StickUi {
+pub(super) struct StickView {
     /// The stick the middle shows.
     pub(super) open: Option<PathBuf>,
     /// The folder its file browser is in, and what's in it.
@@ -80,6 +81,33 @@ pub(super) struct StickUi {
     listing: Option<(PathBuf, io::Result<Vec<Entry>>)>,
     /// Files and folders ticked, to copy.
     ticked: BTreeSet<PathBuf>,
+    /// Its ticked files are being copied: they're unticked once that's done.
+    copying: bool,
+}
+
+impl StickView {
+    pub(super) fn drives_changed(&mut self, drives: &[Drive]) {
+        let there = |p: &PathBuf| drives.iter().any(|d| &d.path == p);
+        if self.open.as_ref().is_some_and(|p| !there(p)) {
+            self.open = None;
+            self.listing = None;
+            self.ticked.clear();
+        }
+    }
+
+    pub(super) fn open(&mut self, d: &Drive) {
+        if self.open.as_ref() != Some(&d.path) {
+            self.open = Some(d.path.clone());
+            self.dir = d.path.clone();
+            self.listing = None;
+            self.ticked.clear();
+        }
+    }
+}
+
+/// What's being done to the sticks, whichever browser asked.
+#[derive(Default)]
+pub(super) struct StickUi {
     /// The music folder copies go into.
     copy_to: String,
     copying: Option<String>,
@@ -99,11 +127,6 @@ pub(super) struct StickUi {
 impl StickUi {
     pub(super) fn drives_changed(&mut self, drives: &[Drive]) {
         let there = |p: &PathBuf| drives.iter().any(|d| &d.path == p);
-        if self.open.as_ref().is_some_and(|p| !there(p)) {
-            self.open = None;
-            self.listing = None;
-            self.ticked.clear();
-        }
         if self.ejecting.as_ref().is_some_and(|p| !there(p)) {
             self.ejecting = None;
         }
@@ -114,7 +137,6 @@ impl StickUi {
             ExternalEvent::CopyProgress(m) => self.copying = Some(m),
             ExternalEvent::Copied(r) => {
                 self.copying = None;
-                self.ticked.clear();
                 self.copy_report = Some(r);
             }
             ExternalEvent::Formatted {
@@ -149,18 +171,16 @@ impl StickUi {
             _ => {}
         }
     }
-
-    pub(super) fn open(&mut self, d: &Drive) {
-        if self.open.as_ref() != Some(&d.path) {
-            self.open = Some(d.path.clone());
-            self.dir = d.path.clone();
-            self.listing = None;
-            self.ticked.clear();
-        }
-    }
 }
 
 impl ExternalUi {
+    /// A copy off a stick finished: the browser that asked for it unticks its files.
+    pub fn copied(view: &mut ExtView) {
+        if std::mem::take(&mut view.stick.copying) {
+            view.stick.ticked.clear();
+        }
+    }
+
     /// The libraries on a stick, as sources.
     pub(super) fn stick_libraries(&self, d: &Drive) -> Vec<Source> {
         self.sources
@@ -310,8 +330,14 @@ impl ExternalUi {
     // ---- the middle ---------------------------------------------------------------
 
     /// The stick picked: what it is, its libraries and its files.
-    pub fn stick_view(&mut self, ui: &mut Ui, v: &CoreView, out: &mut Vec<Command>) {
-        let Some(d) = self
+    pub fn stick_view(
+        &mut self,
+        view: &mut ExtView,
+        ui: &mut Ui,
+        v: &CoreView,
+        out: &mut Vec<Command>,
+    ) {
+        let Some(d) = view
             .stick
             .open
             .as_ref()
@@ -363,7 +389,7 @@ impl ExternalUi {
                 };
                 muted(ui, info);
                 if ui.add(Button::secondary("Show tracks")).clicked() {
-                    self.show(s, None, out);
+                    self.show(view, s, None, out);
                 }
                 if ui
                     .add_enabled(self.importing.is_none(), Button::secondary("Import all…"))
@@ -410,33 +436,33 @@ impl ExternalUi {
         }
         self.status_box(ui, out);
         ui.separator();
-        self.files(ui, &d, out);
+        self.files(view, ui, &d, out);
     }
 
     /// The stick's files: a folder at a time, ticked to copy into earshot.
-    fn files(&mut self, ui: &mut Ui, d: &Drive, out: &mut Vec<Command>) {
-        let st = &mut self.stick;
-        if st.listing.as_ref().is_none_or(|(at, _)| at != &st.dir) {
-            st.listing = Some((st.dir.clone(), drives::read_dir(&st.dir)));
+    fn files(&mut self, view: &mut ExtView, ui: &mut Ui, d: &Drive, out: &mut Vec<Command>) {
+        let (st, at) = (&mut self.stick, &mut view.stick);
+        if at.listing.as_ref().is_none_or(|(dir, _)| dir != &at.dir) {
+            at.listing = Some((at.dir.clone(), drives::read_dir(&at.dir)));
         }
         // Where we are: the stick, then each folder down, each a button back up.
         ui.horizontal_wrapped(|ui| {
-            let mut at = d.path.clone();
+            let mut up = d.path.clone();
             if ui.small_button(&d.label).clicked() {
-                st.dir = d.path.clone();
+                at.dir = d.path.clone();
             }
-            if let Ok(rel) = st.dir.clone().strip_prefix(&d.path) {
+            if let Ok(rel) = at.dir.clone().strip_prefix(&d.path) {
                 for c in rel.components() {
-                    at.push(c);
+                    up.push(c);
                     ui.label("›");
                     if ui.small_button(c.as_os_str().to_string_lossy()).clicked() {
-                        st.dir = at.clone();
+                        at.dir = up.clone();
                     }
                 }
             }
         });
         ui.horizontal(|ui| {
-            let n = st.ticked.len();
+            let n = at.ticked.len();
             if !self.music.contains(&st.copy_to) {
                 st.copy_to = self.music.first().cloned().unwrap_or_default();
             }
@@ -455,10 +481,11 @@ impl ExternalUi {
                 .clicked()
             {
                 st.copying = Some(String::new());
+                at.copying = true;
                 st.copy_report = None;
                 out.push(
                     ExternalCmd::CopyIn {
-                        files: st.ticked.iter().cloned().collect(),
+                        files: at.ticked.iter().cloned().collect(),
                         drive: d.clone(),
                         to: PathBuf::from(&st.copy_to),
                     }
@@ -491,7 +518,7 @@ impl ExternalUi {
             }
             None => {}
         }
-        let entries = match &st.listing {
+        let entries = match &at.listing {
             Some((_, Ok(e))) => e.clone(),
             Some((_, Err(e))) => {
                 ui.add(Note::danger(e.to_string()));
@@ -508,21 +535,21 @@ impl ExternalUi {
                 }
                 for e in &entries {
                     ui.horizontal(|ui| {
-                        let mut on = st.ticked.contains(&e.path);
+                        let mut on = at.ticked.contains(&e.path);
                         let enabled = e.dir || e.audio;
                         if ui
                             .add_enabled(enabled, egui::Checkbox::without_text(&mut on))
                             .changed()
                         {
                             if on {
-                                st.ticked.insert(e.path.clone());
+                                at.ticked.insert(e.path.clone());
                             } else {
-                                st.ticked.remove(&e.path);
+                                at.ticked.remove(&e.path);
                             }
                         }
                         if e.dir {
                             if ui.link(format!("📁 {}", e.name)).clicked() {
-                                st.dir = e.path.clone();
+                                at.dir = e.path.clone();
                             }
                         } else {
                             let text = RichText::new(&e.name);
@@ -739,6 +766,7 @@ impl ExternalUi {
     /// formatting, then says how it went.
     pub(super) fn format_window(
         &mut self,
+        view: &mut ExtView,
         ctx: &egui::Context,
         v: &CoreView,
         out: &mut Vec<Command>,
@@ -748,8 +776,8 @@ impl ExternalUi {
             && let Some(d) = self.drives.iter().find(|d| &d.path == at).cloned()
         {
             self.stick.reopen = None;
-            self.stick.open(&d);
-            self.open = None;
+            view.stick.open(&d);
+            view.open = None;
             out.push(ViewCmd::Source(Some(Pane::Stick(d.id()))).into());
         }
         let Some(f) = &mut self.stick.format else {

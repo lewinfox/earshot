@@ -1879,6 +1879,293 @@ fn the_browse_pane_is_a_second_library() {
     );
 }
 
+/// Hold what's being dragged at `pos` until `ok` (or fail after a couple of seconds).
+fn hold_until(h: &mut H, pos: Pos2, ok: impl Fn(&EarshotApp) -> bool) {
+    for _ in 0..200 {
+        h.hover_at(pos);
+        h.step();
+        if ok(h.state()) {
+            h.step();
+            h.step();
+            return;
+        }
+    }
+    panic!("nothing opened under the drag");
+}
+
+/// One library: a dragged track held over an icon opens that source, over a closed
+/// folder opens it, and over a playlist lists it, to drop into. It stays there after.
+#[test]
+fn a_held_drag_opens_sources_folders_and_playlists() {
+    use crate::ui::panels::library::browser::Scope;
+    let mut h = start("drag-spring");
+    let ids = ids(&h);
+    h.state_mut().dispatch(ViewCmd::Aside(None).into());
+    let folder = make(&mut h, CollectionKind::Folder, "Box", vec![]);
+    let inner = make(&mut h, CollectionKind::Playlist, "Inner", vec![ids[1]]);
+    h.state_mut()
+        .dispatch(CollectionCmd::Move(inner, Some(folder)).into());
+    settle_until(&mut h, |a| {
+        a.collections.get(inner).unwrap().parent == Some(folder)
+    });
+    h.state_mut()
+        .panels
+        .library
+        .main
+        .collections
+        .set_open(folder, false);
+    h.state_mut()
+        .dispatch(ViewCmd::Source(Some(Source::AllTracks)).into());
+    steps(&mut h, 4);
+
+    let from = at(&h, &title(&h, ids[0])).center();
+    let icon = at(&h, "Playlists and smart playlists").center();
+    h.hover_at(from);
+    h.step();
+    h.drag_at(from);
+    h.step();
+    h.hover_at(from + egui::vec2(-20.0, 0.0));
+    h.step();
+    h.hover_at(icon);
+    h.step();
+    h.step();
+    render(&mut h, "drag-spring-icon");
+    assert_eq!(h.state().prefs.layout().source, Some(Source::AllTracks));
+    hold_until(&mut h, icon, |a| {
+        a.prefs.layout().source == Some(Source::Playlists)
+    });
+    assert!(h.query_by_label("Inner").is_none(), "its folder is closed");
+    let pos = at(&h, "Box").center();
+    hold_until(&mut h, pos, |a| {
+        let l = &a.panels.library.main.collections;
+        l.visible(&a.collections, Section::Playlists).len() == 2
+    });
+    // (Let it unfold.)
+    for _ in 0..30 {
+        h.step();
+    }
+    assert_eq!(
+        *h.state().panels.library.main.browser.scope(),
+        Scope::All,
+        "the list is as it was"
+    );
+    let pos = at(&h, "Inner").center();
+    hold_until(&mut h, pos, |a| {
+        *a.panels.library.main.browser.scope() == Scope::Collection(inner)
+    });
+    assert_eq!(
+        h.state().collections.get(inner).unwrap().tracks,
+        vec![ids[1]],
+        "nothing dropped yet"
+    );
+    let list = h.state().panels.library.main.browser.strip.unwrap().rect;
+    let to = Pos2::new(list.center().x, list.bottom() + 120.0);
+    h.hover_at(to);
+    h.step();
+    h.step();
+    render(&mut h, "drag-spring-list");
+    h.drop_at(to);
+    h.step();
+    settle_until(&mut h, |a| {
+        a.collections.get(inner).unwrap().tracks == vec![ids[1], ids[0]]
+    });
+    assert_eq!(
+        *h.state().panels.library.main.browser.scope(),
+        Scope::Collection(inner)
+    );
+    // The list's columns are its own, not the ones dragged from.
+    use crate::ui::panels::library::table::TableView;
+    assert!(
+        h.state().panels.library.main.tables.0[&TableView::Playlist]
+            .sized
+            .is_empty()
+    );
+}
+
+/// Two libraries: the Browse pane has every source, with its own list of another
+/// library; tracks go either way, and a crate held over opens in its own pane.
+#[test]
+fn both_libraries_have_every_source_and_tracks_drag_both_ways() {
+    use crate::core::external::{ExtLibrary, ExtTrack, Node, NodeKind};
+    use crate::core::sources::SourceKind;
+    use crate::core::view::Aside;
+    use crate::ui::panels::library::browser::Scope;
+    let mut h = start("two-libraries");
+    let ids = ids(&h);
+    let dir = scratch_dir("two-libraries-files");
+    std::fs::create_dir_all(&dir).unwrap();
+    let theirs = dir.join("theirs.wav");
+    std::fs::copy(&h.state().index.get(ids[0]).unwrap().path, &theirs).unwrap();
+    let track = ExtTrack {
+        id: "1".into(),
+        location: theirs.to_string_lossy().into(),
+        file: Some(theirs.clone()),
+        stream: false,
+        stream_ids: Default::default(),
+        title: "Only in Mixxx".into(),
+        artist: String::new(),
+        album: String::new(),
+        genre: String::new(),
+        comment: String::new(),
+        bpm: None,
+        key: None,
+        rating: 0,
+        colour: None,
+        duration_s: None,
+        cues: vec![],
+        grid: vec![],
+    };
+    let set = Node {
+        name: "Mixxx set".into(),
+        kind: NodeKind::Playlist,
+        children: vec![],
+        tracks: vec!["1".into()],
+    };
+    h.state_mut().dispatch(ViewCmd::Aside(None).into());
+    let id = mixxx_showing(
+        &mut h,
+        "two-libraries-mixxx",
+        ExtLibrary::for_test(vec![track], vec![set]),
+    );
+    let gig = make(&mut h, CollectionKind::Playlist, "Gig", ids[1..3].to_vec());
+    let bin = make(&mut h, CollectionKind::Crate, "Bin", vec![]);
+
+    // The main one on the playlist; Mixxx in Browse, opened by its own icon.
+    h.state_mut()
+        .dispatch(ViewCmd::Source(Some(Source::Playlists)).into());
+    h.state_mut().dispatch(CollectionCmd::Show(gig).into());
+    h.state_mut()
+        .dispatch(ViewCmd::Aside(Some(Aside::Browse)).into());
+    steps(&mut h, 4);
+    let right = |h: &H, label: &str| {
+        h.get_all_by_label(label)
+            .map(|n| n.rect())
+            .max_by(|a, b| a.left().total_cmp(&b.left()))
+            .unwrap()
+    };
+    let press = |h: &mut H, pos: Pos2| {
+        h.hover_at(pos);
+        h.step();
+        h.drag_at(pos);
+        h.step();
+        h.drop_at(pos);
+        steps(h, 3);
+    };
+    let manage = "Add a source: a music folder, a bucket, another library";
+    assert_eq!(h.get_all_by_label(manage).count(), 2, "in both stacks");
+    let icon = right(&h, "Mixxx: Mixxx").center();
+    press(&mut h, icon);
+    let mixxx = Some(Source::Program(SourceKind::Mixxx));
+    assert_eq!(h.state().prefs.layout().browse_source, mixxx);
+    assert_eq!(h.state().prefs.layout().source, Some(Source::Playlists));
+    let node = right(&h, "☰ Mixxx set").center();
+    press(&mut h, node);
+    let l = &h.state().panels.library;
+    assert_eq!(l.browse.external.open_list(), Some((id, Some(vec![0]))));
+    assert_eq!(
+        l.main.external.open_list(),
+        Some((id, None)),
+        "its own list, as it was"
+    );
+    render(&mut h, "two-libraries");
+
+    // Its track dropped between the playlist's two: imported first, then put there.
+    let row = at(&h, &title(&h, ids[2]));
+    let from = right(&h, "Only in Mixxx").center();
+    drag(
+        &mut h,
+        from,
+        Pos2::new(row.center().x, row.top() + 2.0),
+        |_| {},
+    );
+    steps(&mut h, 2);
+    h.get_by_label("Import").click();
+    settle_until(&mut h, |a| {
+        let t = &a.collections.get(gig).unwrap().tracks;
+        t.len() == 3 && t[0] == ids[1] && t[2] == ids[2] && t[1] > 0
+    });
+
+    // The other way: held over Browse's Crates icon, then its crate, then dropped in
+    // its list. The main one stays on its playlist.
+    let from = at(&h, &title(&h, ids[1])).center();
+    let icon = right(&h, "Crates").center();
+    h.hover_at(from);
+    h.step();
+    h.drag_at(from);
+    h.step();
+    h.hover_at(from + egui::vec2(20.0, 0.0));
+    h.step();
+    hold_until(&mut h, icon, |a| {
+        a.prefs.layout().browse_source == Some(Source::Crates)
+    });
+    let pos = right(&h, "Bin").center();
+    hold_until(&mut h, pos, |a| {
+        *a.panels.library.browse.browser.scope() == Scope::Collection(bin)
+    });
+    let list = h.state().panels.library.browse.browser.strip.unwrap().rect;
+    let to = Pos2::new(list.center().x, list.bottom() + 80.0);
+    h.hover_at(to);
+    h.step();
+    render(&mut h, "two-libraries-drop");
+    h.drop_at(to);
+    h.step();
+    settle_until(&mut h, |a| {
+        a.collections.get(bin).unwrap().tracks == vec![ids[1]]
+    });
+    assert_eq!(h.state().prefs.layout().source, Some(Source::Playlists));
+    assert_eq!(
+        *h.state().panels.library.main.browser.scope(),
+        Scope::Collection(gig)
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The Browse pane's "+" makes a crate that opens there, named in its own tree; once
+/// it's deleted, the pane is back on All tracks. The main browser stays as it was.
+#[test]
+fn a_crate_made_in_the_browse_pane_opens_there() {
+    use crate::core::view::Aside;
+    use crate::ui::panels::library::browser::Scope;
+    let mut h = start("browse-new");
+    h.state_mut()
+        .dispatch(ViewCmd::Source(Some(Source::AllTracks)).into());
+    h.state_mut()
+        .dispatch(ViewCmd::Aside(Some(Aside::Browse)).into());
+    h.state_mut()
+        .dispatch(ViewCmd::BrowseSource(Some(Source::Crates)).into());
+    steps(&mut h, 4);
+    // (The tree's "+", the lowest: the decks have some too.)
+    h.get_all_by_label("+")
+        .max_by(|a, b| a.rect().top().total_cmp(&b.rect().top()))
+        .unwrap()
+        .click();
+    steps(&mut h, 3);
+    h.get_by_label("New crate").click();
+    settle_until(&mut h, |a| a.collections.children(None).len() == 1);
+    steps(&mut h, 3);
+    render(&mut h, "browse-new");
+    let id = h.state().collections.children(None)[0].id;
+    let scopes = |h: &H| {
+        let l = &h.state().panels.library;
+        (
+            l.main.browser.scope().clone(),
+            l.browse.browser.scope().clone(),
+        )
+    };
+    assert_eq!(scopes(&h), (Scope::All, Scope::Collection(id)));
+    assert_eq!(h.state().prefs.layout().source, Some(Source::AllTracks));
+    assert_eq!(h.state().panels.library.focused_pane, Pane::Browse);
+    // Its name is being edited, in the tree that's showing.
+    h.event(egui::Event::Text("Mine".into()));
+    h.step();
+    h.key_press(egui::Key::Enter);
+    settle_until(&mut h, |a| a.collections.get(id).unwrap().name == "Mine");
+
+    h.state_mut().dispatch(CollectionCmd::Delete(id).into());
+    settle_until(&mut h, |a| a.collections.get(id).is_none());
+    assert_eq!(scopes(&h), (Scope::All, Scope::All));
+}
+
 /// Folders in a section: made, nested and their contents listed; a playlist can't
 /// go in a crate folder.
 #[test]
@@ -3040,12 +3327,15 @@ fn library_tracks_in_the_table() {
         nav(&mut h, ViewCmd::Browse(1));
         assert_eq!(cursor(&h), Some(TreeKey::Node((source.id, Some(vec![0])))));
         assert_eq!(
-            h.state().panels.library.external.open_list(),
+            h.state().panels.library.main.external.open_list(),
             Some((source.id, Some(vec![0])))
         );
         // Into the playlist: on its (one) track, which is what "load" loads.
         nav(&mut h, ViewCmd::PaneStep(1));
-        assert_eq!(h.state().panels.library.external.focused(), Some(outside));
+        assert_eq!(
+            h.state().panels.library.main.external.focused(),
+            Some(outside)
+        );
         let flow = &h.state().panels.flow;
         assert_eq!(h.state().panels.library.focused_track(flow), Some(outside));
         nav(&mut h, ViewCmd::PaneStep(-1));
@@ -3075,7 +3365,7 @@ fn library_tracks_in_the_table() {
     h.state_mut().dispatch(ViewCmd::ShowInLibrary(deck).into());
     settle_until(&mut h, |a| {
         a.prefs.layout().source == Some(mixxx)
-            && a.panels.library.external.focused() == Some(outside)
+            && a.panels.library.main.external.focused() == Some(outside)
     });
 
     // Into a playlist: it asks, then imports it and the playlist has earshot's track.
