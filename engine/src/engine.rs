@@ -1098,8 +1098,6 @@ pub struct Renderer {
     master_chain: MasterChain,
     /// Each channel after its fader and crossfader, where the effect units go.
     post: [Vec<f32>; MAX_DECKS],
-    /// Each deck's fader gain (with the crossfader), frame by frame, this block.
-    fader_gain: [Vec<f32>; MAX_DECKS],
     /// The headphone cue bus (before the head mix).
     cue: Vec<f32>,
     /// FX CUE: each unit's effect on its target, for the headphones.
@@ -1224,7 +1222,6 @@ impl Renderer {
             sampler: Sampler::new(sr),
             master_chain: MasterChain::new(sr),
             post: std::array::from_fn(|_| vec![0.0; MAX_BLOCK * 2]),
-            fader_gain: std::array::from_fn(|_| vec![0.0; MAX_BLOCK]),
             cue: vec![0.0; MAX_BLOCK * 2],
             fx_cue: std::array::from_fn(|_| vec![0.0; MAX_BLOCK * 2]),
             fx_phones: vec![0.0; MAX_BLOCK * 2],
@@ -1462,22 +1459,12 @@ impl Renderer {
             }
         }
 
-        // Channel chains: gain, EQ, filter, then the deck's pad effect. Meters read
-        // here, before the faders.
+        // Channel chains: gain, EQ, filter. Their peaks, for the meters (read before
+        // the faders, unless a pad effect is sounding: below).
         let secs = n as f64 / sr;
+        let mut peaks = [0f32; MAX_DECKS];
         for d in slots(live) {
-            let mut peak = self.channels[d].process(&mut self.deck_buf[d][..n * 2]);
-            if let Some(slot) = &mut self.pad_fx[d] {
-                let clock = deck_clock(&self.decks[d], &mut self.pad_spb[d], sr);
-                let busy = slot.busy();
-                let buf = &mut self.deck_buf[d][..n * 2];
-                slot.process(buf, &clock);
-                if busy {
-                    peak = buf.iter().fold(0.0, |m, s| m.max(s.abs()));
-                }
-            }
-            let ch = &mut self.channels[d];
-            ch.vu = meter(ch.vu, peak, secs);
+            peaks[d] = self.channels[d].process(&mut self.deck_buf[d][..n * 2]);
         }
 
         // Faders, crossfader and the cue bus. Prepare's player skips all three.
@@ -1503,7 +1490,6 @@ impl Renderer {
         for d in slots(live) {
             let (ch, buf) = (&mut self.channels[d], &self.deck_buf[d][..n * 2]);
             let post = &mut self.post[d][..n * 2];
-            let gains = &mut self.fader_gain[d];
             let to_cue = ch.pfl && !fx_cued[d];
             for f in 0..n {
                 let v = ch.fader.next(k) as f32;
@@ -1515,7 +1501,6 @@ impl Renderer {
                         XfSide::Right => xf[1],
                         XfSide::Thru => 1.0,
                     };
-                gains[f] = g;
                 for c in 0..2 {
                     let s = buf[2 * f + c];
                     post[2 * f + c] = s * g;
@@ -1526,9 +1511,27 @@ impl Renderer {
             }
         }
 
+        // The decks' pad effects, after the fader, so an echo or reverb rings on once
+        // the fader is down (the headphone cue, before the fader, is without them).
+        // While one sounds, the meter shows what it makes.
+        for d in slots(live) {
+            if let Some(slot) = &mut self.pad_fx[d] {
+                let clock = deck_clock(&self.decks[d], &mut self.pad_spb[d], sr);
+                let busy = slot.busy();
+                let post = &mut self.post[d][..n * 2];
+                slot.process(post, &clock);
+                if busy {
+                    peaks[d] = post.iter().fold(0.0, |m, s| m.max(s.abs()));
+                }
+            }
+            let ch = &mut self.channels[d];
+            ch.vu = meter(ch.vu, peaks[d], secs);
+        }
+
         // Effect units on channels, after the fader so an echo rings on after it. With
-        // FX CUE the effect runs on the channel before its fader, for the headphones,
-        // and the mix (if the unit's on) has that through the fader.
+        // FX CUE and the unit off, it runs on the channel before its fader, for the
+        // headphones alone (a preview); on, it runs after the fader as ever, and the
+        // headphones hear what the mix has.
         let clocks: [Option<BeatClock>; FX_UNITS] = std::array::from_fn(|u| self.fx_clock(u, n));
         let phones = &mut self.fx_phones[..n * 2];
         phones.fill(0.0);
@@ -1541,18 +1544,18 @@ impl Renderer {
             if d >= live {
                 continue;
             }
-            if s.cue {
+            if s.cue && !s.enabled {
                 let wet = &mut self.fx_cue[u][..n * 2];
                 wet.copy_from_slice(&self.deck_buf[d][..n * 2]);
                 self.fx[u].process(wet, clock);
                 for (i, w) in wet.iter().enumerate() {
                     phones[i] += 0.8 * w;
                 }
-                if s.enabled {
-                    let post = &mut self.post[d][..n * 2];
-                    for (i, p) in post.iter_mut().enumerate() {
-                        *p = wet[i] * self.fader_gain[d][i / 2];
-                    }
+            } else if s.cue {
+                let post = &mut self.post[d][..n * 2];
+                self.fx[u].process(post, clock);
+                for (i, w) in post.iter().enumerate() {
+                    phones[i] += 0.8 * w;
                 }
             } else {
                 self.fx[u].process(&mut self.post[d][..n * 2], clock);
@@ -2566,10 +2569,10 @@ mod tests {
         );
     }
 
-    /// A pad echo rings on after the pad is let go, even with the deck stopped. The
-    /// slot is before the fader: the fader takes the tail down with it.
+    /// A pad echo rings on after the pad is let go, even with the deck stopped, and
+    /// after the fader comes down: the slot is after the fader (an echo out).
     #[test]
-    fn a_pad_echo_rings_out_before_the_fader() {
+    fn a_pad_echo_rings_out_after_the_fader() {
         use crate::pad_fx::{PadFx, PadFxKind};
         let mut rig = fx_rig("echo");
         rig.deck(0, DeckCmd::PadFx(Some(PadFx::new(PadFxKind::Echo, 0.5))));
@@ -2580,11 +2583,29 @@ mod tests {
         assert!(peak(&record(&mut rig, 0.3)) > 0.05, "the tail");
         rig.channel(0, ChannelParam::Volume, 0.0);
         rig.run(0.05);
-        assert!(peak(&record(&mut rig, 0.2)) < 1e-4, "the fader is after it");
+        assert!(
+            peak(&record(&mut rig, 0.2)) > 0.02,
+            "the fader is before it"
+        );
         // Given long enough the tail is over; a deck that isn't live takes no pad.
         rig.run(12.0);
         assert!(!rig.r.pad_fx[0].as_ref().unwrap().busy());
         assert!(rig.r.pad_fx.iter().filter(|s| s.is_some()).count() == rig.r.live);
+    }
+
+    /// An effect cued to the headphones and on rings on after the fader too, in the
+    /// mix and the headphones alike.
+    #[test]
+    fn a_cued_echo_that_is_on_rings_on_after_the_fader() {
+        use crate::fx::FxCmd;
+        let mut rig = fx_rig("echo");
+        for cmd in [FxCmd::Enabled(Set::On), FxCmd::Cue(Set::On)] {
+            rig.send(Command::Fx { unit: 0, cmd });
+        }
+        rig.run(1.0);
+        rig.channel(0, ChannelParam::Volume, 0.0);
+        rig.run(0.05);
+        assert!(peak(&record(&mut rig, 0.3)) > 0.05, "the mix has the tail");
     }
 
     /// With two decks shown, an effect goes on A, B or the master mix only, and a unit on
