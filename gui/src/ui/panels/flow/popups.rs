@@ -7,7 +7,6 @@ use super::{FlowUi, POP_W, PickStamp, Pop};
 use crate::core::collections::{GraphOp, NodeId};
 use crate::core::history::RefTrack;
 use crate::core::query;
-use crate::core::suggest::Direction;
 use crate::core::track::{Track, TrackId};
 use crate::ui::panels::CoreView;
 use crate::ui::panels::library::tracks::Media;
@@ -64,7 +63,6 @@ impl FlowUi {
             self.picks = v.history.suggest(
                 v.lib,
                 &RefTrack::of(t),
-                Direction::Hold,
                 &stamp.exclude,
                 9,
                 false,
@@ -106,7 +104,7 @@ impl FlowUi {
                             for s in row {
                                 if let Some(c) = v.lib.get(s.id) {
                                     let art = media.art(ui.ctx(), c.id);
-                                    if pick_tile(ui, w, c, art, s.total).clicked() {
+                                    if pick_tile(ui, w, c, art).clicked() {
                                         picked = Some(s.id);
                                     }
                                 }
@@ -194,14 +192,8 @@ fn search_row(ui: &mut Ui, t: &Track) -> egui::Response {
     row
 }
 
-/// A suggestion in the "+" grid: art, title, artist, chips and the match score.
-fn pick_tile(
-    ui: &mut Ui,
-    w: f32,
-    t: &Track,
-    tex: Option<egui::TextureId>,
-    score: f64,
-) -> egui::Response {
+/// A suggestion in the "+" grid: art, title, artist and chips.
+fn pick_tile(ui: &mut Ui, w: f32, t: &Track, tex: Option<egui::TextureId>) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(w, 70.0), Sense::click());
     let resp = resp
         .on_hover_text(&t.path)
@@ -242,14 +234,6 @@ fn pick_tile(
             );
         });
     });
-    chips_row(&mut ui, t, |ui| {
-        ui.label(
-            RichText::new(format!("{:.0}", score * 100.0))
-                .size(11.0)
-                .strong()
-                .color(THEME.muted),
-        )
-        .on_hover_text("Match");
-    });
+    chips_row(&mut ui, t, |_| {});
     resp
 }

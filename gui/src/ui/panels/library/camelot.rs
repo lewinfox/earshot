@@ -544,7 +544,6 @@ mod tests {
                 id: 1,
                 bpm: Some(125.0),
                 key: parse_key("8A"),
-                energy: None,
                 deck: Some(0),
                 playing: true,
             }),

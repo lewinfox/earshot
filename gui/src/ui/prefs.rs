@@ -258,9 +258,9 @@ impl UiPrefs {
     /// Bring what was saved by an older version up to date. One-off changes (to a
     /// table's columns, say) are made once, so they don't undo the user's own.
     pub fn migrate(&mut self) {
+        use crate::ui::panels::library::table::{ColumnId, TableView, def};
         if self.migrated < 1 {
             // Suggestions gained a BPM column, after the title.
-            use crate::ui::panels::library::table::{ColumnId, TableView, def};
             if let Some(t) = self.tables.0.get_mut(&TableView::Suggest)
                 && !t.columns.iter().any(|(c, _)| *c == ColumnId::Bpm)
             {
@@ -272,6 +272,12 @@ impl UiPrefs {
                 t.columns
                     .insert(at, (ColumnId::Bpm, def(ColumnId::Bpm).width));
             }
+        }
+        // The suggestions' score isn't shown any more.
+        if let Some(t) = self.tables.0.get_mut(&TableView::Suggest) {
+            t.columns.retain(|(c, _)| *c != ColumnId::Score);
+            t.sized.remove(&ColumnId::Score);
+            t.sort = t.sort.filter(|(c, _)| *c != ColumnId::Score);
         }
         self.migrated = MIGRATIONS;
         self.ui_scale = ui_scale(self.ui_scale);
@@ -425,6 +431,24 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(suggest_columns(&p), [ColumnId::Title, ColumnId::Mix]);
+    }
+
+    /// A table saved with the score's column, and sorted by it, loads without it.
+    #[test]
+    fn a_saved_score_column_is_taken_out() {
+        let mut p: UiPrefs = serde_json::from_value(serde_json::json!({
+            "migrated": 1,
+            "tables": { "Suggest": {
+                "columns": [["Title", 200.0], ["Score", 28.0], ["Mix", 64.0]],
+                "sort": ["Score", "Desc"],
+                "sized": ["Score"]
+            } }
+        }))
+        .unwrap();
+        p.migrate();
+        assert_eq!(suggest_columns(&p), [ColumnId::Title, ColumnId::Mix]);
+        let t = &p.tables.0[&TableView::Suggest];
+        assert!(t.sort.is_none() && t.sized.is_empty());
     }
 
     #[test]

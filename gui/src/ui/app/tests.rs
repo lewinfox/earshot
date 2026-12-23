@@ -3402,10 +3402,12 @@ fn library_tracks_in_the_table() {
     }
     h.get_by_label("All tracks (2)").click();
     steps(&mut h, 3);
-    h.get_by_label("Only in Mixxx");
+    // In the list, and as what Suggestions follow: nothing's loaded, so the selection.
+    assert_eq!(h.get_all_by_label("Only in Mixxx").count(), 2);
     // The one earshot has is earshot's track, under its own title.
     let title = h.state().index.get(ours).unwrap().title.clone();
-    h.get_by_label(&title);
+    // (In the list, and suggested after the other.)
+    assert_eq!(h.get_all_by_label(&title).count(), 2);
     render(&mut h, "library_tracks");
 
     let deck = h.state().prefs.decks()[0];

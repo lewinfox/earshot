@@ -17,7 +17,7 @@ use crate::core::history::{DeckNow, RefSource, RefTrack};
 use crate::core::keys::{Camelot, key_name};
 use crate::core::query::{self, Dir, Expr, Sort};
 use crate::core::selection::Selection;
-use crate::core::suggest::{Direction, Scored};
+use crate::core::suggest::Scored;
 use crate::core::track::TrackId;
 use crate::core::view::ViewCmd;
 use crate::ui::panels::CoreView;
@@ -137,22 +137,15 @@ impl SuggestUi {
             _ => {}
         }
         self.settling = None;
-        self.list = v.history.suggest(
-            v.lib,
-            &r,
-            Direction::Hold,
-            &Default::default(),
-            80,
-            true,
-            v.bpm_range,
-            keys,
-        );
+        self.list = v
+            .history
+            .suggest(v.lib, &r, &Default::default(), 80, true, v.bpm_range, keys);
         self.reference = Some(r);
         self.computed_for = Some((stamp, tempo));
     }
 
     /// The list as the table shows it: filtered by its columns, sorted by its sort
-    /// (or by score).
+    /// (or best first).
     fn rows(&self, v: &CoreView, table: &TableState) -> Vec<TrackId> {
         let filter = table.filter().unwrap_or(Expr::ALL);
         let cx = v.lib.context(v.collections);
@@ -166,12 +159,6 @@ impl SuggestUi {
             })
             .collect();
         match table.sort {
-            Some((ColumnId::Score, dir)) => {
-                rows.sort_by(|a, b| a.total.total_cmp(&b.total));
-                if dir == Dir::Desc {
-                    rows.reverse();
-                }
-            }
             Some((ColumnId::Mix, dir)) => {
                 let mix = |s: &Scored| s.mix.map_or(-1.0, |m| m.score());
                 rows.sort_by(|a, b| mix(a).total_cmp(&mix(b)));

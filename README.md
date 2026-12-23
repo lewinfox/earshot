@@ -189,9 +189,8 @@ its budget, with slow-callback and xrun counts. The footer is a MIDI monitor.
 
 - **Suggestions** (right-hand pane) follow the most recently started deck (_Auto_: with
   none playing, the one loaded last, then the selected track) at its
-  actual pitch (pitch shifts the key, since there is no keylock yet). Each row shows
-  bars for key, tempo, vibe and energy. Tracks played this session are dimmed and ranked lower. Real files have
-  no vibe yet, so suggestions rely on key, tempo and energy.
+  actual pitch (pitch shifts the key, since there is no keylock yet). They're ranked by
+  key and tempo. Tracks played this session are dimmed and ranked lower.
 - **Flow** (tab beside _Tracks_): build a set as a chain of cards. _Add track_, drag
   from the list or right-click → _Add to Flow_ places a card; the **+** on a card
   opens nine suggested next tracks, and picking one adds a
@@ -199,8 +198,8 @@ its budget, with slow-callback and xrun counts. The footer is a MIDI monitor.
   headphones; double-click or right-click loads it to a deck. Drag the background to
   pan, wheel to zoom; _Full screen_ hides the decks. The Flow is kept between runs.
 - **Energy** is a stand-in for now: loudness of the busy parts plus brightness,
-  ranked across your library. It's measured when a track is analysed or loaded;
-  tracks without it count as middling.
+  ranked across your library. It's measured when a track is analysed or loaded.
+  It's only shown: suggestions don't use it.
 - **Effects** (the FX panel beside the mixer): two units, each running _Echo_
   (repeats on the beat that fade and dull; the repeats ring on after the unit is
   switched off or the fader comes down) or _Trans_ (cuts the sound on the beat). Per

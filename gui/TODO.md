@@ -13,7 +13,7 @@ The first pass was only checked off-screen (kittest renders and frame timing).
 
 ## 2. Suggestions
 
-- [x] Scorer in `core/suggest.rs` (key 0.35, tempo 0.3, vibe 0.25, energy 0.1), half and
+- [x] Scorer in `core/suggest.rs` (key 0.35, tempo 0.3), half and
       double tempo, per-part breakdown, unit tests. Vibe is a neutral 0.5 until there
       are sound-alike embeddings.
 - [x] Reference track, picked with *Auto / A / B / Selected*: the playing deck (the
@@ -22,9 +22,9 @@ The first pass was only checked off-screen (kittest renders and frame timing).
       Deck tracks count at their actual tempo and key.
 - [x] "Played this session": counts after 30 s of play; dimmed in both lists and
       scored lower.
-- [x] Suggestions pane on the right: ranked rows with score bars
-      (hover for numbers), double-click, drag or right-click to load. Tab (or the
-      controller's browse button) switches the keyboard between library and suggestions.
+- [x] Suggestions pane on the right: ranked rows, double-click, drag or
+      right-click to load. Tab (or the controller's browse button) switches the keyboard
+      between library and suggestions.
 - [ ] Try it in a real set: are the rankings sensible?
 
 ## 3. Flow canvas

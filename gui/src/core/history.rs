@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use super::index::LibraryIndex;
 use super::keys::Camelot;
-use super::suggest::{self, Direction, Reference, Scored};
+use super::suggest::{self, Reference, Scored};
 use super::track::{Track, TrackId};
 
 /// A track counts as played once it has been playing this long.
@@ -46,7 +46,6 @@ pub struct RefTrack {
     pub bpm: Option<f64>,
     /// Effective key: shifted by the tempo fader unless the deck has keylock on.
     pub key: Option<Camelot>,
-    pub energy: Option<f32>,
     /// The deck it's on, if it came from one.
     pub deck: Option<usize>,
     pub playing: bool,
@@ -59,7 +58,6 @@ impl RefTrack {
             id: t.id,
             bpm: t.bpm,
             key: t.key,
-            energy: t.energy,
             deck: None,
             playing: false,
         }
@@ -67,7 +65,6 @@ impl RefTrack {
 
     pub fn reference<'a>(
         &self,
-        direction: Direction,
         played: &'a HashSet<TrackId>,
         exclude: &'a HashSet<TrackId>,
     ) -> Reference<'a> {
@@ -75,8 +72,6 @@ impl RefTrack {
             id: self.id,
             bpm: self.bpm,
             key: self.key,
-            energy: self.energy,
-            direction,
             played,
             exclude,
             bpm_range: suggest::BPM_RANGE,
@@ -247,7 +242,6 @@ impl History {
         &self,
         lib: &LibraryIndex,
         r: &RefTrack,
-        direction: Direction,
         exclude: &HashSet<TrackId>,
         n: usize,
         outside: bool,
@@ -256,7 +250,7 @@ impl History {
     ) -> Vec<Scored> {
         let r = Reference {
             bpm_range,
-            ..r.reference(direction, &self.played, exclude)
+            ..r.reference(&self.played, exclude)
         };
         let mut from = lib.candidates(outside);
         if !keys.is_empty() {
@@ -436,59 +430,23 @@ mod tests {
         let r = RefTrack::of(ix.get(1).unwrap());
         let ids = |v: Vec<Scored>| v.into_iter().map(|s| s.id).collect::<Vec<_>>();
         assert_eq!(
-            ids(s.suggest(
-                &ix,
-                &r,
-                Direction::Hold,
-                &HashSet::new(),
-                9,
-                false,
-                0.1,
-                &any
-            )),
+            ids(s.suggest(&ix, &r, &HashSet::new(), 9, false, 0.1, &any)),
             vec![2, 3]
         );
         s.mark_played(2);
         assert_eq!(
-            ids(s.suggest(
-                &ix,
-                &r,
-                Direction::Hold,
-                &HashSet::new(),
-                9,
-                false,
-                0.1,
-                &any
-            )),
+            ids(s.suggest(&ix, &r, &HashSet::new(), 9, false, 0.1, &any)),
             vec![3, 2]
         );
         assert_eq!(
-            ids(s.suggest(
-                &ix,
-                &r,
-                Direction::Hold,
-                &HashSet::from([3]),
-                9,
-                false,
-                0.1,
-                &any
-            )),
+            ids(s.suggest(&ix, &r, &HashSet::from([3]), 9, false, 0.1, &any)),
             vec![2]
         );
         // Only the best one in a key, though another key's track scores higher.
         let nine = BTreeSet::from([ix.get(3).unwrap().key.unwrap()]);
         let fresh = History::default();
         assert_eq!(
-            ids(fresh.suggest(
-                &ix,
-                &r,
-                Direction::Hold,
-                &HashSet::new(),
-                1,
-                false,
-                0.1,
-                &nine
-            )),
+            ids(fresh.suggest(&ix, &r, &HashSet::new(), 1, false, 0.1, &nine)),
             vec![3]
         );
     }
