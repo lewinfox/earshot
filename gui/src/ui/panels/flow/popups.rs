@@ -1,5 +1,4 @@
-//! The canvas's popups: the "+" suggestions beside a card (nine tiles, with Drop /
-//! Hold / Build), and "Add track", a library search for a starting card.
+//! The canvas's popups: the "+" suggestions beside a card (nine tiles), and "Add track", a library search for a starting card.
 
 use egui::{Align, Align2, Pos2, Rect, RichText, Sense, Stroke, Ui, UiBuilder, vec2};
 
@@ -10,10 +9,9 @@ use crate::core::history::RefTrack;
 use crate::core::query;
 use crate::core::track::{Track, TrackId};
 use crate::ui::panels::CoreView;
-use crate::ui::panels::library::suggest::directions;
 use crate::ui::panels::library::tracks::Media;
 use crate::ui::theme::THEME;
-use crate::ui::widgets::{Button, segmented};
+use crate::ui::widgets::Button;
 
 impl FlowUi {
     /// The open popup, if any.
@@ -54,7 +52,6 @@ impl FlowUi {
         let Some(t) = v.lib.get(track) else { return };
         let stamp = PickStamp {
             track,
-            direction: self.direction,
             lib: v.lib.rev(),
             history: v.history.rev(),
             exclude: self.graph.tracks(),
@@ -66,11 +63,11 @@ impl FlowUi {
             self.picks = v.history.suggest(
                 v.lib,
                 &RefTrack::of(t),
-                self.direction,
                 &stamp.exclude,
                 9,
                 false,
                 v.bpm_range,
+                &Default::default(),
             );
             self.picks_for = Some(stamp);
         }
@@ -85,9 +82,6 @@ impl FlowUi {
                 egui::Frame::popup(ui.style()).show(ui, |ui| {
                     ui.set_width(POP_W);
                     ui.horizontal(|ui| {
-                        if let Some(d) = segmented(ui, self.direction, &directions()) {
-                            self.direction = d;
-                        }
                         ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                             if ui.add(Button::subtle("Close")).clicked() {
                                 close = true;
@@ -110,7 +104,7 @@ impl FlowUi {
                             for s in row {
                                 if let Some(c) = v.lib.get(s.id) {
                                     let art = media.art(ui.ctx(), c.id);
-                                    if pick_tile(ui, w, c, art, s.total).clicked() {
+                                    if pick_tile(ui, w, c, art).clicked() {
                                         picked = Some(s.id);
                                     }
                                 }
@@ -198,14 +192,8 @@ fn search_row(ui: &mut Ui, t: &Track) -> egui::Response {
     row
 }
 
-/// A suggestion in the "+" grid: art, title, artist, chips and the match score.
-fn pick_tile(
-    ui: &mut Ui,
-    w: f32,
-    t: &Track,
-    tex: Option<egui::TextureId>,
-    score: f64,
-) -> egui::Response {
+/// A suggestion in the "+" grid: art, title, artist and chips.
+fn pick_tile(ui: &mut Ui, w: f32, t: &Track, tex: Option<egui::TextureId>) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(w, 70.0), Sense::click());
     let resp = resp
         .on_hover_text(&t.path)
@@ -246,14 +234,6 @@ fn pick_tile(
             );
         });
     });
-    chips_row(&mut ui, t, |ui| {
-        ui.label(
-            RichText::new(format!("{:.0}", score * 100.0))
-                .size(11.0)
-                .strong()
-                .color(THEME.muted),
-        )
-        .on_hover_text("Match");
-    });
+    chips_row(&mut ui, t, |_| {});
     resp
 }

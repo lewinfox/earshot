@@ -559,6 +559,9 @@ pub struct MidiMsg {
     pub at: std::time::Instant,
     /// The command it ran, if it's mapped.
     pub did: Option<Control>,
+    /// A button pressed (not let go): the value it ran `did` with. For the pad that
+    /// does the same on screen to flash.
+    pub pressed: Option<f64>,
 }
 
 /// Keeps the input connections open, and the lights going; dropping it puts the
@@ -1127,6 +1130,8 @@ struct Translated {
     command: Option<Command>,
     /// A knob or fader's value, for soft takeover.
     knob: Option<f64>,
+    /// A button pressed: its value.
+    pressed: Option<f64>,
 }
 
 /// The control a message runs, and the command it makes (if that value does
@@ -1156,6 +1161,7 @@ fn translate_on(bytes: &[u8], learned: &Learned, port: usize, route: &Route) -> 
             control: route.layers.layered(l.control),
             command: None,
             knob: None,
+            pressed: None,
         })
     };
     let value = match l.input {
@@ -1194,6 +1200,7 @@ fn translate_on(bytes: &[u8], learned: &Learned, port: usize, route: &Route) -> 
             control,
             command: Some(cmd),
             knob: None,
+            pressed: None,
         });
     }
     let knob = matches!(l.input, Input::Msb | Input::Lsb | Input::Cc) && takes_over(control);
@@ -1202,6 +1209,7 @@ fn translate_on(bytes: &[u8], learned: &Learned, port: usize, route: &Route) -> 
         control,
         command: control.command(value),
         knob: knob.then_some(value),
+        pressed: (button == Some(true)).then_some(value),
     })
 }
 
@@ -1235,12 +1243,14 @@ fn on_message(
         bytes: bytes.to_vec(),
         at: now,
         did: found.as_ref().map(|t| t.control),
+        pressed: found.as_ref().and_then(|t| t.pressed),
     }));
     let Some(Translated {
         mapped,
         control,
         command: Some(cmd),
         knob,
+        ..
     }) = found
     else {
         return;

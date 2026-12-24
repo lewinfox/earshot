@@ -211,7 +211,7 @@ impl LibraryIndex {
     }
 
     /// Every track, as the suggestion scorer sees it; with `outside`, other
-    /// libraries' too (scored on BPM and key: they have no energy).
+    /// libraries' too.
     pub fn candidates(&self, outside: bool) -> Vec<Candidate> {
         let more = outside.then(|| self.outside.values()).into_iter().flatten();
         self.tracks
@@ -223,7 +223,6 @@ impl LibraryIndex {
                 id: t.id,
                 bpm: t.bpm,
                 key: t.key,
-                energy: t.energy,
             })
             .collect()
     }

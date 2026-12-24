@@ -52,6 +52,9 @@ pub enum Command {
     Library(LibraryCmd),
     /// Crates, playlists, smart playlists, Flows and their folders.
     Collection(CollectionCmd),
+    /// A new playlist, crate or folder, from the Browse pane's tree: shown and named
+    /// there, not in the main browser.
+    NewInBrowse(CollectionCmd),
     /// The Flow on the canvas.
     Flow(FlowCmd),
     /// Other DJ programs' libraries: find, read, import. Run by the UI, like `Library`.
@@ -228,6 +231,13 @@ pub enum AppCmd {
     CopyKeymap,
     /// Close a message in the bottom bar.
     DismissNotice(u64),
+    /// Start recording the set (the master) to a WAV file, or stop and finish it.
+    ToggleRecording,
+    /// Where recordings go; `None`: the default, `~/Music/earshot_recordings`
+    /// (`~/earshot_recordings` without a Music folder), and save it.
+    RecordingsFolder(Option<std::path::PathBuf>),
+    /// Ask for a folder for recordings (answered with `RecordingsFolder`).
+    PickRecordingsFolder,
 }
 
 impl From<(DeckId, EngineCmd)> for Command {
@@ -389,7 +399,7 @@ pub fn dispatch(player: &Player, store: &Store, cmd: Command) -> Result<Option<C
                 // Snapped to the beat: the playhead goes there too, so what you hear
                 // next starts from the cue.
                 Some(g) => {
-                    let at = g.quantize(d.position).max(-LEAD_IN);
+                    let at = g.nearest_beat(d.position).max(-LEAD_IN);
                     inner.send(engine(EngineCmd::SetCue(Some(at))))?;
                     inner.send(engine(EngineCmd::Seek(at)))?;
                 }
@@ -494,6 +504,16 @@ impl Command {
                 }
                 .into()
             }
+            Command::Collection(CollectionCmd::Insert {
+                playlist,
+                tracks,
+                at,
+            }) => CollectionCmd::Insert {
+                playlist,
+                tracks: map(tracks),
+                at,
+            }
+            .into(),
             Command::Collection(CollectionCmd::SavePlaylist { name, tracks }) => {
                 CollectionCmd::SavePlaylist {
                     name,

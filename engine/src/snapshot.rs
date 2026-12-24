@@ -301,6 +301,11 @@ pub struct Stats {
     pub tap_channels: AtomicU64,
     /// Blocks the tap had no room for (whoever reads it fell behind).
     pub tap_dropped: AtomicU64,
+    /// Copy the master bus into the master tap ([`crate::Engine::take_master_tap`]):
+    /// a recording is running.
+    pub recording: AtomicBool,
+    /// Frames of the master the master tap had no room for (the recorder fell behind).
+    pub record_dropped: AtomicU64,
 }
 
 impl Stats {

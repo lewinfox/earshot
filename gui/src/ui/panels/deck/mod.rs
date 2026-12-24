@@ -22,6 +22,7 @@ use egui::{Align, Color32, FontId, Layout, Rect, RichText, Sense, Stroke, Stroke
 mod controller_pads;
 mod cue_pane;
 mod design;
+pub mod flash;
 mod grid_editor;
 mod loops;
 mod pads;

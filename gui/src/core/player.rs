@@ -866,7 +866,7 @@ pub fn file_key(p: &Path) -> Option<outside::FileKey> {
 /// line. The playhead starts here too.
 pub fn initial_cue(grid: Option<&Beatgrid>, first_beat: Option<f64>) -> Option<f64> {
     let (grid, first_beat) = (grid?, first_beat?);
-    let at = grid.quantize(first_beat);
+    let at = grid.nearest_beat(first_beat);
     // The nearest line can be one before the start of the file.
     Some(if at >= 0.0 {
         at
@@ -1443,7 +1443,7 @@ mod tests {
         assert!((grid.mean_bpm() - 126.0).abs() < 0.02);
         // On the real beats, not the tag's.
         for &t in &truth.times()[4..40] {
-            assert!((grid.quantize(t) - t).abs() < 0.01, "{t}");
+            assert!((grid.nearest_beat(t) - t).abs() < 0.01, "{t}");
         }
 
         // No beat to find: the tag's placeholder.

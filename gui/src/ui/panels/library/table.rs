@@ -61,7 +61,8 @@ pub enum ColumnId {
     LastPlayed,
     /// Suggestions: the tempo change needed.
     Change,
-    /// Suggestions: the score, 0-100.
+    /// Was the suggestions' score. Not shown any more, only kept so that saved tables
+    /// with it still load (`UiPrefs::migrate` takes it out).
     Score,
     /// Suggestions: the Camelot move from the reference's key (`core::suggest::Move`).
     /// Was a bar per part of the score, saved as "Parts".
@@ -74,7 +75,7 @@ pub struct Cell<'a> {
     pub t: &'a Track,
     pub v: CoreView<'a>,
     pub media: &'a mut Media,
-    /// The row's suggestion score, in the suggestions.
+    /// How the row compares with the reference, in the suggestions.
     pub score: Option<&'a Scored>,
     /// The row's place in the list.
     pub row: usize,
@@ -136,7 +137,7 @@ const fn col(
 }
 
 /// Every column, in the columns menu's order.
-pub const COLUMNS: [ColumnDef; 23] = [
+pub const COLUMNS: [ColumnDef; 22] = [
     col(
         ColumnId::Index,
         "#",
@@ -358,21 +359,6 @@ pub const COLUMNS: [ColumnDef; 23] = [
         true,
         change_cell,
     ),
-    col(ColumnId::Score, "", "Score", None, 28.0, true, |ui, c| {
-        if let Some(s) = c.score {
-            // What it's made of, on hover: each part's score.
-            let parts: Vec<String> = s
-                .parts
-                .iter()
-                .map(|p| match p.score {
-                    Some(v) => format!("{} {:.0}%", p.name, v * 100.0),
-                    None => format!("{} unknown", p.name),
-                })
-                .collect();
-            ui.label(RichText::new(format!("{:.0}", s.total * 100.0)).strong())
-                .on_hover_text(parts.join("\n"));
-        }
-    }),
     col(ColumnId::Mix, "Mix", "Mix", None, 64.0, true, mix_cell),
 ];
 
@@ -471,8 +457,8 @@ pub const LIBRARY_COLUMNS: [ColumnId; 20] = [
     ColumnId::LastPlayed,
 ];
 
-/// The suggestions' columns: the library's and the score's.
-pub const SUGGEST_COLUMNS: [ColumnId; 22] = [
+/// The suggestions' columns: the library's, the tempo change and the mix.
+pub const SUGGEST_COLUMNS: [ColumnId; 21] = [
     ColumnId::Status,
     ColumnId::Download,
     ColumnId::Wave,
@@ -493,7 +479,6 @@ pub const SUGGEST_COLUMNS: [ColumnId; 22] = [
     ColumnId::Plays,
     ColumnId::LastPlayed,
     ColumnId::Change,
-    ColumnId::Score,
     ColumnId::Mix,
 ];
 
@@ -536,7 +521,7 @@ impl TableView {
     pub fn default_state(self) -> TableState {
         use ColumnId::*;
         let ids: &[ColumnId] = match self {
-            TableView::Suggest => &[Title, Bpm, Change, Key, Mix, Score],
+            TableView::Suggest => &[Title, Bpm, Change, Key, Mix],
             TableView::Playlist | TableView::Flow | TableView::History => {
                 &[Index, Status, Wave, Title, Artist, Bpm, Key, Time]
             }
@@ -567,7 +552,7 @@ pub enum Filter {
     /// Any of these colours (`None`: no colour).
     Colour(BTreeSet<Option<u32>>),
     /// Any of these values, whole (as a bucket pane's Artist and Genre lists pick
-    /// them); a genre matches one of a track's several.
+    /// them); a genre or artist matches one of a track's several.
     Values(BTreeSet<String>),
     /// Any of these keys (as the Camelot wheel picks them).
     Keys(BTreeSet<Camelot>),
@@ -899,7 +884,7 @@ pub struct TrackTable<'a> {
     pub reorder: bool,
     /// Tracks from elsewhere can be dropped on it (a crate, playlist or Flow).
     pub takes_drops: bool,
-    /// Suggestion scores by track, for the score columns.
+    /// Suggestions by track, for the tempo change and mix columns.
     pub scores: Option<&'a HashMap<TrackId, Scored>>,
     pub scroll_to: Option<usize>,
     /// Highlight the selected rows (the suggestions only do while focused).
@@ -982,8 +967,10 @@ impl TrackTable<'_> {
         // So is which columns are sized by hand, for what the table is to egui
         // (below): the first drag of a column makes it one, and a table that became
         // another one halfway would lose the drag.
+        // (Not while tracks are dragged: the list under them can become another one,
+        // with columns of its own.)
         let keep = ui.id().with((id, "filled"));
-        let dragging = ui.input(|i| i.pointer.primary_down());
+        let dragging = ui.input(|i| i.pointer.primary_down()) && drag::payload(ui.ctx()).is_none();
         type Kept = (Vec<(ColumnId, f32)>, BTreeSet<ColumnId>);
         let (shown, sized): Kept = match ui.data(|d| d.get_temp::<Kept>(keep)) {
             Some(old) if dragging => old,
@@ -1143,7 +1130,6 @@ impl TrackTable<'_> {
             res.changed = true;
         }
         // Widths as dragged (not as a new table first lays itself out).
-        let dragging = ui.input(|i| i.pointer.primary_down());
         for (c, w) in widths.into_iter().filter(|_| dragging) {
             // Dragged: its width moved from what it was given.
             let given = shown.iter().find(|e| e.0 == c).map_or(w, |e| e.1);

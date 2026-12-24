@@ -44,6 +44,10 @@ pub const SAMPLER: &str = "sampler.slots";
 /// playlist, crate or Flow.
 pub const IMPORT_WITHOUT_ASKING: &str = "import.without_asking";
 
+/// Where recordings of the set go (`core::recording`); not set:
+/// `recording::default_folder`.
+pub const RECORDINGS_FOLDER: &str = "recording.folder";
+
 /// Give tracks new to the library a quick grid in the background
 /// (`Work::analyse`). On until it's turned off.
 pub const QUICK_ANALYSE_NEW: &str = "analysis.quick_new_tracks";
@@ -89,6 +93,8 @@ pub struct Settings {
     pub show_streaming: bool,
     pub on_remove: OnRemove,
     pub sampler: Bank,
+    /// Where recordings go, if not the default ([`Settings::recordings_folder`]).
+    pub recordings_folder: Option<std::path::PathBuf>,
 }
 
 /// A player's options that stay as they were set, from one run to the next.
@@ -131,7 +137,15 @@ impl Settings {
             show_streaming: read(reader, SHOW_STREAMING).unwrap_or(true),
             on_remove: read(reader, ON_REMOVE).unwrap_or_default(),
             sampler: read(reader, SAMPLER).unwrap_or_default(),
+            recordings_folder: read(reader, RECORDINGS_FOLDER).unwrap_or_default(),
         }
+    }
+
+    /// Where recordings go: the folder chosen, else `recording::default_folder`.
+    pub fn recordings_folder(&self) -> std::path::PathBuf {
+        self.recordings_folder
+            .clone()
+            .unwrap_or_else(super::recording::default_folder)
     }
 }
 

@@ -1,10 +1,8 @@
-//! The Suggestions pane: what to play after the reference track, ranked. Master / A /
-//! B / Selected picks the reference (`core::history` works it out; in Prepare, Master
-//! is Prepare's player while it plays); Drop / Hold / Build picks the energy
-//! direction. Each track's Mix is its Camelot move from the reference's key. The list
+//! The Suggestions pane: what to play after the reference track, ranked. Auto / A /
+//! B / Selected picks the reference (`core::history` works it out). Each track's Mix is its Camelot move from the reference's key. The list
 //! is the one track table, so its columns, sort and filters work as everywhere else.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::time::{Duration, Instant};
 
 use earshot_engine::DeckId;
@@ -19,7 +17,7 @@ use crate::core::history::{DeckNow, RefSource, RefTrack};
 use crate::core::keys::{Camelot, key_name};
 use crate::core::query::{self, Dir, Expr, Sort};
 use crate::core::selection::Selection;
-use crate::core::suggest::{Direction, Scored};
+use crate::core::suggest::Scored;
 use crate::core::track::TrackId;
 use crate::core::view::ViewCmd;
 use crate::ui::panels::CoreView;
@@ -36,11 +34,12 @@ struct Stamp {
     track: TrackId,
     deck: Option<usize>,
     playing: bool,
-    direction: Direction,
     played: u64,
     lib: u64,
     /// The BPM range, in thousandths.
     range: i64,
+    /// The keys picked, a bit each.
+    keys: u32,
 }
 
 /// The tempo (to 0.1 BPM) and key the list was worked out for.
@@ -49,7 +48,6 @@ type Tempo = (i64, Option<Camelot>);
 #[derive(Default)]
 pub struct SuggestUi {
     pub source: RefSource,
-    pub direction: Direction,
     /// Ranked, best first.
     pub list: Vec<Scored>,
     /// What the suggestions are measured from.
@@ -61,6 +59,8 @@ pub struct SuggestUi {
     rows: Vec<TrackId>,
     sel: Selection,
     scroll_to: Option<usize>,
+    /// Where the key strip was last drawn.
+    pub strip: Option<super::camelot::Strip>,
     /// Focus the top track once the list has one (`library_related_tracks_toggle`).
     want_top: bool,
 }
@@ -92,7 +92,14 @@ impl SuggestUi {
     /// and Prepare's player, or `selected`) or the library changed. A tempo change
     /// alone waits until the tempo has held still for a moment, rather than
     /// re-ranking on every step of a fader sweep.
-    pub fn refresh(&mut self, v: &CoreView, decks: &[DeckNow], selected: Option<TrackId>) {
+    /// `keys`: the ones picked in the key strip, so the best in those are found.
+    pub fn refresh(
+        &mut self,
+        v: &CoreView,
+        decks: &[DeckNow],
+        selected: Option<TrackId>,
+        keys: &BTreeSet<Camelot>,
+    ) {
         let Some(r) = v.history.reference(v.lib, self.source, decks, selected) else {
             self.reference = None;
             self.list.clear();
@@ -103,10 +110,12 @@ impl SuggestUi {
             track: r.id,
             deck: r.deck,
             playing: r.playing,
-            direction: self.direction,
             played: v.history.rev(),
             lib: v.lib.rev(),
             range: (v.bpm_range * 1000.0).round() as i64,
+            keys: keys
+                .iter()
+                .fold(0, |bits, k| bits | 1 << (k.n * 2 + k.minor as u8)),
         };
         let tempo: Tempo = ((r.bpm.unwrap_or(0.0) * 10.0).round() as i64, r.key);
         match self.computed_for {
@@ -128,21 +137,15 @@ impl SuggestUi {
             _ => {}
         }
         self.settling = None;
-        self.list = v.history.suggest(
-            v.lib,
-            &r,
-            self.direction,
-            &Default::default(),
-            80,
-            true,
-            v.bpm_range,
-        );
+        self.list = v
+            .history
+            .suggest(v.lib, &r, &Default::default(), 80, true, v.bpm_range, keys);
         self.reference = Some(r);
         self.computed_for = Some((stamp, tempo));
     }
 
     /// The list as the table shows it: filtered by its columns, sorted by its sort
-    /// (or by score).
+    /// (or best first).
     fn rows(&self, v: &CoreView, table: &TableState) -> Vec<TrackId> {
         let filter = table.filter().unwrap_or(Expr::ALL);
         let cx = v.lib.context(v.collections);
@@ -156,12 +159,6 @@ impl SuggestUi {
             })
             .collect();
         match table.sort {
-            Some((ColumnId::Score, dir)) => {
-                rows.sort_by(|a, b| a.total.total_cmp(&b.total));
-                if dir == Dir::Desc {
-                    rows.reverse();
-                }
-            }
             Some((ColumnId::Mix, dir)) => {
                 let mix = |s: &Scored| s.mix.map_or(-1.0, |m| m.score());
                 rows.sort_by(|a, b| mix(a).total_cmp(&mix(b)));
@@ -203,9 +200,6 @@ impl SuggestUi {
             ui.label(RichText::new("After").color(THEME.muted));
             source_picker(ui, &mut self.source, v.decks);
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                if let Some(d) = segmented(ui, self.direction, &directions()) {
-                    self.direction = d;
-                }
                 if let Some(p) = range_drag(ui, v.bpm_range) {
                     out.push(ViewCmd::BpmRange(p).into());
                 }
@@ -218,6 +212,9 @@ impl SuggestUi {
             Some(r) => reference_line(ui, v, r),
         });
         ui.add_space(2.0);
+        // The keys, to filter by (as over the library's lists).
+        let key = self.reference.and_then(|r| r.key);
+        self.strip = Some(super::camelot::key_strip(ui, table, key));
 
         self.rows = self.rows(v, table);
         self.take_top();
@@ -270,17 +267,16 @@ pub fn reference_line(ui: &mut Ui, v: &CoreView, r: &RefTrack) {
     }
 }
 
-/// Master / A / B (/ C / D) / Selected: which track a pane measures from (the
+/// Auto / A / B (/ C / D) / Selected: which track a pane measures from (the
 /// Suggestions pane and the Camelot wheel each have their own). A deck that's no
-/// longer shown (back to two decks) goes back to Master.
+/// longer shown (back to two decks) goes back to Auto.
 pub fn source_picker(ui: &mut Ui, source: &mut RefSource, decks: usize) {
     if matches!(*source, RefSource::Deck(d) if d >= decks) {
-        *source = RefSource::Master;
+        *source = RefSource::Auto;
     }
-    let mut sources = vec![
-        Seg::new(RefSource::Master, "Master")
-            .tip("Whichever deck is playing (in Prepare, the player while it plays)"),
-    ];
+    let mut sources = vec![Seg::new(RefSource::Auto, "Auto").tip(
+        "The track started last while any play; else the one loaded last; else the one selected",
+    )];
     // One per deck shown: A and B, or A to D.
     for (d, (name, tip)) in DECK_SOURCES.iter().enumerate().take(decks) {
         sources.push(Seg::new(RefSource::Deck(d), name).tip(tip));
@@ -318,19 +314,10 @@ pub fn range_drag(ui: &mut Ui, range: f64) -> Option<f64> {
 /// What a pane says when its source has no track.
 pub fn nothing(source: RefSource) -> String {
     match source {
-        RefSource::Master => "Nothing is playing".to_string(),
+        RefSource::Auto => "Load or select a track".to_string(),
         RefSource::Deck(d) => format!("Nothing on deck {}", letter(d)),
         RefSource::Selected => "Select a track in the library".to_string(),
     }
-}
-
-/// Drop, Hold and Build, for choosing which way the energy goes next.
-pub fn directions() -> [Seg<'static, Direction>; 3] {
-    [
-        Seg::new(Direction::Drop, "Drop").tip("Less energy than now"),
-        Seg::new(Direction::Hold, "Hold").tip("About the same energy"),
-        Seg::new(Direction::Build, "Build").tip("More energy than now"),
-    ]
 }
 
 /// A deck's letter by index.

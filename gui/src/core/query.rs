@@ -639,7 +639,7 @@ pub fn eval(e: &Expr, t: &Track, cx: &dyn Context) -> bool {
             Value::Text(s) => {
                 let have = text_field(t, *f);
                 match op {
-                    Op::Eq if *f == Field::Genre => has_genre(have, s),
+                    Op::Eq if f.is_multi() => has_one(have, s),
                     Op::Eq => have == s,
                     _ => have.contains(s.as_str()),
                 }
@@ -652,10 +652,18 @@ pub fn eval(e: &Expr, t: &Track, cx: &dyn Context) -> bool {
     }
 }
 
-/// Whether `genres` (a track's, lowercased: several are joined with "; ") is `genre`
-/// or has it as one of them.
-pub fn has_genre(genres: &str, genre: &str) -> bool {
-    genres == genre || genres.split(';').any(|g| g.trim() == genre)
+impl Field {
+    /// A field that can hold several values, joined with ";" (`House; Afro House`,
+    /// `Artist A; Artist B`): an exact match is any one of them.
+    pub fn is_multi(self) -> bool {
+        matches!(self, Field::Genre | Field::Artist)
+    }
+}
+
+/// Whether `values` (a track's genres or artists, lowercased: several are joined
+/// with ";") is `value` or has it as one of them, whole.
+pub fn has_one(values: &str, value: &str) -> bool {
+    values == value || values.split(';').any(|v| v.trim() == value)
 }
 
 fn cmp(a: f64, op: Op, b: f64) -> bool {
@@ -915,8 +923,8 @@ fn sql(e: &Expr, args: &mut Vec<SqlValue>) -> String {
             let n = args.len() + 1;
             match v {
                 Value::Text(s) => match op {
-                    // One of several genres, as [`has_genre`].
-                    Op::Eq if *f == Field::Genre => {
+                    // One of several genres or artists, as [`has_one`].
+                    Op::Eq if f.is_multi() => {
                         args.push(SqlValue::Text(s.clone()));
                         format!(
                             "coalesce(instr(';' || replace(replace(lower({col}), '; ', ';'), ' ;', ';') || ';',

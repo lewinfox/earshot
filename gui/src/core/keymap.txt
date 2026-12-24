@@ -101,3 +101,6 @@ any      /            library_search
 any      Ctrl+Z       library_undo
 any      Ctrl+Shift+Z library_redo
 any      Ctrl+Y       library_redo
+
+# ---- Recording the set (every mode) -----------------------------------------------------
+any      Ctrl+R       ui_record_toggle

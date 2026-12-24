@@ -409,10 +409,12 @@ pub enum UiControl {
     /// Hide the scrolling waveforms so the library gets their room (the decks stay),
     /// or bring them back: Mixxx's maximised library, Pioneer's VIEW.
     LibraryMaximize,
+    /// Start recording the set, or stop (`core::recording`).
+    Record,
 }
 
 impl UiControl {
-    pub const ALL: [UiControl; 1] = [UiControl::LibraryMaximize];
+    pub const ALL: [UiControl; 2] = [UiControl::LibraryMaximize, UiControl::Record];
 
     pub fn spec(self) -> ControlSpec {
         match self {
@@ -421,23 +423,30 @@ impl UiControl {
                 "hide the waveforms for a bigger library, or show them",
                 Kind::Button,
             ),
+            UiControl::Record => spec(
+                "record_toggle",
+                "record the set to a WAV file (from when a deck starts playing, with a marker and a tracklist line for each track), or stop",
+                Kind::Button,
+            ),
         }
     }
 
     pub fn command(self, value: f64) -> Option<Command> {
-        match self {
-            UiControl::LibraryMaximize if value > 0.0 => {
-                Some(Command::View(ViewCmd::ToggleLibraryMaximized))
-            }
-            UiControl::LibraryMaximize => None,
+        if value <= 0.0 {
+            return None;
         }
+        Some(match self {
+            UiControl::LibraryMaximize => Command::View(ViewCmd::ToggleLibraryMaximized),
+            UiControl::Record => Command::App(AppCmd::ToggleRecording),
+        })
     }
 
-    /// Mixxx's `[Skin]` key.
+    /// Mixxx's group and key.
     #[allow(dead_code)] // Mixxx names: for reading Mixxx mappings; nothing does yet
-    fn mixxx(self) -> &'static str {
+    fn mixxx(self) -> (&'static str, &'static str) {
         match self {
-            UiControl::LibraryMaximize => "show_maximized_library",
+            UiControl::LibraryMaximize => ("[Skin]", "show_maximized_library"),
+            UiControl::Record => ("[Recording]", "toggle_recording"),
         }
     }
 }
@@ -1611,7 +1620,10 @@ impl Control {
             Control::Library(LibraryControl::RelatedTracks) => {
                 Some(("[Library]".into(), "RelatedTracks".into()))
             }
-            Control::Ui(c) => Some(("[Skin]".into(), c.mixxx().into())),
+            Control::Ui(c) => {
+                let (group, key) = c.mixxx();
+                Some((group.into(), key.into()))
+            }
             Control::Sampler(slot, c) => {
                 Some((format!("[Sampler{}]", slot.index() + 1), c.mixxx().into()))
             }
@@ -1637,11 +1649,11 @@ impl Control {
             let c = FxControl::ALL.into_iter().find(|c| c.mixxx() == key)?;
             return Some(Control::Fx(u, c));
         }
-        if group == "[Skin]" {
-            return UiControl::ALL
-                .into_iter()
-                .find(|c| c.mixxx() == key)
-                .map(Control::Ui);
+        if let Some(c) = UiControl::ALL
+            .into_iter()
+            .find(|c| c.mixxx() == (group, key))
+        {
+            return Some(Control::Ui(c));
         }
         if let Some(n) = group
             .strip_prefix("[Sampler")
@@ -1825,7 +1837,7 @@ pub fn commands_markdown() -> String {
             .collect(),
     );
     table(
-        "What's on screen: `ui_`",
+        "The app: `ui_`",
         UiControl::ALL
             .iter()
             .map(|&c| row(Control::Ui(c), None))

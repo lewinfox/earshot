@@ -91,9 +91,16 @@ impl EarshotApp {
     /// The collection tree's and track menus' actions become Store commands; the
     /// new list comes back as an event.
     pub(super) fn collection_cmd(&mut self, c: CollectionCmd) {
+        self.collection_cmd_in(c, Which::Main);
+    }
+
+    /// [`Self::collection_cmd`], where something new is shown and named in browser
+    /// `which`.
+    pub(super) fn collection_cmd_in(&mut self, c: CollectionCmd, which: Which) {
         // Another library's tracks join earshot's first.
-        if let CollectionCmd::AddTracks { tracks, .. } | CollectionCmd::SavePlaylist { tracks, .. } =
-            &c
+        if let CollectionCmd::AddTracks { tracks, .. }
+        | CollectionCmd::Insert { tracks, .. }
+        | CollectionCmd::SavePlaylist { tracks, .. } = &c
             && tracks.iter().any(|&t| is_outside(t))
         {
             let tracks = tracks.clone();
@@ -119,13 +126,13 @@ impl EarshotApp {
                         store.send(StoreCmd::LoadFlow(id));
                     }
                     if kind != CollectionKind::Flow || !self.prefs.flow_tab() {
-                        lib.browser.set_scope(Scope::Collection(id));
+                        lib.main.browser.set_scope(Scope::Collection(id));
                     }
                 }
             }
             CollectionCmd::Show(id) => {
                 if self.collections.get(id).is_some() {
-                    lib.browser.set_scope(Scope::Collection(id));
+                    lib.main.browser.set_scope(Scope::Collection(id));
                     // Picked in the tree: the browse knob is there.
                     lib.level = crate::ui::panels::library::Level::Tree;
                     lib.tree_cursor = Some(crate::ui::panels::library::TreeKey::Collection(id));
@@ -140,7 +147,7 @@ impl EarshotApp {
                 let section = parent
                     .and_then(|p| self.collections.get(p))
                     .map_or(Section::Playlists, |p| p.section);
-                self.collection_cmd(CollectionCmd::CreateFolder { section, parent });
+                self.collection_cmd_in(CollectionCmd::CreateFolder { section, parent }, which);
             }
             CollectionCmd::CreateFolder { section, parent } => {
                 let id = store.new_collection_id();
@@ -153,7 +160,7 @@ impl EarshotApp {
                     query: None,
                     tracks: vec![],
                 }));
-                self.pending_rename = Some(id);
+                self.pending_rename = Some((which, id));
             }
             CollectionCmd::Create {
                 kind,
@@ -185,16 +192,25 @@ impl EarshotApp {
                     // its tree, its name ready to type over (`pending_rename`).
                     self.library_on_screen();
                     let lib = &mut self.panels.library;
-                    lib.browser.set_scope(Scope::Collection(id));
+                    lib.view_mut(which).browser.set_scope(Scope::Collection(id));
                     let tab = match kind.section() {
                         Some(Section::Crates) => Some(Source::Crates),
                         _ => Some(Source::Playlists),
                     };
-                    self.prefs.layout_mut().source = tab;
-                    lib.level = crate::ui::panels::library::Level::Tree;
-                    lib.tree_cursor = Some(crate::ui::panels::library::TreeKey::Collection(id));
+                    match which {
+                        Which::Main => {
+                            self.prefs.layout_mut().source = tab;
+                            lib.level = crate::ui::panels::library::Level::Tree;
+                            lib.tree_cursor =
+                                Some(crate::ui::panels::library::TreeKey::Collection(id));
+                        }
+                        Which::Browse => {
+                            self.prefs.layout_mut().browse_source = tab;
+                            lib.focus(which.pane());
+                        }
+                    }
                 }
-                self.pending_rename = Some(id);
+                self.pending_rename = Some((which, id));
             }
             // As the playlist's whole new order, so it's one undo step.
             CollectionCmd::MoveEntries { playlist, from, to } => {
@@ -239,7 +255,7 @@ impl EarshotApp {
             CollectionCmd::Duplicate(from) => {
                 let to = store.new_collection_id();
                 store.send(StoreCmd::Edit(EditCmd::Duplicate { from, to }));
-                self.pending_rename = Some(to);
+                self.pending_rename = Some((which, to));
             }
             // The open Flow may go with it: see `StoreEvent::Deleted`.
             CollectionCmd::Delete(id) => store.send(StoreCmd::Edit(EditCmd::Delete(id))),
@@ -292,7 +308,7 @@ impl EarshotApp {
                     playlist,
                     name,
                 });
-                self.pending_rename = Some(playlist);
+                self.pending_rename = Some((Which::Main, playlist));
             }
         }
     }
@@ -403,7 +419,7 @@ impl EarshotApp {
     }
 
     pub(super) fn rescan(&mut self) {
-        self.panels.library.browser.scanning = true;
+        self.panels.library.set_scanning(true);
         let (store, sink, work) = (self.lib.store.clone(), self.sink.clone(), self.work.clone());
         let job = self.jobs.start("Scanning the music folders");
         crate::core::background::spawn("earshot-library", move || {
@@ -433,7 +449,11 @@ impl EarshotApp {
         }
         let lib = &self.panels.library;
         self.loaded_from[deck.index()] = lib
-            .here(self.prefs.layout().source, &self.panels.flow)
+            .here(
+                self.prefs.layout().source,
+                self.prefs.layout().browse_source,
+                &self.panels.flow,
+            )
             .map(|f| (track_id, f));
         // Show the track's details at once; the audio follows when it has decoded.
         // Only the newest request lands: an older one still decoding is dropped.

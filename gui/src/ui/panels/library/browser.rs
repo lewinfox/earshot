@@ -108,6 +108,12 @@ type BuiltFor = ((u64, u64, u64), Sort, Result<Expr, String>);
 
 #[derive(Default)]
 pub struct LibraryUi {
+    /// Its track table's id, unique on screen (there are two browsers).
+    table_id: &'static str,
+    /// The key the key strip measures moves from: the Camelot pane's reference.
+    pub reference_key: Option<crate::core::keys::Camelot>,
+    /// Where the key strip was last drawn.
+    pub strip: Option<super::camelot::Strip>,
     /// *By analysis* is open, as of the last frame: its rows are the knob's then.
     analysis_open: bool,
     /// How many tracks each folder shown in the Storage tree has.
@@ -152,6 +158,14 @@ pub struct LibraryUi {
 }
 
 impl LibraryUi {
+    /// `table_id`: its track table's, unique on screen.
+    pub fn new(table_id: &'static str) -> LibraryUi {
+        LibraryUi {
+            table_id,
+            ..LibraryUi::default()
+        }
+    }
+
     pub fn scope(&self) -> &Scope {
         &self.scope
     }
@@ -717,8 +731,25 @@ impl LibraryUi {
             table.offer_source();
         }
         self.refresh(v, table);
+        // A playlist or crate's title says how many tracks are listed and how long
+        // they play: `my playlist (30) 01:03:04`.
+        let listed = match &self.scope {
+            Scope::Collection(id) => v.collections.get(*id).is_some_and(|c| {
+                matches!(
+                    c.kind,
+                    CollectionKind::Playlist | CollectionKind::Crate | CollectionKind::Smart
+                )
+            }),
+            _ => false,
+        };
         ui.horizontal(|ui| {
             ui.label(RichText::new(self.title(v)).strong());
+            if listed && !self.scanning {
+                ui.label(
+                    RichText::new(crate::ui::util::count_and_length(v.lib, &self.shown))
+                        .color(THEME.muted),
+                );
+            }
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                 let n = self.unanalysed.len();
                 let label = if n == 0 {
@@ -737,11 +768,14 @@ impl LibraryUi {
                     out.push(LibraryCmd::QuickAnalyse(self.unanalysed.clone()).into());
                 }
                 let count = if self.scanning {
-                    "scanning…".into()
+                    Some("scanning…".into())
                 } else {
-                    format!("{} tracks", self.shown.len())
+                    // (A playlist's count is by its title.)
+                    (!listed).then(|| format!("{} tracks", self.shown.len()))
                 };
-                ui.label(RichText::new(count).color(THEME.muted));
+                if let Some(count) = count {
+                    ui.label(RichText::new(count).color(THEME.muted));
+                }
                 // Why the lists are shorter than they were.
                 if let n @ 1.. = v.lib.hidden_count() {
                     // (In a few words where the list is narrow, beside a tool.)
@@ -775,6 +809,8 @@ impl LibraryUi {
                 }
             });
         });
+        // The keys, to filter by (as the Camelot wheel does).
+        self.strip = Some(super::camelot::key_strip(ui, table, self.reference_key));
         if self.scope == Scope::Duplicates {
             let text = match &self.duplicates {
                 None => "Looking for tracks with the same audio…".to_string(),
@@ -867,7 +903,7 @@ impl LibraryUi {
             .is_some_and(|c| c.kind.takes_tracks());
         let shown = std::mem::take(&mut self.shown);
         let res = TrackTable {
-            id: "library",
+            id: self.table_id,
             rows: &shown,
             state: table,
             available: self.view(v).available(),

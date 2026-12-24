@@ -24,8 +24,8 @@ use egui::{Color32, Ui};
 
 use super::design::*;
 use super::loops::size_label;
-use super::{DeckInfo, DeckUi, buttons, cell, group, room};
-use crate::core::bus::{DeckControl, hot_cue_letter};
+use super::{DeckInfo, DeckUi, buttons, cell, flash, group, room};
+use crate::core::bus::{Control, DeckControl, hot_cue_letter};
 use crate::core::command::Command;
 use crate::core::pads::{self, PadAction};
 use crate::core::view::PadMode;
@@ -87,24 +87,39 @@ impl DeckUi {
         } else {
             self.pad(mode, i, info)
         };
+        // Pressed on the controller or the keyboard just now: a flash. A beat loop
+        // pad stays lit while its loop runs.
+        let ctx = ui.ctx().clone();
+        let lit = match pad.control {
+            _ if mode == PadMode::Sampler => flash::slot_lit(&ctx, self.sample_pads[i].slot),
+            Some(c) => flash::lit(&ctx, self.id, c, pad.value),
+            None => false,
+        } || (mode == PadMode::BeatLoop
+            && !shift
+            && self.loop_beats(info) == Some(PAD_LOOPS[i]));
         let r = ui
             .add(
                 HwButton::new(&pad.label, pad.colour, room(ui))
                     .font(d.px(FONT_PAD))
                     .caption_font(d.px(FONT_CAPTION))
                     .caption(pad.caption.as_deref())
-                    .tinted(pad.tinted),
+                    .tinted(pad.tinted)
+                    .lit(lit),
             )
             .on_hover_text(format!("{} · pad {}\n{}", mode.label(), i + 1, pad.tip));
         if mode == PadMode::Sampler {
             if held(ui, &r) == Some(true) {
+                flash::slot_pressed(&ctx, self.sample_pads[i].slot);
                 out.extend(self.sampler_press(i, shift));
             }
             return;
         }
         let Some(control) = pad.control else { return };
         match held(ui, &r) {
-            Some(true) => self.control(out, control, pad.value),
+            Some(true) => {
+                flash::pressed(&ctx, Control::Deck(self.id, control), pad.value);
+                self.control(out, control, pad.value)
+            }
             Some(false)
                 if control == DeckControl::Hotcue(i as u8)
                     || matches!(control, DeckControl::ModePad { .. }) =>
@@ -113,6 +128,19 @@ impl DeckUi {
             }
             _ => {}
         }
+    }
+
+    /// The running loop's length in beats, if it's one of the beat loop pads' (to a
+    /// hair: a loop set by hand that happens to be close doesn't count).
+    fn loop_beats(&self, info: &DeckInfo) -> Option<f64> {
+        let s = &self.state;
+        let (start, end) = match (s.loop_active, s.loop_in, s.loop_out) {
+            (true, Some(a), Some(b)) if b > a => (a, b),
+            _ => return None,
+        };
+        let grid = info.grid.as_ref()?;
+        let beats = grid.beat_at(end) - grid.beat_at(start);
+        PAD_LOOPS.into_iter().find(|b| (beats - b).abs() < 0.02 * b)
     }
 
     /// Pad `i` (0-based) in `mode`.
