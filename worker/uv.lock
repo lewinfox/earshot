@@ -10,6 +10,9 @@ resolution-markers = [
     "python_full_version < '3.14' and platform_machine != 'x86_64' and sys_platform == 'darwin'",
 ]
 
+[manifest]
+overrides = [{ name = "torchcodec", marker = "sys_platform == 'never'" }]
+
 [[package]]
 name = "anyio"
 version = "4.16.0"
@@ -410,6 +413,7 @@ dependencies = [
     { name = "numpy" },
     { name = "scipy" },
     { name = "soundfile" },
+    { name = "stem-fission" },
     { name = "torch", version = "2.11.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "platform_machine != 'x86_64' and sys_platform == 'darwin'" },
     { name = "torch", version = "2.11.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "platform_machine == 'x86_64' or sys_platform != 'darwin'" },
     { name = "torchaudio", version = "2.11.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "platform_machine != 'x86_64' and sys_platform == 'darwin'" },
@@ -430,6 +434,7 @@ requires-dist = [
     { name = "numpy" },
     { name = "scipy" },
     { name = "soundfile", specifier = ">=0.12" },
+    { name = "stem-fission", git = "https://github.com/facebookresearch/stem-fission?rev=68b464ecb92f6d6b60747e52a46279b77e401db5" },
     { name = "torch", specifier = "==2.11.*", index = "https://download.pytorch.org/whl/cpu" },
     { name = "torchaudio", specifier = "==2.11.*", index = "https://download.pytorch.org/whl/cpu" },
 ]
@@ -1698,6 +1703,18 @@ wheels = [
 ]
 
 [[package]]
+name = "stem-fission"
+version = "1.0.0"
+source = { git = "https://github.com/facebookresearch/stem-fission?rev=68b464ecb92f6d6b60747e52a46279b77e401db5#68b464ecb92f6d6b60747e52a46279b77e401db5" }
+dependencies = [
+    { name = "torch", version = "2.11.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "platform_machine != 'x86_64' and sys_platform == 'darwin'" },
+    { name = "torch", version = "2.11.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "platform_machine == 'x86_64' or sys_platform != 'darwin'" },
+    { name = "torchaudio", version = "2.11.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "platform_machine != 'x86_64' and sys_platform == 'darwin'" },
+    { name = "torchaudio", version = "2.11.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "platform_machine == 'x86_64' or sys_platform != 'darwin'" },
+    { name = "torchcodec", marker = "sys_platform == 'never'" },
+]
+
+[[package]]
 name = "submitit"
 version = "1.5.4"
 source = { registry = "https://pypi.org/simple" }
@@ -1841,6 +1858,11 @@ wheels = [
     { url = "https://download-r2.pytorch.org/whl/cpu/torchaudio-2.11.0%2Bcpu-cp314-cp314t-manylinux_2_28_x86_64.whl", hash = "sha256:69db7c3d86af1bc8224f7053395ace3e2bd8c56b0c3922bc7b798114440c88e5", upload-time = "2026-03-23T15:50:10Z" },
     { url = "https://download-r2.pytorch.org/whl/cpu/torchaudio-2.11.0%2Bcpu-cp314-cp314t-win_amd64.whl", hash = "sha256:b6bfca873bd67d02fbbaa254312283be48dc1ca5532013152527210db432ef8c", upload-time = "2026-03-23T15:50:10Z" },
 ]
+
+[[package]]
+name = "torchcodec"
+version = "1.0.0"
+source = { registry = "https://pypi.org/simple" }
 
 [[package]]
 name = "tqdm"

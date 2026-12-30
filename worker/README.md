@@ -32,6 +32,28 @@ these are copies): `analysis.py` (since given the kick snap), `detectors.py`,
 what its `server.py` did around them. The tests for them are ported from its `tests/`
 (`test_tempo_*.py`, `synth.py`).
 
+## Stems models
+
+`earshot_worker/stems.py` can separate with either of two models, by
+`EARSHOT_STEMS_MODEL`:
+
+- `htdemucs` (the default): fine on a CPU.
+- `stem-fission-small`: [Stem Fission](https://github.com/facebookresearch/stem-fission)
+  v1-Small, which separates better (by 3 to 5 dB on 12 MUSDB18-HQ clips) but on a CPU
+  is over ten times slower and takes about 8 GB. A 1.8 GB download, the first time.
+- `auto`: Stem Fission on an NVIDIA GPU with 6 GB or Apple Silicon with 16 GB, else
+  HTDemucs. Those limits are guesses until they've been measured.
+
+If Stem Fission fails on the GPU, HTDemucs does the job instead (the worker's log says
+so). Stems are cached by track, whichever model made them: to hear a track with the
+other model, use another `EARSHOT_DATA_DIR`.
+
+To time both on a computer, and get their stems to compare by ear:
+
+```sh
+.venv/bin/python bench_stems.py TRACK
+```
+
 ## Protocol (v2)
 
 JSON lines. stdin: one request per line. stdout: one message per line, nothing else

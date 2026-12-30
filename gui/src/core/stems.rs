@@ -152,7 +152,8 @@ pub enum StemsCmd {
 /// What a calculation is doing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stage {
-    /// Fetching the model, the first time it's used (about 80 MB).
+    /// Fetching the model, the first time it's used (80 MB, or 1.8 GB: the
+    /// worker's stems.py).
     Download,
     Separate,
 }

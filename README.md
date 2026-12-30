@@ -97,6 +97,7 @@ Environment variables:
 | `PIPEWIRE_LATENCY`     | `256/48000` under PipeWire               | The audio chunk size PipeWire uses (frames/rate); earshot sets it unless you do                 |
 | `EARSHOT_WORKER_DIR`   | the release's own, else `earshot/worker` | A worker folder with its own `.venv` to use instead                                             |
 | `EARSHOT_DATA_DIR`     | unset                                    | Keep everything (library, config, cache, logs) in this one folder, e.g. to try things on a copy |
+| `EARSHOT_STEMS_MODEL`  | `htdemucs`                               | Which model splits stems: `htdemucs`, `stem-fission-small` (better, needs a GPU) or `auto` (by the hardware); see `worker/README.md` |
 
 If no audio device can be opened, earshot falls back to the null output and shows a
 ⚠ in the top bar. _Menu → Settings…_ (or the audio pill) picks the device, buffer

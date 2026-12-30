@@ -18,6 +18,9 @@ dependencies = [
     # in [tool.uv.sources].
     "cratelib",
     "demucs>=4.0.1",
+    # The optional stems model (earshot_worker/stems.py); pinned to a commit below, as
+    # stems.py overrides one of its private methods.
+    "stem-fission",
 ]
 
 [dependency-groups]
@@ -36,6 +39,11 @@ torch = [{ index = "pytorch-cpu" }]
 torchaudio = [{ index = "pytorch-cpu" }]
 # Bump `rev` to pick up cratelib changes.
 cratelib = { git = "https://github.com/lewinfox/cratelib", rev = "af7642fb973be42f419a3587ba30ca76004c6937" }
+stem-fission = { git = "https://github.com/facebookresearch/stem-fission", rev = "68b464ecb92f6d6b60747e52a46279b77e401db5" }
+
+[tool.uv]
+# stem-fission only uses torchcodec to read files, which the worker does itself.
+override-dependencies = ["torchcodec ; sys_platform == 'never'"]
 
 [[tool.uv.index]]
 name = "pytorch-cpu"
