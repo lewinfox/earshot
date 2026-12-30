@@ -97,21 +97,23 @@ pub struct Settings {
     pub recordings_folder: Option<std::path::PathBuf>,
 }
 
-/// A player's options that stay as they were set, from one run to the next.
+/// A player's options that stay as they were set, from one run to the next. All on
+/// unless turned off, as in the engine (`DeckState::default`); one that saved options
+/// don't mention is on too.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DeckOptions {
     pub keylock: bool,
     pub quantize: bool,
-    /// Vinyl mode (on unless turned off: options saved before it had it say nothing).
+    /// Vinyl mode.
     pub vinyl: bool,
 }
 
 impl Default for DeckOptions {
     fn default() -> DeckOptions {
         DeckOptions {
-            keylock: false,
-            quantize: false,
+            keylock: true,
+            quantize: true,
             vinyl: true,
         }
     }

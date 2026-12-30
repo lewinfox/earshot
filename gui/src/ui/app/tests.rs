@@ -2681,7 +2681,7 @@ fn deck_options_survive_a_restart() {
     let mut h = start_with("deck-options", stand_in);
     let deck1 = DeckId::new(0).unwrap();
     h.state_mut()
-        .dispatch((deck1, EngineCmd::Keylock(earshot_engine::Set::On)).into());
+        .dispatch((deck1, EngineCmd::Keylock(earshot_engine::Set::Off)).into());
     h.state_mut().dispatch(
         (
             DeckId::new(0).unwrap(),
@@ -2690,7 +2690,7 @@ fn deck_options_survive_a_restart() {
             .into(),
     );
     let want = |o: &[DeckOptions]| {
-        o.first().is_some_and(|d| d.keylock)
+        o.first().is_some_and(|d| !d.keylock)
             && o.get(DeckId::new(0).unwrap().index())
                 .is_some_and(|d| !d.quantize)
     };
@@ -2714,7 +2714,7 @@ fn deck_options_survive_a_restart() {
         a.frame
             .snap
             .as_ref()
-            .is_some_and(|s| s.deck(deck1).keylock && !s.deck(DeckId::new(0).unwrap()).quantize)
+            .is_some_and(|s| !s.deck(deck1).keylock && !s.deck(DeckId::new(0).unwrap()).quantize)
     });
 }
 

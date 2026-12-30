@@ -649,6 +649,6 @@ mod tests {
         assert!(dispatch(&p, &store, Command::Undo).unwrap().is_some());
         let toggle = Command::from((a, EngineCmd::Keylock(Set::Toggle)));
         assert!(dispatch(&p, &store, toggle).unwrap().is_none());
-        wait(&p, |s| s.decks[1].keylock);
+        wait(&p, |s| !s.decks[1].keylock);
     }
 }

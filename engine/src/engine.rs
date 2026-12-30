@@ -369,11 +369,13 @@ const FALLBACK_BEAT: f64 = 0.5;
 impl Deck {
     /// `keylock`: give it a pitch shifter (sample rate, largest block).
     fn new(id: DeckId, keylock: Option<(u32, usize)>) -> Self {
+        let mut player = Player::new(LEAD_IN, keylock, id.index());
+        player.keylock = true;
         Deck {
             id,
             track: None,
             grid: None,
-            player: Player::new(LEAD_IN, keylock, id.index()),
+            player,
             rate: 0.0,
             range: TempoRange::default(),
             fader: 0.0,
@@ -2831,6 +2833,7 @@ mod tests {
             }
             time(&mut rig, &format!("{decks} decks loaded, stopped"));
             for d in 0..decks {
+                rig.deck(d, DeckCmd::Keylock(Set::Off));
                 rig.deck(d, DeckCmd::Play(Set::On));
             }
             time(&mut rig, "  playing at 1.0");
@@ -4683,7 +4686,7 @@ mod tests {
         rig.deck(0, DeckCmd::Play(Set::Toggle));
         rig.run(0.01);
         let s = rig.snap().decks[0];
-        assert!(!s.keylock && !s.pfl && !s.quantize && s.playing);
+        assert!(s.keylock && !s.pfl && !s.quantize && s.playing);
         rig.deck(0, DeckCmd::TempoRangeNext);
         rig.deck(0, DeckCmd::TempoRangeNext);
         rig.run(0.01);
@@ -4699,12 +4702,12 @@ mod tests {
         rig.load(0, 120.0, 120.0);
         assert_eq!(rig.spare.len(), COMMAND_RINGS - 1);
         // Another thread's ring (MIDI's, say) alongside the main one.
-        let c = Command::Deck(id(0), DeckCmd::Keylock(Set::On));
+        let c = Command::Deck(id(0), DeckCmd::Keylock(Set::Off));
         assert!(rig.spare[0].push(c).is_ok());
         rig.deck(0, DeckCmd::Pfl(Set::On));
         rig.run(0.01);
         let s = rig.snap().decks[0];
-        assert!(s.keylock && s.pfl);
+        assert!(!s.keylock && s.pfl);
     }
 
     #[test]

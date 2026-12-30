@@ -345,7 +345,7 @@ impl Default for DeckState {
             fader_live: true,
             sync: false,
             quantize: true,
-            keylock: false,
+            keylock: true,
             key_shift: 0.0,
             vinyl: true,
             channel: ChannelState::default(),
