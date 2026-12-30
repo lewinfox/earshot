@@ -313,7 +313,7 @@ fn search_mute(quiet: &mut f64, gain: &mut f32, buf: &mut [f32], sr: f64) {
         return;
     }
     let step = (1.0 / (STEM_RAMP_SECS * sr)) as f32;
-    for frame in buf.chunks_exact_mut(2) {
+    for frame in buf.as_chunks_mut::<2>().0 {
         *gain += (target - *gain).clamp(-step, step);
         frame[0] *= *gain;
         frame[1] *= *gain;
@@ -1661,7 +1661,7 @@ impl Renderer {
         let master = &mut self.master[..n * 2];
         self.master_chain.process(master);
         let mut peaks = [0f32; 2];
-        for frame in master.chunks_exact(2) {
+        for frame in master.as_chunks::<2>().0 {
             peaks[0] = peaks[0].max(frame[0].abs());
             peaks[1] = peaks[1].max(frame[1].abs());
         }
@@ -2701,7 +2701,7 @@ mod tests {
             let (mut m, mut p) = (vec![], vec![]);
             for _ in 0..(seconds * SR as f64 / 256.0) as usize {
                 rig.r.process(&mut rig.out, 4);
-                for f in rig.out.chunks_exact(4) {
+                for f in rig.out.as_chunks::<4>().0 {
                     m.push(f[0]);
                     p.push(f[2]);
                 }
@@ -2751,7 +2751,7 @@ mod tests {
         let mut out = vec![];
         for _ in 0..blocks {
             rig.r.process(&mut rig.out, 4);
-            out.extend(rig.out.chunks_exact(4).map(|f| f[0]));
+            out.extend(rig.out.as_chunks::<4>().0.iter().map(|f| f[0]));
         }
         out
     }
@@ -3462,7 +3462,7 @@ mod tests {
                 },
             );
             rig.r.process(&mut rig.out, 4);
-            out.extend(rig.out.chunks_exact(4).map(|f| f[0]));
+            out.extend(rig.out.as_chunks::<4>().0.iter().map(|f| f[0]));
         }
         out
     }

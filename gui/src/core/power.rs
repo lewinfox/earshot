@@ -176,10 +176,11 @@ pub fn watch() {
             let mut asked: Option<String> = None;
             let mut ask = true;
             let mut logged: Option<Warning> = None;
-            for tick in 0u32.. {
+            let mut tick = 0u32;
+            loop {
                 let mut reading = Reading::read(sys);
                 if reading.profile.is_none() && ask {
-                    if tick % ASK_EVERY == 0 {
+                    if tick.is_multiple_of(ASK_EVERY) {
                         asked = ask_powerprofilesctl();
                         ask = asked.is_some();
                     }
@@ -206,6 +207,7 @@ pub fn watch() {
                     }
                 }
                 std::thread::sleep(TICK);
+                tick = tick.wrapping_add(1);
             }
         });
 }

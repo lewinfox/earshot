@@ -1032,7 +1032,7 @@ fn write_wav(path: &Path, audio: &TrackAudio, stereo: bool) -> std::io::Result<(
     w.write_all(&32u16.to_le_bytes())?;
     w.write_all(b"data")?;
     w.write_all(&(n * frame).to_le_bytes())?;
-    for f in audio.samples.chunks_exact(2) {
+    for f in audio.samples.as_chunks::<2>().0 {
         if stereo {
             w.write_all(&f[0].to_le_bytes())?;
             w.write_all(&f[1].to_le_bytes())?;

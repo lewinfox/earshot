@@ -33,7 +33,7 @@ impl StemAudio {
     pub fn new(stems: [&TrackAudio; STORED], frames: usize) -> StemAudio {
         let mut samples = vec![f16::ZERO; frames * STORED * 2];
         for (s, a) in stems.iter().enumerate() {
-            for (f, lr) in a.samples.chunks_exact(2).take(frames).enumerate() {
+            for (f, lr) in a.samples.as_chunks::<2>().0.iter().take(frames).enumerate() {
                 samples[f * 6 + s * 2] = f16::from_f32(lr[0]);
                 samples[f * 6 + s * 2 + 1] = f16::from_f32(lr[1]);
             }
@@ -68,7 +68,7 @@ impl StemAudio {
     /// worked out from `track`.
     pub fn stem(&self, s: usize, track: &TrackAudio) -> TrackAudio {
         let mut samples = vec![0.0f32; self.frames * 2];
-        for (f, out) in samples.chunks_exact_mut(2).enumerate() {
+        for (f, out) in samples.as_chunks_mut::<2>().0.iter_mut().enumerate() {
             let (l, r) = if s == OTHER {
                 let mut l = track.samples.get(f * 2).copied().unwrap_or(0.0);
                 let mut r = track.samples.get(f * 2 + 1).copied().unwrap_or(0.0);

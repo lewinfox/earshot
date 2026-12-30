@@ -120,7 +120,7 @@ impl Processor for Trim {
     params_impl!();
 
     fn process(&mut self, buf: &mut [f32]) {
-        for frame in buf.chunks_exact_mut(2) {
+        for frame in buf.as_chunks_mut::<2>().0 {
             let g = (self.p.next(0) * self.p.next(1)) as f32;
             frame[0] *= g;
             frame[1] *= g;
@@ -176,7 +176,7 @@ impl Processor for Eq {
     params_impl!();
 
     fn process(&mut self, buf: &mut [f32]) {
-        for frame in buf.chunks_exact_mut(2) {
+        for frame in buf.as_chunks_mut::<2>().0 {
             let g = [self.p.next(0), self.p.next(1), self.p.next(2)];
             for (ch, s) in frame.iter_mut().enumerate() {
                 *s = self.eq.run(ch, *s as f64, g) as f32;
@@ -237,7 +237,7 @@ impl Processor for Filter {
             if !self.filter.active() {
                 continue;
             }
-            for frame in chunk.chunks_exact_mut(2) {
+            for frame in chunk.as_chunks_mut::<2>().0 {
                 for (ch, s) in frame.iter_mut().enumerate() {
                     *s = self.filter.run(ch, *s as f64) as f32;
                 }
@@ -290,7 +290,7 @@ impl Processor for MainOut {
     params_impl!();
 
     fn process(&mut self, buf: &mut [f32]) {
-        for frame in buf.chunks_exact_mut(2) {
+        for frame in buf.as_chunks_mut::<2>().0 {
             let g = self.p.next(0);
             let bal = self.p.next(1);
             frame[0] *= (g * (1.0 - bal).min(1.0)) as f32;

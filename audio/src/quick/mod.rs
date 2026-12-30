@@ -24,7 +24,9 @@ use crate::decode::TrackAudio;
 fn mono(audio: &TrackAudio) -> Vec<f32> {
     audio
         .samples
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|f| 0.5 * (f[0] + f[1]))
         .collect()
 }

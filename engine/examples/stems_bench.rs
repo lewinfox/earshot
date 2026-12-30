@@ -55,7 +55,7 @@ fn main() {
         let mut buf = vec![0.0f32; BLOCK * 2];
         let t = Instant::now();
         let mut blocks = 0usize;
-        for chunk in clip.chunks_exact(BLOCK * 2) {
+        for chunk in clip.as_chunks::<{ BLOCK * 2 }>().0 {
             for k in ks.iter_mut() {
                 buf.copy_from_slice(chunk);
                 k.process(&mut buf, SPEED, 0.0);

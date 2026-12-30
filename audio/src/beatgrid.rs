@@ -270,8 +270,10 @@ impl Beatgrid {
             return Err(GridError::Truncated);
         }
         let times = b[HEADER_LEN..HEADER_LEN + 8 * n]
-            .chunks_exact(8)
-            .map(|c| f64::from_le_bytes(c.try_into().unwrap()))
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .map(|c| f64::from_le_bytes(*c))
             .collect();
         let positions = b[HEADER_LEN + 8 * n..HEADER_LEN + 9 * n].to_vec();
         Self::new(times, positions)

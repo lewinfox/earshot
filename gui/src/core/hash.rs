@@ -317,8 +317,10 @@ fn txxx_fields(body: &[u8]) -> Option<(String, String)> {
         // UTF-16 (with a byte-order mark) and UTF-16BE end it with two.
         1 | 2 => {
             let i = rest
-                .chunks_exact(2)
-                .position(|c| c == [0, 0])
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .position(|c| *c == [0, 0])
                 .map(|i| i * 2)?;
             Some((
                 utf16(&rest[..i], enc == 2),
@@ -342,7 +344,9 @@ fn utf16(b: &[u8], mut big_endian: bool) -> String {
         }
     }
     let units: Vec<u16> = b
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|c| {
             if big_endian {
                 u16::from_be_bytes([c[0], c[1]])

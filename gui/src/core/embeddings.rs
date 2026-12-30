@@ -169,9 +169,8 @@ pub fn normalised(v: &[f32]) -> Option<Vec<f32>> {
 /// Eight running sums, so the compiler can keep them in vector registers.
 pub fn dot(a: &[f32], b: &[f32]) -> f32 {
     let mut acc = [0.0f32; 8];
-    let (ca, cb) = (a.chunks_exact(8), b.chunks_exact(8));
-    let (ra, rb) = (ca.remainder(), cb.remainder());
-    for (x, y) in ca.zip(cb) {
+    let ((ca, ra), (cb, rb)) = (a.as_chunks::<8>(), b.as_chunks::<8>());
+    for (x, y) in ca.iter().zip(cb) {
         for i in 0..8 {
             acc[i] += x[i] * y[i];
         }
@@ -187,14 +186,9 @@ pub fn to_blob(v: &[f32]) -> Vec<u8> {
 
 /// A blob back as a vector; `None` if its length isn't whole floats.
 pub fn from_blob(b: &[u8]) -> Option<Vec<f32>> {
-    if !b.len().is_multiple_of(4) {
-        return None;
-    }
-    Some(
-        b.chunks_exact(4)
-            .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
-            .collect(),
-    )
+    let (floats, rest) = b.as_chunks::<4>();
+    rest.is_empty()
+        .then(|| floats.iter().map(|c| f32::from_le_bytes(*c)).collect())
 }
 
 #[cfg(test)]
