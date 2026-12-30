@@ -276,7 +276,7 @@ pub fn hash_file(store: &Store, file: i64, at: &Location) {
 /// only for a track with no grid, and only a key it hasn't got. A track whose beat
 /// isn't clear enough for a grid keeps the grid it has (or none: it stays
 /// unanalysed, for the detailed analysis to try). Its waveform too, if it hasn't one
-/// (for the track list's and the Flow cards' thumbnails), from the same decode.
+/// or `again` (for the track list's and the Flow cards' thumbnails), from the same decode.
 /// Returns whether a grid was sent to be saved. Blocking (it decodes the file).
 pub fn quick_analyse(store: &Store, id: i64, again: bool) -> Result<bool, String> {
     let reader = &store.reader;
@@ -293,10 +293,11 @@ pub fn quick_analyse(store: &Store, id: i64, again: bool) -> Result<bool, String
     let (audio, tags) = decode::decode(&at)?;
     // As loading it on a deck would: the detailed analysis brings its own later.
     let bins = earshot_engine::waveform::BINS_PER_SECOND;
-    if reader
-        .waveform(id, bins)
-        .map_err(|e| e.to_string())?
-        .is_none()
+    if again
+        || reader
+            .waveform(id, bins)
+            .map_err(|e| e.to_string())?
+            .is_none()
     {
         store.send(StoreCmd::SaveWaveform {
             track: id,

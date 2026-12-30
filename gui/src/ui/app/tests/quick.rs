@@ -215,4 +215,22 @@ fn loading_and_the_menus_analyse_run_the_quick_analysis() {
     h.state_mut()
         .dispatch(LibraryCmd::QuickAnalyse(vec![second]).into());
     settle_until(&mut h, |a| a.index.get(second).unwrap().quick());
+
+    // Both draw the waveform again, whatever's saved: here, a blank one.
+    let thumb = |a: &EarshotApp| a.panels.library.media.previews.get(&second).cloned();
+    let drawn = thumb(h.state()).expect("a thumbnail");
+    let detailed = LibraryCmd::Analyse {
+        tracks: vec![second],
+        dynamic: false,
+        asked: true,
+    };
+    for again in [LibraryCmd::QuickAnalyse(vec![second]), detailed] {
+        h.state().lib.store.send(StoreCmd::SaveWaveform {
+            track: second,
+            data: vec![0; 4000],
+        });
+        settle_until(&mut h, |a| thumb(a).as_ref() != Some(&drawn));
+        h.state_mut().dispatch(again.into());
+        settle_until(&mut h, |a| thumb(a).as_ref() == Some(&drawn));
+    }
 }

@@ -24,7 +24,7 @@ use crate::ui::theme::THEME;
 /// Waveform thumbnails and cover art, by track. One cache for every list.
 #[derive(Default)]
 pub struct Media {
-    previews: HashMap<TrackId, Vec<u8>>,
+    pub previews: HashMap<TrackId, Vec<u8>>,
     thumbs: HashMap<TrackId, TextureHandle>,
     /// `None` while it loads, or when the file has none.
     pub art: HashMap<TrackId, Option<TextureHandle>>,
