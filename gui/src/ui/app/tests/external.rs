@@ -74,7 +74,7 @@ fn an_imported_playlist_lists_its_tracks() {
         )],
     };
     // No library folders at all, as on a new install.
-    let music = h.state().panels.library.browser.folders[0].clone();
+    let music = h.state().panels.library.main.browser.folders[0].clone();
     h.state_mut().dispatch(LibraryCmd::RemoveRoot(music).into());
     settle_until(&mut h, |a| a.index.tracks().is_empty());
     let done = store.import(save).unwrap();
@@ -91,7 +91,7 @@ fn an_imported_playlist_lists_its_tracks() {
         .expect("the playlist");
     h.state_mut().dispatch(CollectionCmd::Open(id).into());
     steps(&mut h, 3);
-    assert_eq!(h.state().panels.library.browser.shown().len(), 2);
+    assert_eq!(h.state().panels.library.main.browser.shown().len(), 2);
     // Drawn, too: not the "no library folders" message instead.
     assert!(
         h.query_by_label("No library folders yet. Menu > Import > Folder...")

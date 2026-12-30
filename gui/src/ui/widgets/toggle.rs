@@ -1,6 +1,6 @@
 //! On/off and one-of-a-few choices, outside Perform's hardware. [`Toggle`] is a small
 //! switch with its label ("follow playhead"); [`segmented`] is a row of joined
-//! segments with one lit ("Original | Straightened", "Drop | Hold | Build").
+//! segments with one lit ("Original | Straightened").
 
 use egui::{
     Align2, CornerRadius, FontId, Rect, Response, Sense, Shape, Stroke, StrokeKind, Ui, Widget,

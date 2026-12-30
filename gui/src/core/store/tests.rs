@@ -1353,7 +1353,7 @@ fn smart_playlists_run_their_query_in_sql_like_in_memory() {
     for (name, artist, genre, bpm, key) in [
         ("Deep Space", "Daft", "Deep House; Techno", 124.0, "Am"),
         ("Shallow", "Daft", "House", 128.0, "8A"),
-        ("Other", "Someone", "Techno;Deep House", 140.0, "C"),
+        ("Other", "Someone;Guest", "Techno;Deep House", 140.0, "C"),
         ("Warm Up", "Someone", "", 122.0, "9A"),
     ] {
         let mut f = file(&dir.join("music").join(format!("{name}.mp3")), name, None);
@@ -1418,6 +1418,9 @@ fn smart_playlists_run_their_query_in_sql_like_in_memory() {
         "title=shallow",
         "genre=house",
         "genre=techno",
+        "artist=someone",
+        "artist=guest",
+        "artist=\"someone;guest\"",
         "genre=\"deep house\"",
         "genre:house",
         "-genre=techno",
@@ -1475,10 +1478,14 @@ fn smart_playlists_run_their_query_in_sql_like_in_memory() {
             assert_eq!(sql, mem, "{q}");
         }
     }
-    // An exact genre is one of a track's several, whole: "house" isn't "deep house".
+    // An exact genre or artist is one of a track's several, whole: "house" isn't
+    // "deep house".
     for (q, want) in [
         ("genre=house", vec!["Shallow"]),
         ("genre=\"deep house\"", vec!["Deep Space", "Other"]),
+        // An exact artist too: one of several.
+        ("artist=someone", vec!["Other", "Warm Up"]),
+        ("artist=guest", vec!["Other"]),
     ] {
         w.set_query(1, q).unwrap();
         let mut got: Vec<i64> = read::collection_tracks(w.conn(), 1).unwrap();

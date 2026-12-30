@@ -24,6 +24,8 @@ pub const STACK_GAP: f32 = 4.0;
 /// The library's panes' least widths, and the track list's.
 pub const SOURCE_MIN_W: f32 = 140.0;
 pub const ASIDE_MIN_W: f32 = 220.0;
+/// The Browse pane (a second library browser) at its narrowest: its source and list.
+pub const BROWSE_MIN_W: f32 = 420.0;
 pub const TABLE_MIN_W: f32 = 240.0;
 /// A Prepare tool's, beside the library; and the library's beside it.
 pub const TOOL_MIN_W: f32 = 320.0;

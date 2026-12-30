@@ -26,7 +26,7 @@ pub fn summarise(audio: &TrackAudio) -> Vec<u8> {
     let mut count = 0usize;
     let mut bin = 0usize;
     let mut next_edge = frames_per_bin;
-    for (i, frame) in audio.samples.chunks_exact(2).enumerate() {
+    for (i, frame) in audio.samples.as_chunks::<2>().0.iter().enumerate() {
         let x = 0.5 * (frame[0] + frame[1]);
         lp_lo += a_lo * (x - lp_lo);
         lp_hi += a_hi * (x - lp_hi);
@@ -109,12 +109,14 @@ pub fn detail(audio: &TrackAudio) -> Vec<u8> {
     let bins = (audio.frames() as f64 / frames_per_bin).ceil() as usize;
     let peak = audio
         .samples
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .fold(1e-9f32, |m, f| m.max((0.5 * (f[0] + f[1])).abs()));
     let mut out = Vec::with_capacity(bins * 2);
     let (mut lo, mut hi) = (f32::MAX, f32::MIN);
     let mut next_edge = frames_per_bin;
-    for (i, f) in audio.samples.chunks_exact(2).enumerate() {
+    for (i, f) in audio.samples.as_chunks::<2>().0.iter().enumerate() {
         let x = 0.5 * (f[0] + f[1]) / peak;
         lo = lo.min(x);
         hi = hi.max(x);
@@ -165,7 +167,7 @@ mod tests {
         assert!(d[20] > 250 && d[21] >= d[20], "{:?}", &d[18..24]);
         // Bin 30 is at 15 ms = three quarters: the bottom.
         assert!(d[61] < 6, "{:?}", &d[58..64]);
-        for b in d.chunks_exact(2) {
+        for b in d.as_chunks::<2>().0 {
             assert!(b[0] <= b[1] && b[1] - b[0] < 25);
         }
     }

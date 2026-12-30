@@ -13,7 +13,7 @@ pub enum AnalyserId {
     Waveform,
     /// LUFS and peak (`track_features` lufs, peak): auto-gain.
     Loudness,
-    /// The placeholder energy (`track_features` energy): suggestions.
+    /// The placeholder energy (`track_features` energy): shown, not scored.
     Energy,
     /// The musical key (`track_features` key_pc, key_minor, key_confidence): what a
     /// track shows as its key unless its tags, another library or the user says.

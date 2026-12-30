@@ -14,7 +14,7 @@ pub fn energy(audio: &TrackAudio) -> f64 {
     let mut lp = 0.0f64;
     let (mut sum, mut high, mut all) = (0.0f64, 0.0f64, 0.0f64);
     let mut windows = Vec::new();
-    for (i, f) in audio.samples.chunks_exact(2).enumerate() {
+    for (i, f) in audio.samples.as_chunks::<2>().0.iter().enumerate() {
         let x = 0.5 * (f[0] + f[1]) as f64;
         lp += a * (x - lp);
         let h = x - lp;

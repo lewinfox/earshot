@@ -51,6 +51,7 @@ impl EarshotApp {
                 let in_library = self
                     .panels
                     .library
+                    .main
                     .browser
                     .folders
                     .iter()

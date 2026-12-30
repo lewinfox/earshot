@@ -10,14 +10,15 @@ use std::collections::HashMap;
 use egui::{Align, RichText, Ui};
 
 use super::drag::Origin;
+use super::rows::{self, Among, Order};
 use super::table::{ColumnId, Filter, TableState, TableView, TrackTable};
-use super::tracks::{Media, MenuAt};
-use crate::core::collections::{CollectionCmd, CollectionId, CollectionKind};
+use super::tracks::Media;
+use crate::core::collections::{CollectionCmd, CollectionId, CollectionKind, Rearranged, places};
 use crate::core::command::Command;
 use crate::core::index::LibraryCmd;
 use crate::core::library::{self, Subdir};
 use crate::core::query::{self, Expr, Query, Sort};
-use crate::core::selection::Selection;
+use crate::core::selection::{Row, Selection, tracks_of};
 use crate::core::store::PlaySession;
 use crate::core::track::{Status, Track, TrackId};
 use crate::ui::panels::CoreView;
@@ -108,6 +109,12 @@ type BuiltFor = ((u64, u64, u64), Sort, Result<Expr, String>);
 
 #[derive(Default)]
 pub struct LibraryUi {
+    /// Its track table's id, unique on screen (there are two browsers).
+    table_id: &'static str,
+    /// The key the key strip measures moves from: the Camelot pane's reference.
+    pub reference_key: Option<crate::core::keys::Camelot>,
+    /// Where the key strip was last drawn.
+    pub strip: Option<super::camelot::Strip>,
     /// *By analysis* is open, as of the last frame: its rows are the knob's then.
     analysis_open: bool,
     /// How many tracks each folder shown in the Storage tree has.
@@ -130,7 +137,13 @@ pub struct LibraryUi {
     /// What's wrong with the search as typed.
     error: Option<String>,
     /// The rows shown, in order.
-    shown: Vec<TrackId>,
+    shown: Vec<Row>,
+    /// The playlist `shown` is of, with its entries then.
+    playlist: Option<(CollectionId, Vec<TrackId>)>,
+    /// Its tracks that are in it more than once, and where.
+    repeats: HashMap<TrackId, Vec<usize>>,
+    /// How a playlist is about to change ([`Self::rearranged`]).
+    rearranged: Option<(CollectionId, Rearranged)>,
     /// What `shown` was worked out for: (library, collections, this pane) revisions,
     /// and the table's sort and filters.
     built_for: Option<BuiltFor>,
@@ -152,6 +165,14 @@ pub struct LibraryUi {
 }
 
 impl LibraryUi {
+    /// `table_id`: its track table's, unique on screen.
+    pub fn new(table_id: &'static str) -> LibraryUi {
+        LibraryUi {
+            table_id,
+            ..LibraryUi::default()
+        }
+    }
+
     pub fn scope(&self) -> &Scope {
         &self.scope
     }
@@ -172,8 +193,8 @@ impl LibraryUi {
     /// One step of [`Self::reveal`] a frame, with the list as it is now.
     fn reveal_step(&mut self, ui: &Ui, table: &mut TableState) {
         let Some(t) = self.reveal else { return };
-        if let Some(i) = self.shown.iter().position(|&s| s == t) {
-            self.sel.select_only(t);
+        if let Some(i) = self.shown.iter().position(|r| r.track == t) {
+            self.sel.select_only(self.shown[i]);
             self.scroll_to = Some(i);
             self.reveal = None;
             return;
@@ -204,10 +225,22 @@ impl LibraryUi {
         self.rev += 1;
     }
 
+    /// The tracks listed, in order, each once (a playlist can have one twice).
+    pub fn tracks(&self) -> Vec<TrackId> {
+        tracks_of(&self.shown)
+    }
+
     /// The rows shown, in order.
     #[cfg(test)]
-    pub fn shown(&self) -> &[TrackId] {
-        &self.shown
+    pub fn shown(&self) -> Vec<TrackId> {
+        self.shown.iter().map(|r| r.track).collect()
+    }
+
+    /// The selected rows' positions in the playlist listed.
+    #[cfg(test)]
+    pub fn selected_entries(&self) -> Vec<usize> {
+        let rows = self.sel.in_order(&self.shown);
+        rows.iter().filter_map(|r| r.at).collect()
     }
 
     /// The sessions as listed.
@@ -282,9 +315,49 @@ impl LibraryUi {
         self.sel.focused()
     }
 
-    /// The selected tracks, in the order the list shows them.
+    /// The selected tracks, in the order the list shows them (each once).
     pub fn selected(&self) -> Vec<TrackId> {
-        self.sel.in_order(&self.shown)
+        tracks_of(&self.sel.in_order(&self.shown))
+    }
+
+    /// A playlist is about to be changed this way: once it has been, the rows selected
+    /// are the same entries, wherever they went.
+    pub fn rearranged(&mut self, playlist: CollectionId, how: Rearranged) {
+        self.rearranged = Some((playlist, how));
+    }
+
+    /// The rows were worked out again: keep the selection on what it was on.
+    fn follow_selection(&mut self, now: Option<(CollectionId, Vec<TrackId>)>) {
+        match (&self.playlist, &now) {
+            (Some((a, old)), Some((b, new))) if a == b => {
+                if old != new {
+                    let how = match self.rearranged.take() {
+                        Some((id, how)) if id == *b && how.tracks == *new => how,
+                        _ => Rearranged::guess(old, new),
+                    };
+                    let mut went = vec![None; old.len()];
+                    for (at, was) in how.was.iter().enumerate() {
+                        if let Some(was) = *was {
+                            went[was] = Some(at);
+                        }
+                    }
+                    self.sel.map(|r| {
+                        let at = went.get(r.at?).copied().flatten()?;
+                        Some(Row { at: Some(at), ..r })
+                    });
+                }
+            }
+            (None, None) => {}
+            // Into a playlist, out of one, or to another.
+            _ => self.sel.move_to(&self.shown),
+        }
+        self.repeats = now.as_ref().map_or_else(HashMap::new, |(_, tracks)| {
+            let mut p = places(tracks);
+            p.retain(|_, at| at.len() > 1);
+            p
+        });
+        self.playlist = now;
+        self.sel.retain(&self.shown);
     }
 
     pub fn move_focus(&mut self, delta: i32) {
@@ -397,32 +470,52 @@ impl LibraryUi {
                 Some(c) => Some(c.tracks.clone()),
             },
         };
-        self.shown = v.lib.query(&q, v.collections, within.as_deref());
+        // A playlist's rows are its entries; any other list's, tracks.
+        let playlist = self
+            .collection()
+            .and_then(|id| v.collections.get(id))
+            .filter(|c| c.kind == CollectionKind::Playlist)
+            .map(|c| (c.id, c.tracks.clone()));
+        let among = match (&playlist, &within) {
+            (Some((_, entries)), _) => Among::Entries(entries),
+            (None, Some(tracks)) => Among::Tracks(tracks),
+            (None, None) => Among::Library,
+        };
+        self.shown = rows::rows(v, among, &q.expr, &Order::from(q.sort));
         if self.scope == Scope::Duplicates {
-            self.shown =
-                keep_groups_together(&self.shown, self.duplicates.as_deref().unwrap_or(&[]));
+            let found: Vec<TrackId> = self.shown.iter().map(|r| r.track).collect();
+            let groups = self.duplicates.as_deref().unwrap_or(&[]);
+            let together = keep_groups_together(&found, groups);
+            self.shown = together.into_iter().map(Row::from).collect();
         }
-        self.sel.retain(&self.shown);
-        self.unanalysed = self
-            .shown
-            .iter()
-            .copied()
+        self.follow_selection(playlist);
+        self.unanalysed = tracks_of(&self.shown)
+            .into_iter()
             .filter(|id| v.lib.get(*id).is_some_and(|t| !t.has_grid()))
             .collect();
     }
 
-    /// The list is a playlist in its own order, so its rows are its entries and can
-    /// be dragged to a new place.
-    fn reorderable(&self, v: &CoreView, table: &TableState) -> bool {
-        self.collection()
+    /// Whether the list's rows can be dragged to a new place: `None` if it isn't a
+    /// playlist (it has no order of its own), `Some(Ok)` if it's a playlist in its own
+    /// order (its rows are its entries), else why not, in words.
+    fn reorder(&self, v: &CoreView, table: &TableState) -> Option<Result<(), String>> {
+        let c = self
+            .collection()
             .and_then(|id| v.collections.get(id))
-            // (Not while some of its tracks are left out: rows aren't its entries then.)
-            .is_some_and(|c| {
-                c.kind == CollectionKind::Playlist && !c.tracks.iter().any(|t| v.lib.is_hidden(*t))
-            })
-            && self.query == Query::default()
-            && table.sort.is_none()
-            && !table.has_filters()
+            .filter(|c| c.kind == CollectionKind::Playlist)?;
+        let mut why = Vec::new();
+        // (Not while some of its tracks are left out: rows aren't its entries then.)
+        if c.tracks.iter().any(|t| v.lib.is_hidden(*t)) {
+            why.push("missing tracks that are only in a bucket, while offline".to_string());
+        }
+        if self.query != Query::default() {
+            why.push("searched".to_string());
+        }
+        why.extend(table.out_of_order());
+        Some(match why.is_empty() {
+            true => Ok(()),
+            false => Err(why.join(", ")),
+        })
     }
 
     // ---- the Explorer -------------------------------------------------------------------
@@ -717,8 +810,26 @@ impl LibraryUi {
             table.offer_source();
         }
         self.refresh(v, table);
+        // A playlist or crate's title says how many tracks are listed and how long
+        // they play: `my playlist (30) 01:03:04`.
+        let listed = match &self.scope {
+            Scope::Collection(id) => v.collections.get(*id).is_some_and(|c| {
+                matches!(
+                    c.kind,
+                    CollectionKind::Playlist | CollectionKind::Crate | CollectionKind::Smart
+                )
+            }),
+            _ => false,
+        };
         ui.horizontal(|ui| {
             ui.label(RichText::new(self.title(v)).strong());
+            if listed && !self.scanning {
+                let tracks: Vec<TrackId> = self.shown.iter().map(|r| r.track).collect();
+                ui.label(
+                    RichText::new(crate::ui::util::count_and_length(v.lib, &tracks))
+                        .color(THEME.muted),
+                );
+            }
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                 let n = self.unanalysed.len();
                 let label = if n == 0 {
@@ -737,11 +848,14 @@ impl LibraryUi {
                     out.push(LibraryCmd::QuickAnalyse(self.unanalysed.clone()).into());
                 }
                 let count = if self.scanning {
-                    "scanning…".into()
+                    Some("scanning…".into())
                 } else {
-                    format!("{} tracks", self.shown.len())
+                    // (A playlist's count is by its title.)
+                    (!listed).then(|| format!("{} tracks", self.shown.len()))
                 };
-                ui.label(RichText::new(count).color(THEME.muted));
+                if let Some(count) = count {
+                    ui.label(RichText::new(count).color(THEME.muted));
+                }
                 // Why the lists are shorter than they were.
                 if let n @ 1.. = v.lib.hidden_count() {
                     // (In a few words where the list is narrow, beside a tool.)
@@ -775,6 +889,8 @@ impl LibraryUi {
                 }
             });
         });
+        // The keys, to filter by (as the Camelot wheel does).
+        self.strip = Some(super::camelot::key_strip(ui, table, self.reference_key));
         if self.scope == Scope::Duplicates {
             let text = match &self.duplicates {
                 None => "Looking for tracks with the same audio…".to_string(),
@@ -861,22 +977,26 @@ impl LibraryUi {
             self.sel.select_all(&self.shown);
         }
         let viewing = self.collection();
-        let reorder = self.reorderable(v, table);
+        let order = self.reorder(v, table);
+        let reorder = matches!(order, Some(Ok(())));
+        let no_reorder = order.and_then(Result::err);
         let takes_drops = viewing
             .and_then(|id| v.collections.get(id))
             .is_some_and(|c| c.kind.takes_tracks());
         let shown = std::mem::take(&mut self.shown);
         let res = TrackTable {
-            id: "library",
+            id: self.table_id,
             rows: &shown,
             state: table,
             available: self.view(v).available(),
             sel: &mut self.sel,
             origin: viewing.map_or(Origin::Library, Origin::Collection),
-            menu: MenuAt { viewing },
+            viewing,
             row_height: 26.0,
             reorder,
+            no_reorder,
             takes_drops,
+            repeats: Some(&self.repeats),
             scores: None,
             scroll_to: self.scroll_to.take(),
             show_selection: true,

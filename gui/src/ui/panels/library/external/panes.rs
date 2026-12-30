@@ -11,7 +11,7 @@ use std::borrow::Cow;
 
 use egui::{RichText, Ui};
 
-use super::{ExternalUi, Scan};
+use super::{ExtView, ExternalUi, Scan};
 use crate::core::command::Command;
 use crate::core::drives::Drive;
 use crate::core::external::ExternalCmd;
@@ -111,8 +111,9 @@ impl ExternalUi {
         }
     }
 
-    /// What the middle shows for `pane`, if it's one of ours and something is picked.
-    pub fn middle(&self, pane: Pane) -> Option<Middle> {
+    /// What `view`'s middle shows for `pane`, if it's one of ours and something is
+    /// picked.
+    pub fn middle(&self, view: &ExtView, pane: Pane) -> Option<Middle> {
         let open_in = |s: &Source| match pane {
             Pane::Program(k) => s.kind == k,
             Pane::Library(id) => s.id == id,
@@ -121,31 +122,38 @@ impl ExternalUi {
         };
         if let Pane::Stick(id) = pane
             && let Some(d) = self.drives.iter().find(|d| d.id() == id)
-            && self.stick.open.as_ref() == Some(&d.path)
+            && view.stick.open.as_ref() == Some(&d.path)
         {
             return Some(Middle::Stick);
         }
-        let (open, _) = self.open.as_ref()?;
+        let (open, _) = view.open.as_ref()?;
         self.source(*open)
             .is_some_and(open_in)
             .then_some(Middle::Tracks)
     }
 
     /// A pane: the source's name, then what it has.
-    pub fn pane(&mut self, ui: &mut Ui, pane: Pane, v: &CoreView, out: &mut Vec<Command>) {
+    pub fn pane(
+        &mut self,
+        view: &mut ExtView,
+        ui: &mut Ui,
+        pane: Pane,
+        v: &CoreView,
+        out: &mut Vec<Command>,
+    ) {
         egui::ScrollArea::vertical()
             .auto_shrink(false)
             .show(ui, |ui| match pane {
-                Pane::Program(kind) => self.program_pane(ui, kind, out),
+                Pane::Program(kind) => self.program_pane(view, ui, kind, out),
                 Pane::Library(id) => {
                     if let Some(s) = self.source(id).cloned() {
                         heading(ui, &s.name);
-                        self.library(ui, &s, out);
+                        self.library(view, ui, &s, out);
                     }
                 }
                 Pane::Stick(id) => {
                     if let Some(d) = self.drives.iter().find(|d| d.id() == id).cloned() {
-                        self.stick_pane(ui, &d, v, out);
+                        self.stick_pane(view, ui, &d, v, out);
                     }
                 }
                 _ => {}
@@ -153,11 +161,17 @@ impl ExternalUi {
         self.status_box(ui, out);
     }
 
-    fn program_pane(&mut self, ui: &mut Ui, kind: SourceKind, out: &mut Vec<Command>) {
+    fn program_pane(
+        &mut self,
+        view: &mut ExtView,
+        ui: &mut Ui,
+        kind: SourceKind,
+        out: &mut Vec<Command>,
+    ) {
         heading(ui, kind.label());
         let found = self.entries().into_iter().find(|(k, _)| *k == kind);
         match found {
-            Some((_, Some(source))) => self.library(ui, &source, out),
+            Some((_, Some(source))) => self.library(view, ui, &source, out),
             _ => {
                 let label = kind.label();
                 match self.scan {
@@ -200,26 +214,33 @@ impl ExternalUi {
     /// A stick's pane: its light and Eject, then each library on it. Picking it
     /// shows the stick in the middle; playlists dropped anywhere on the pane go
     /// onto it.
-    fn stick_pane(&mut self, ui: &mut Ui, d: &Drive, v: &CoreView, out: &mut Vec<Command>) {
+    fn stick_pane(
+        &mut self,
+        view: &mut ExtView,
+        ui: &mut Ui,
+        d: &Drive,
+        v: &CoreView,
+        out: &mut Vec<Command>,
+    ) {
         // The stick in the middle, unless one of its playlists is.
-        let showing_one = self
+        let showing_one = view
             .open
             .as_ref()
             .and_then(|(id, _)| self.source(*id))
             .is_some_and(|s| self.on_a_stick(s).is_some_and(|x| x.path == d.path));
-        if !showing_one && self.stick.open.as_ref() != Some(&d.path) {
-            self.stick.open(d);
+        if !showing_one && view.stick.open.as_ref() != Some(&d.path) {
+            view.stick.open(d);
         }
         ui.horizontal(|ui| {
             self.light(ui, v, d);
-            let selected = self.stick.open.as_ref() == Some(&d.path);
+            let selected = view.stick.open.as_ref() == Some(&d.path);
             if ui
                 .selectable_label(selected, RichText::new(&d.label).strong().size(14.0))
                 .on_hover_text("What's on it, and its files")
                 .clicked()
             {
-                self.stick.open(d);
-                self.open = None;
+                view.stick.open(d);
+                view.open = None;
             }
             self.eject_button(ui, v, d, out);
         });
@@ -233,7 +254,7 @@ impl ExternalUi {
         }
         for s in libraries {
             muted(ui, short_kind(s.kind));
-            self.library(ui, &s, out);
+            self.library(view, ui, &s, out);
             ui.add_space(6.0);
         }
         self.stick_drop(ui, ui.max_rect(), v, d);

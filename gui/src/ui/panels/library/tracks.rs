@@ -13,6 +13,7 @@ use crate::core::edit::{EditCmd, Field, Value};
 use crate::core::external::ExternalCmd;
 use crate::core::index::LibraryCmd;
 use crate::core::outside::is_outside;
+use crate::core::selection::Row;
 use crate::core::track::{AnalysisState, Track, TrackId};
 use crate::ui::panels::CoreView;
 use crate::ui::panels::deck::wave;
@@ -23,7 +24,7 @@ use crate::ui::theme::THEME;
 /// Waveform thumbnails and cover art, by track. One cache for every list.
 #[derive(Default)]
 pub struct Media {
-    previews: HashMap<TrackId, Vec<u8>>,
+    pub previews: HashMap<TrackId, Vec<u8>>,
     thumbs: HashMap<TrackId, TextureHandle>,
     /// `None` while it loads, or when the file has none.
     pub art: HashMap<TrackId, Option<TextureHandle>>,
@@ -167,9 +168,12 @@ pub fn status_mark(ui: &mut Ui, t: &Track, state: Option<&AnalysisState>) {
 
 /// Where the menu was opened, for the actions that depend on it.
 #[derive(Clone, Copy, Default)]
-pub struct MenuAt {
+pub struct MenuAt<'a> {
     /// The crate, playlist or Flow being shown, for "Remove from".
     pub viewing: Option<CollectionId>,
+    /// In a playlist, the rows it acts on: "Remove from" takes out these entries, not
+    /// every copy of their tracks. Empty in any other list.
+    pub entries: &'a [Row],
 }
 
 /// A streaming track's menu: open it where it plays (SoundCloud's player, in the
@@ -214,7 +218,9 @@ pub fn track_menu(ui: &mut Ui, sel: &[TrackId], v: &CoreView, at: MenuAt, out: &
         load_items(ui, first, v.decks, out);
         ui.separator();
     }
-    add_to_menus(ui, sel, v, out);
+    // From a playlist to another, a track picked twice goes twice.
+    let copies: Vec<TrackId> = at.entries.iter().map(|r| r.track).collect();
+    add_to_menus(ui, sel, &copies, v, out);
     // Another library's tracks, not in earshot's: load, add (which imports them),
     // import, show; nothing else is about them.
     if sel.iter().any(|&id| is_outside(id)) {
@@ -242,16 +248,26 @@ pub fn track_menu(ui: &mut Ui, sel: &[TrackId], v: &CoreView, at: MenuAt, out: &
         && c.kind.takes_tracks()
         && v.open_flow != Some(c.id)
         && ui
-            .button(format!("{} from \"{}\"", count("Remove", n), c.name))
+            .button(format!(
+                "{} from \"{}\"",
+                count("Remove", n.max(at.entries.len())),
+                c.name
+            ))
             .clicked()
     {
-        out.push(
+        let entries: Vec<usize> = at.entries.iter().filter_map(|r| r.at).collect();
+        let cmd = if entries.is_empty() {
             CollectionCmd::RemoveTracks {
                 from: c.id,
                 tracks: sel.to_vec(),
             }
-            .into(),
-        );
+        } else {
+            CollectionCmd::RemoveEntries {
+                playlist: c.id,
+                at: entries,
+            }
+        };
+        out.push(cmd.into());
         ui.close();
     }
     let edit = crate::ui::panels::status::edit_metadata_label(n);
@@ -411,13 +427,18 @@ fn downloads(n: usize) -> String {
 
 /// "Add to Playlist ▸", "Add to Crate ▸", "Add to Flow ▸": each lists that tree, its
 /// folders as submenus, with "New …" at the top. Added to a Flow, tracks are new
-/// cards not linked to any other.
-pub fn add_to_menus(ui: &mut Ui, sel: &[TrackId], v: &CoreView, out: &mut Vec<Command>) {
-    for kind in [
-        CollectionKind::Playlist,
-        CollectionKind::Crate,
-        CollectionKind::Flow,
-    ] {
+/// cards not linked to any other. `copies`: what a playlist gets instead of `sel`
+/// (a track more than once), if it isn't empty.
+pub fn add_to_menus(
+    ui: &mut Ui,
+    sel: &[TrackId],
+    copies: &[TrackId],
+    v: &CoreView,
+    out: &mut Vec<Command>,
+) {
+    let copies = if copies.is_empty() { sel } else { copies };
+    add_to_menu(ui, CollectionKind::Playlist, copies, v, out);
+    for kind in [CollectionKind::Crate, CollectionKind::Flow] {
         add_to_menu(ui, kind, sel, v, out);
     }
 }

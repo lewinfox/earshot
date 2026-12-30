@@ -61,6 +61,7 @@ impl EarshotApp {
                 self.held_keys.insert(key, release);
             }
             if let Some(cmd) = press {
+                crate::ui::panels::deck::flash::pressed(ctx, b.control, b.value());
                 self.dispatch(cmd);
             }
         }

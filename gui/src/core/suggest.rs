@@ -23,34 +23,12 @@ const UNMIXABLE: f64 = 0.3;
 /// Multiplies the total for a track already played this session.
 const PLAYED: f64 = 0.2;
 
-/// Desired energy change after the reference.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-pub enum Direction {
-    Drop,
-    #[default]
-    Hold,
-    Build,
-}
-
-impl Direction {
-    pub fn delta(self) -> f32 {
-        match self {
-            Direction::Drop => -0.15,
-            Direction::Hold => 0.0,
-            Direction::Build => 0.15,
-        }
-    }
-}
-
 /// What a scored track needs to know about itself.
 #[derive(Clone, Copy, Debug)]
 pub struct Candidate {
     pub id: i64,
     pub bpm: Option<f64>,
     pub key: Option<Camelot>,
-    /// Ranked across the library, 0..1. `None`: not measured (another library's
-    /// track), so it's scored on BPM and key.
-    pub energy: Option<f32>,
 }
 
 pub struct Reference<'a> {
@@ -59,8 +37,6 @@ pub struct Reference<'a> {
     pub bpm: Option<f64>,
     /// Effective key: shifted by the tempo fader unless the deck has keylock on.
     pub key: Option<Camelot>,
-    pub energy: Option<f32>,
-    pub direction: Direction,
     /// Tracks already played this session score lower.
     pub played: &'a HashSet<i64>,
     /// Tracks never to suggest (say, the ones already in the Flow being built).
@@ -84,7 +60,8 @@ pub struct Part {
 pub struct Scored {
     pub id: i64,
     pub total: f64,
-    /// Every feature, in the scorer's order.
+    /// Every feature, in the scorer's order. Not shown, only tested.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub parts: Vec<Part>,
     /// Candidate tempo after half/double-time matching, as a change from the reference.
     pub tempo_change: Option<f64>,
@@ -196,8 +173,6 @@ pub trait Feature: Send + Sync {
 pub struct Key;
 /// Within [`TEMPO_TOLERANCE`], allowing half and double time.
 pub struct Tempo;
-/// Energy moving the way the [`Direction`] asks.
-pub struct Energy;
 
 impl Feature for Key {
     fn name(&self) -> &'static str {
@@ -218,16 +193,6 @@ impl Feature for Tempo {
     }
 }
 
-impl Feature for Energy {
-    fn name(&self) -> &'static str {
-        "energy"
-    }
-    fn score(&self, r: &Reference, c: &Candidate) -> Option<f64> {
-        let off = (c.energy? - r.energy? - r.direction.delta()).abs() as f64;
-        Some((1.0 - off * 3.0).max(0.0))
-    }
-}
-
 fn change(r: &Reference, c: &Candidate) -> Option<f64> {
     match (r.bpm, c.bpm) {
         (Some(rb), Some(cb)) if rb > 0.0 && cb > 0.0 => Some(tempo_change(rb, cb)),
@@ -244,11 +209,7 @@ pub struct Scorer {
 impl Default for Scorer {
     fn default() -> Self {
         Scorer {
-            features: vec![
-                (Box::new(Key), 0.35),
-                (Box::new(Tempo), 0.3),
-                (Box::new(Energy), 0.1),
-            ],
+            features: vec![(Box::new(Key), 0.35), (Box::new(Tempo), 0.3)],
         }
     }
 }
@@ -348,12 +309,11 @@ mod tests {
     use super::*;
     use crate::core::keys::parse_key;
 
-    fn cand(id: i64, bpm: f64, key: &str, energy: f32) -> Candidate {
+    fn cand(id: i64, bpm: f64, key: &str) -> Candidate {
         Candidate {
             id,
             bpm: Some(bpm),
             key: parse_key(key),
-            energy: Some(energy),
         }
     }
 
@@ -362,29 +322,10 @@ mod tests {
             id: 0,
             bpm: Some(125.0),
             key: parse_key("8A"),
-            energy: Some(0.5),
-            direction: Direction::Build,
             played,
             exclude,
             bpm_range: 0.10,
         }
-    }
-
-    #[test]
-    fn a_track_without_energy_is_scored_on_bpm_and_key() {
-        let (played, exclude) = (HashSet::new(), HashSet::new());
-        let r = reference(&played, &exclude);
-        let unmeasured = Candidate {
-            energy: None,
-            ..cand(1, 125.0, "8A", 0.0)
-        };
-        let s = suggest(&r, &[unmeasured], 1);
-        assert_eq!(s[0].part("energy"), None);
-        assert!(
-            (s[0].total - 1.0).abs() < 1e-9,
-            "a perfect BPM and key: {}",
-            s[0].total
-        );
     }
 
     #[test]
@@ -438,12 +379,12 @@ mod tests {
         let (played, none) = (HashSet::from([4]), HashSet::new());
         let r = reference(&played, &none);
         let cands = [
-            cand(0, 125.0, "8A", 0.5),  // the reference itself
-            cand(1, 125.0, "8A", 0.65), // same key, a bit more energy
-            cand(2, 125.0, "8A", 0.35), // same key, less energy
-            cand(3, 134.0, "8A", 0.65), // in range, but too far to mix easily
-            cand(4, 125.0, "8A", 0.65), // already played
-            cand(5, 126.0, "2B", 0.65), // clashing key
+            cand(0, 125.0, "8A"), // the reference itself
+            cand(1, 125.0, "8A"), // same key and BPM
+            cand(2, 126.0, "8A"), // same key, a bit faster
+            cand(3, 134.0, "8A"), // in range, but too far to mix easily
+            cand(4, 125.0, "8A"), // already played
+            cand(5, 126.0, "2B"), // clashing key
         ];
         let ids: Vec<i64> = suggest(&r, &cands, 10).iter().map(|s| s.id).collect();
         assert_eq!(ids, vec![1, 2, 5, 4, 3]);
@@ -457,15 +398,15 @@ mod tests {
         let mut r = reference(&none, &none); // 125 BPM
         let unknown = Candidate {
             bpm: None,
-            ..cand(7, 0.0, "8A", 0.5)
+            ..cand(7, 0.0, "8A")
         };
         let cands = [
-            cand(1, 137.5, "8A", 0.5), // +10 %
-            cand(2, 112.5, "8A", 0.5), // -10 %
-            cand(3, 138.0, "8A", 0.5), // just over
-            cand(4, 66.0, "8A", 0.5),  // half time, +5.6 %
-            cand(5, 250.0, "8A", 0.5), // double time
-            cand(6, 100.0, "8A", 0.5), // -20 %
+            cand(1, 137.5, "8A"), // +10 %
+            cand(2, 112.5, "8A"), // -10 %
+            cand(3, 138.0, "8A"), // just over
+            cand(4, 66.0, "8A"),  // half time, +5.6 %
+            cand(5, 250.0, "8A"), // double time
+            cand(6, 100.0, "8A"), // -20 %
             unknown,
         ];
         let ids = |r: &Reference| {
@@ -482,19 +423,18 @@ mod tests {
     fn a_missing_feature_shares_its_weight() {
         let none = HashSet::new();
         let r = reference(&none, &none);
-        let mut c = cand(1, 125.0, "8A", 0.65);
+        let mut c = cand(1, 125.0, "8A");
         c.key = None;
         let s = Scorer::default().score(&r, &c);
-        // No key: tempo and energy (both perfect) carry the whole score, rather than a
-        // fixed middling key score dragging it down.
+        // No key: tempo (perfect) carries the whole score, rather than a fixed
+        // middling key score dragging it down.
         assert_eq!(s.part("key"), None);
         assert!((s.total - 1.0).abs() < 1e-6, "{}", s.total);
         let shares: Vec<f64> = s.parts.iter().map(|p| p.share).collect();
-        assert!((shares[1] - 0.3 / 0.4).abs() < 1e-9 && (shares[2] - 0.1 / 0.4).abs() < 1e-9);
-        assert_eq!(shares[0], 0.0);
+        assert_eq!(shares, vec![0.0, 1.0]);
         // With every feature known, the shares are the weights over their sum.
-        let full = Scorer::default().score(&r, &cand(2, 125.0, "8A", 0.65));
-        assert!((full.parts[0].share - 0.35 / 0.75).abs() < 1e-9);
+        let full = Scorer::default().score(&r, &cand(2, 125.0, "8A"));
+        assert!((full.parts[0].share - 0.35 / 0.65).abs() < 1e-9);
         assert!((full.total - 1.0).abs() < 1e-6);
     }
 
@@ -502,7 +442,7 @@ mod tests {
     fn excluded_tracks_are_left_out_not_penalised() {
         let (none, exclude) = (HashSet::new(), HashSet::from([1]));
         let r = reference(&none, &exclude);
-        let cands = [cand(1, 125.0, "8A", 0.65), cand(2, 125.0, "8A", 0.65)];
+        let cands = [cand(1, 125.0, "8A"), cand(2, 125.0, "8A")];
         let ids: Vec<i64> = suggest(&r, &cands, 1).iter().map(|s| s.id).collect();
         // Track 1 would have tied for first; it's gone, so it can't crowd out track 2.
         assert_eq!(ids, vec![2]);

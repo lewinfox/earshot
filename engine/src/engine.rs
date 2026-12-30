@@ -42,6 +42,9 @@ const EVENT_SLOTS: usize = 256;
 const GARBAGE_SLOTS: usize = 64;
 /// The output tap's room, in samples: a few seconds of a 4-channel device.
 const TAP_SAMPLES: usize = 1 << 20;
+/// The master tap's room, in samples: about 10 s of stereo at 48 kHz, so a recorder's
+/// disk can stall a while before anything is lost.
+const MASTER_TAP_SAMPLES: usize = 1 << 20;
 
 // ---- output routing ----------------------------------------------------------------
 
@@ -155,6 +158,8 @@ pub(crate) struct AppEnds {
     pub monitor: Monitor,
     /// What goes to the device, copied (see [`crate::Engine::take_output_tap`]).
     pub tap: rtrb::Consumer<f32>,
+    /// The master bus, copied (see [`crate::Engine::take_master_tap`]).
+    pub master_tap: rtrb::Consumer<f32>,
     pub stats: Arc<Stats>,
 }
 
@@ -166,6 +171,7 @@ pub(crate) struct RendererEnds {
     snapshots: triple_buffer::Input<EngineSnapshot>,
     stats: Arc<Stats>,
     tap: rtrb::Producer<f32>,
+    master_tap: rtrb::Producer<f32>,
 }
 
 impl RendererEnds {
@@ -188,6 +194,7 @@ pub(crate) fn wire() -> (AppEnds, RendererEnds) {
     let (snap_in, snap_out) = triple_buffer::triple_buffer(&EngineSnapshot::default());
     let stats = Arc::new(Stats::default());
     let (tap_tx, tap) = rtrb::RingBuffer::new(TAP_SAMPLES);
+    let (master_tap_tx, master_tap) = rtrb::RingBuffer::new(MASTER_TAP_SAMPLES);
     (
         AppEnds {
             commands,
@@ -196,6 +203,7 @@ pub(crate) fn wire() -> (AppEnds, RendererEnds) {
             garbage,
             monitor: Monitor::new(snap_out, stats.clone()),
             tap,
+            master_tap,
             stats: stats.clone(),
         },
         RendererEnds {
@@ -205,6 +213,7 @@ pub(crate) fn wire() -> (AppEnds, RendererEnds) {
             snapshots: snap_in,
             stats,
             tap: tap_tx,
+            master_tap: master_tap_tx,
         },
     )
 }
@@ -304,7 +313,7 @@ fn search_mute(quiet: &mut f64, gain: &mut f32, buf: &mut [f32], sr: f64) {
         return;
     }
     let step = (1.0 / (STEM_RAMP_SECS * sr)) as f32;
-    for frame in buf.chunks_exact_mut(2) {
+    for frame in buf.as_chunks_mut::<2>().0 {
         *gain += (target - *gain).clamp(-step, step);
         frame[0] *= *gain;
         frame[1] *= *gain;
@@ -360,11 +369,13 @@ const FALLBACK_BEAT: f64 = 0.5;
 impl Deck {
     /// `keylock`: give it a pitch shifter (sample rate, largest block).
     fn new(id: DeckId, keylock: Option<(u32, usize)>) -> Self {
+        let mut player = Player::new(LEAD_IN, keylock, id.index());
+        player.keylock = true;
         Deck {
             id,
             track: None,
             grid: None,
-            player: Player::new(LEAD_IN, keylock, id.index()),
+            player,
             rate: 0.0,
             range: TempoRange::default(),
             fader: 0.0,
@@ -509,17 +520,13 @@ impl Deck {
             .map(|g| g.bpm_at(self.pos(), SYNC_TEMPO_BEATS))
     }
 
-    /// `t`, or the nearest beat when quantising.
+    /// `t`, or the nearest beat when quantising ([`Beatgrid::nearest_beat`]): what
+    /// every quantised action (cue, loop in and out, beat loops, hot cues) starts on.
     fn snap(&self, t: f64) -> f64 {
         match (&self.grid, self.quantize) {
-            (Some(g), true) => g.quantize(t),
+            (Some(g), true) => g.nearest_beat(t),
             _ => t,
         }
-    }
-
-    /// Start of the beat the playhead is in (with a little tolerance for "just before").
-    fn current_beat_start(&self) -> f64 {
-        self.time_at((self.beat_at(self.pos()) + 0.05).floor())
     }
 
     /// After the tempo moved without the fader: the fader is in control again only
@@ -776,11 +783,8 @@ impl Deck {
                     self.loop_().active = false;
                 } else {
                     self.slip_begin();
-                    let start = if self.quantize {
-                        self.current_beat_start()
-                    } else {
-                        self.pos()
-                    };
+                    // The nearest beat, as for a cue: one just ahead is played on into.
+                    let start = self.snap(self.pos());
                     let end = self.time_at(self.beat_at(start) + beats);
                     *self.loop_() = LoopState {
                         start: Some(start),
@@ -1064,6 +1068,9 @@ pub struct Renderer {
     stats: Arc<Stats>,
     /// A copy of what goes to the device, while [`Stats::tapping`].
     out_tap: rtrb::Producer<f32>,
+    /// A copy of the master bus (stereo, after the limiter), while
+    /// [`Stats::recording`].
+    master_tap: rtrb::Producer<f32>,
     callbacks: u64,
     last_block_frames: u32,
     /// All [`MAX_DECKS`] exist, so a [`DeckId`] can always index them. Only the first
@@ -1093,8 +1100,6 @@ pub struct Renderer {
     master_chain: MasterChain,
     /// Each channel after its fader and crossfader, where the effect units go.
     post: [Vec<f32>; MAX_DECKS],
-    /// Each deck's fader gain (with the crossfader), frame by frame, this block.
-    fader_gain: [Vec<f32>; MAX_DECKS],
     /// The headphone cue bus (before the head mix).
     cue: Vec<f32>,
     /// FX CUE: each unit's effect on its target, for the headphones.
@@ -1195,6 +1200,7 @@ impl Renderer {
             snapshots: ends.snapshots,
             stats: ends.stats,
             out_tap: ends.tap,
+            master_tap: ends.master_tap,
             callbacks: 0,
             last_block_frames: 0,
             decks: std::array::from_fn(|i| {
@@ -1218,7 +1224,6 @@ impl Renderer {
             sampler: Sampler::new(sr),
             master_chain: MasterChain::new(sr),
             post: std::array::from_fn(|_| vec![0.0; MAX_BLOCK * 2]),
-            fader_gain: std::array::from_fn(|_| vec![0.0; MAX_BLOCK]),
             cue: vec![0.0; MAX_BLOCK * 2],
             fx_cue: std::array::from_fn(|_| vec![0.0; MAX_BLOCK * 2]),
             fx_phones: vec![0.0; MAX_BLOCK * 2],
@@ -1275,6 +1280,9 @@ impl Renderer {
         while done < total {
             let n = (total - done).min(MAX_BLOCK);
             self.render_block(n);
+            if self.stats.recording.load(Relaxed) {
+                self.copy_master(n);
+            }
             let chunk = &mut out[done * channels..(done + n) * channels];
             let Routing { master, mut phones } = self.routing;
             if let Some((tap, _)) = &mut self.phones_tap {
@@ -1453,22 +1461,12 @@ impl Renderer {
             }
         }
 
-        // Channel chains: gain, EQ, filter, then the deck's pad effect. Meters read
-        // here, before the faders.
+        // Channel chains: gain, EQ, filter. Their peaks, for the meters (read before
+        // the faders, unless a pad effect is sounding: below).
         let secs = n as f64 / sr;
+        let mut peaks = [0f32; MAX_DECKS];
         for d in slots(live) {
-            let mut peak = self.channels[d].process(&mut self.deck_buf[d][..n * 2]);
-            if let Some(slot) = &mut self.pad_fx[d] {
-                let clock = deck_clock(&self.decks[d], &mut self.pad_spb[d], sr);
-                let busy = slot.busy();
-                let buf = &mut self.deck_buf[d][..n * 2];
-                slot.process(buf, &clock);
-                if busy {
-                    peak = buf.iter().fold(0.0, |m, s| m.max(s.abs()));
-                }
-            }
-            let ch = &mut self.channels[d];
-            ch.vu = meter(ch.vu, peak, secs);
+            peaks[d] = self.channels[d].process(&mut self.deck_buf[d][..n * 2]);
         }
 
         // Faders, crossfader and the cue bus. Prepare's player skips all three.
@@ -1494,7 +1492,6 @@ impl Renderer {
         for d in slots(live) {
             let (ch, buf) = (&mut self.channels[d], &self.deck_buf[d][..n * 2]);
             let post = &mut self.post[d][..n * 2];
-            let gains = &mut self.fader_gain[d];
             let to_cue = ch.pfl && !fx_cued[d];
             for f in 0..n {
                 let v = ch.fader.next(k) as f32;
@@ -1506,7 +1503,6 @@ impl Renderer {
                         XfSide::Right => xf[1],
                         XfSide::Thru => 1.0,
                     };
-                gains[f] = g;
                 for c in 0..2 {
                     let s = buf[2 * f + c];
                     post[2 * f + c] = s * g;
@@ -1517,9 +1513,27 @@ impl Renderer {
             }
         }
 
+        // The decks' pad effects, after the fader, so an echo or reverb rings on once
+        // the fader is down (the headphone cue, before the fader, is without them).
+        // While one sounds, the meter shows what it makes.
+        for d in slots(live) {
+            if let Some(slot) = &mut self.pad_fx[d] {
+                let clock = deck_clock(&self.decks[d], &mut self.pad_spb[d], sr);
+                let busy = slot.busy();
+                let post = &mut self.post[d][..n * 2];
+                slot.process(post, &clock);
+                if busy {
+                    peaks[d] = post.iter().fold(0.0, |m, s| m.max(s.abs()));
+                }
+            }
+            let ch = &mut self.channels[d];
+            ch.vu = meter(ch.vu, peaks[d], secs);
+        }
+
         // Effect units on channels, after the fader so an echo rings on after it. With
-        // FX CUE the effect runs on the channel before its fader, for the headphones,
-        // and the mix (if the unit's on) has that through the fader.
+        // FX CUE and the unit off, it runs on the channel before its fader, for the
+        // headphones alone (a preview); on, it runs after the fader as ever, and the
+        // headphones hear what the mix has.
         let clocks: [Option<BeatClock>; FX_UNITS] = std::array::from_fn(|u| self.fx_clock(u, n));
         let phones = &mut self.fx_phones[..n * 2];
         phones.fill(0.0);
@@ -1532,18 +1546,18 @@ impl Renderer {
             if d >= live {
                 continue;
             }
-            if s.cue {
+            if s.cue && !s.enabled {
                 let wet = &mut self.fx_cue[u][..n * 2];
                 wet.copy_from_slice(&self.deck_buf[d][..n * 2]);
                 self.fx[u].process(wet, clock);
                 for (i, w) in wet.iter().enumerate() {
                     phones[i] += 0.8 * w;
                 }
-                if s.enabled {
-                    let post = &mut self.post[d][..n * 2];
-                    for (i, p) in post.iter_mut().enumerate() {
-                        *p = wet[i] * self.fader_gain[d][i / 2];
-                    }
+            } else if s.cue {
+                let post = &mut self.post[d][..n * 2];
+                self.fx[u].process(post, clock);
+                for (i, w) in post.iter().enumerate() {
+                    phones[i] += 0.8 * w;
                 }
             } else {
                 self.fx[u].process(&mut self.post[d][..n * 2], clock);
@@ -1647,7 +1661,7 @@ impl Renderer {
         let master = &mut self.master[..n * 2];
         self.master_chain.process(master);
         let mut peaks = [0f32; 2];
-        for frame in master.chunks_exact(2) {
+        for frame in master.as_chunks::<2>().0 {
             peaks[0] = peaks[0].max(frame[0].abs());
             peaks[1] = peaks[1].max(frame[1].abs());
         }
@@ -1659,6 +1673,19 @@ impl Renderer {
 
         // The headphones get their own limiter, after the preview is mixed in.
         self.limiters[1].process(&mut self.phones[..n * 2]);
+    }
+
+    /// Copy the block's master bus (`n` frames) to the master tap, or count it dropped
+    /// if there's no room for all of it (a recording gets whole blocks or none).
+    fn copy_master(&mut self, n: usize) {
+        match self.master_tap.write_chunk_uninit(2 * n) {
+            Ok(c) => {
+                c.fill_from_iter(self.master[..2 * n].iter().copied());
+            }
+            Err(_) => {
+                self.stats.record_dropped.fetch_add(n as u64, Relaxed);
+            }
+        }
     }
 
     /// The deck effects on the master mix follow: the sync leader if it's playing, else
@@ -2544,10 +2571,10 @@ mod tests {
         );
     }
 
-    /// A pad echo rings on after the pad is let go, even with the deck stopped. The
-    /// slot is before the fader: the fader takes the tail down with it.
+    /// A pad echo rings on after the pad is let go, even with the deck stopped, and
+    /// after the fader comes down: the slot is after the fader (an echo out).
     #[test]
-    fn a_pad_echo_rings_out_before_the_fader() {
+    fn a_pad_echo_rings_out_after_the_fader() {
         use crate::pad_fx::{PadFx, PadFxKind};
         let mut rig = fx_rig("echo");
         rig.deck(0, DeckCmd::PadFx(Some(PadFx::new(PadFxKind::Echo, 0.5))));
@@ -2558,11 +2585,29 @@ mod tests {
         assert!(peak(&record(&mut rig, 0.3)) > 0.05, "the tail");
         rig.channel(0, ChannelParam::Volume, 0.0);
         rig.run(0.05);
-        assert!(peak(&record(&mut rig, 0.2)) < 1e-4, "the fader is after it");
+        assert!(
+            peak(&record(&mut rig, 0.2)) > 0.02,
+            "the fader is before it"
+        );
         // Given long enough the tail is over; a deck that isn't live takes no pad.
         rig.run(12.0);
         assert!(!rig.r.pad_fx[0].as_ref().unwrap().busy());
         assert!(rig.r.pad_fx.iter().filter(|s| s.is_some()).count() == rig.r.live);
+    }
+
+    /// An effect cued to the headphones and on rings on after the fader too, in the
+    /// mix and the headphones alike.
+    #[test]
+    fn a_cued_echo_that_is_on_rings_on_after_the_fader() {
+        use crate::fx::FxCmd;
+        let mut rig = fx_rig("echo");
+        for cmd in [FxCmd::Enabled(Set::On), FxCmd::Cue(Set::On)] {
+            rig.send(Command::Fx { unit: 0, cmd });
+        }
+        rig.run(1.0);
+        rig.channel(0, ChannelParam::Volume, 0.0);
+        rig.run(0.05);
+        assert!(peak(&record(&mut rig, 0.3)) > 0.05, "the mix has the tail");
     }
 
     /// With two decks shown, an effect goes on A, B or the master mix only, and a unit on
@@ -2656,7 +2701,7 @@ mod tests {
             let (mut m, mut p) = (vec![], vec![]);
             for _ in 0..(seconds * SR as f64 / 256.0) as usize {
                 rig.r.process(&mut rig.out, 4);
-                for f in rig.out.chunks_exact(4) {
+                for f in rig.out.as_chunks::<4>().0 {
                     m.push(f[0]);
                     p.push(f[2]);
                 }
@@ -2706,7 +2751,7 @@ mod tests {
         let mut out = vec![];
         for _ in 0..blocks {
             rig.r.process(&mut rig.out, 4);
-            out.extend(rig.out.chunks_exact(4).map(|f| f[0]));
+            out.extend(rig.out.as_chunks::<4>().0.iter().map(|f| f[0]));
         }
         out
     }
@@ -2788,6 +2833,7 @@ mod tests {
             }
             time(&mut rig, &format!("{decks} decks loaded, stopped"));
             for d in 0..decks {
+                rig.deck(d, DeckCmd::Keylock(Set::Off));
                 rig.deck(d, DeckCmd::Play(Set::On));
             }
             time(&mut rig, "  playing at 1.0");
@@ -3249,6 +3295,48 @@ mod tests {
         assert_eq!(s.cue_point, 3.0);
     }
 
+    /// Quantised, a beat loop starts on the nearest beat, as a cue or a loop in does:
+    /// pressed late in a beat, on the next one (played on into), not back on the
+    /// one before.
+    #[test]
+    fn a_beat_loop_starts_on_the_nearest_beat() {
+        let mut rig = Rig::new();
+        let grid = rig.load(0, 120.0, 120.0);
+        let beat = |b: f64| grid.time_at(b);
+        let loop_at = |rig: &mut Rig, at: f64| {
+            rig.deck(0, DeckCmd::Reloop(Set::Off));
+            rig.deck(0, DeckCmd::Seek(at));
+            rig.deck(0, DeckCmd::BeatLoop(4.0));
+            rig.run(0.01);
+            let s = rig.snap().decks[0];
+            assert!(s.loop_active, "{s:?}");
+            (s.loop_in.unwrap(), s.loop_out.unwrap())
+        };
+        // 80% of the way from beat 20 to 21: from 21.
+        let (lin, lout) = loop_at(&mut rig, beat(20.0) + 0.8 * (beat(21.0) - beat(20.0)));
+        assert!((lin - beat(21.0)).abs() < 1e-6, "{lin} vs {}", beat(21.0));
+        assert!((lout - beat(25.0)).abs() < 1e-6);
+        // 20% of the way: from 20.
+        let (lin, _) = loop_at(&mut rig, beat(30.0) + 0.2 * (beat(31.0) - beat(30.0)));
+        assert!((lin - beat(30.0)).abs() < 1e-6, "{lin} vs {}", beat(30.0));
+        // Playing, just before a beat: it plays on into the loop and stays in it.
+        rig.deck(0, DeckCmd::Reloop(Set::Off));
+        rig.deck(0, DeckCmd::Seek(beat(40.0) - 0.05));
+        rig.deck(0, DeckCmd::Play(Set::On));
+        rig.deck(0, DeckCmd::BeatLoop(1.0));
+        rig.run(0.01);
+        assert!((rig.snap().decks[0].loop_in.unwrap() - beat(40.0)).abs() < 1e-6);
+        rig.run(3.0);
+        let pos = rig.pos(0);
+        assert!(pos >= beat(40.0) - 0.01 && pos < beat(41.0) + 0.01, "{pos}");
+        // Without quantise: where the playhead is.
+        rig.deck(0, DeckCmd::Play(Set::Off));
+        rig.deck(0, DeckCmd::Quantize(Set::Off));
+        let at = beat(50.0) + 0.3;
+        let (lin, _) = loop_at(&mut rig, at);
+        assert!((lin - at).abs() < 1e-6, "{lin} vs {at}");
+    }
+
     /// OUT with no loop in set (nothing yet, or only an old loop) loops from the cue
     /// point; with a loop in just set, from there.
     #[test]
@@ -3303,7 +3391,7 @@ mod tests {
             rig.deck(0, DeckCmd::Seek(10.0));
             rig.deck(0, DeckCmd::BeatLoop(8.0));
             let lin = rig.snap().decks[0].loop_in.unwrap_or(10.0);
-            let lin = grid.time_at(grid.beat_at(lin).round());
+            let lin = grid.nearest_beat(lin);
             rig.run(0.05);
             let lin = rig.snap().decks[0].loop_in.unwrap_or(lin);
             // 3.25 beats in (half a second a beat), then cut to 2 beats.
@@ -3374,7 +3462,7 @@ mod tests {
                 },
             );
             rig.r.process(&mut rig.out, 4);
-            out.extend(rig.out.chunks_exact(4).map(|f| f[0]));
+            out.extend(rig.out.as_chunks::<4>().0.iter().map(|f| f[0]));
         }
         out
     }
@@ -3590,14 +3678,18 @@ mod tests {
             (grid.beat_at(lin) - grid.beat_at(lin).round()).abs() < 1e-6,
             "starts on a beat"
         );
+        // The nearest beat may be just ahead: played on into, then never left.
+        let mut inside = false;
         for _ in 0..50 {
             rig.run(0.1);
             let p = rig.pos(0);
+            inside |= p >= lin - 1e-9;
             assert!(
-                p >= lin - 1e-9 && p < lout + 1e-9,
+                p < lout + 1e-9 && (!inside || p >= lin - 1e-9),
                 "{p} outside {lin}..{lout}"
             );
         }
+        assert!(inside, "reached the loop");
     }
 
     #[test]
@@ -4594,7 +4686,7 @@ mod tests {
         rig.deck(0, DeckCmd::Play(Set::Toggle));
         rig.run(0.01);
         let s = rig.snap().decks[0];
-        assert!(!s.keylock && !s.pfl && !s.quantize && s.playing);
+        assert!(s.keylock && !s.pfl && !s.quantize && s.playing);
         rig.deck(0, DeckCmd::TempoRangeNext);
         rig.deck(0, DeckCmd::TempoRangeNext);
         rig.run(0.01);
@@ -4610,12 +4702,12 @@ mod tests {
         rig.load(0, 120.0, 120.0);
         assert_eq!(rig.spare.len(), COMMAND_RINGS - 1);
         // Another thread's ring (MIDI's, say) alongside the main one.
-        let c = Command::Deck(id(0), DeckCmd::Keylock(Set::On));
+        let c = Command::Deck(id(0), DeckCmd::Keylock(Set::Off));
         assert!(rig.spare[0].push(c).is_ok());
         rig.deck(0, DeckCmd::Pfl(Set::On));
         rig.run(0.01);
         let s = rig.snap().decks[0];
-        assert!(s.keylock && s.pfl);
+        assert!(!s.keylock && s.pfl);
     }
 
     #[test]

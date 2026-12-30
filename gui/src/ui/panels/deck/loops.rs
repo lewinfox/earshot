@@ -4,8 +4,8 @@
 use egui::Ui;
 
 use super::design::*;
-use super::{DeckInfo, DeckUi, JUMPS_W, LOOPS_W, buttons, cell, group, room};
-use crate::core::bus::{DeckControl, JUMP_STEPS};
+use super::{DeckInfo, DeckUi, JUMPS_W, LOOPS_W, buttons, cell, flash, group, room};
+use crate::core::bus::{Control, DeckControl, JUMP_STEPS};
 use crate::core::command::{Command, DeckCmd};
 use crate::ui::flex::Tui;
 use crate::ui::theme::THEME;
@@ -55,13 +55,16 @@ impl DeckUi {
             buttons(t, d, |t| {
                 let step =
                     |ui: &mut Ui, label: &str, control, tip: &str, out: &mut Vec<Command>| {
+                        let ctx = ui.ctx().clone();
                         let r = ui
                             .add(
                                 HwButton::new(label, THEME.loop_button, room(ui))
-                                    .font(d.px(FONT_LOOP_STEP)),
+                                    .font(d.px(FONT_LOOP_STEP))
+                                    .lit(flash::lit(&ctx, self.id, control, 1.0)),
                             )
                             .on_hover_text(format!("{tip} the loop (or the next loop's size)"));
                         if held(ui, &r) == Some(true) {
+                            flash::pressed(&ctx, Control::Deck(self.id, control), 1.0);
                             self.control(out, control, 1.0);
                         }
                     };
@@ -111,16 +114,32 @@ impl DeckUi {
         group(t, d, JUMPS_W, |t| {
             buttons(t, d, |t| {
                 // The jump itself, by the size picked below: `beat_jump -8`, `beat_jump 8`.
-                for (label, sign, tip) in [
-                    (format!("◀ {n}"), -1.0, "Jump back"),
-                    (format!("{n} ▶"), 1.0, "Jump forward"),
+                for (label, sign, tip, keyed) in [
+                    (format!("◀ {n}"), -1.0, "Jump back", DeckControl::JumpBack),
+                    (
+                        format!("{n} ▶"),
+                        1.0,
+                        "Jump forward",
+                        DeckControl::JumpForward,
+                    ),
                 ] {
                     cell(t, 1.0, |ui| {
+                        // Flashes when it's pressed, or its key (which jumps by the same
+                        // size), or a jump the same way and length.
+                        let ctx = ui.ctx().clone();
+                        let value = sign * info.jump_size;
+                        let lit = flash::lit(&ctx, self.id, DeckControl::BeatJump, value)
+                            || flash::lit(&ctx, self.id, keyed, 1.0);
                         let r = ui
-                            .add(HwButton::new(&label, THEME.text, room(ui)).font(d.px(FONT_JUMP)))
+                            .add(
+                                HwButton::new(&label, THEME.text, room(ui))
+                                    .font(d.px(FONT_JUMP))
+                                    .lit(lit),
+                            )
                             .on_hover_text(format!("{tip} {n} beats"));
                         if held(ui, &r) == Some(true) {
-                            self.control(out, DeckControl::BeatJump, sign * info.jump_size);
+                            flash::pressed(&ctx, Control::Deck(self.id, keyed), 1.0);
+                            self.control(out, DeckControl::BeatJump, value);
                         }
                     });
                 }

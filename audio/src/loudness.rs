@@ -99,7 +99,7 @@ pub fn measure(audio: &TrackAudio) -> Loudness {
     let step = (sr * 0.1).round() as usize;
     let mut steps = Vec::with_capacity(audio.frames() / step + 1);
     let (mut sum, mut n, mut peak) = (0.0f64, 0usize, 0f32);
-    for f in audio.samples.chunks_exact(2) {
+    for f in audio.samples.as_chunks::<2>().0 {
         for (c, &s) in f.iter().enumerate() {
             peak = peak.max(s.abs());
             let [shelf, hp] = &mut filters[c];

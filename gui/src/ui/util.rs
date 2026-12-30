@@ -83,6 +83,26 @@ pub fn mmss(s: f64) -> String {
     format!("{}:{:02}", (s / 60.0) as u64, (s % 60.0) as u64)
 }
 
+/// Hours, minutes and seconds, like 01:03:04: a playlist's length.
+pub fn hhmmss(s: f64) -> String {
+    let s = if s.is_finite() {
+        s.max(0.0).round() as u64
+    } else {
+        0
+    };
+    format!("{:02}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
+}
+
+/// How many `tracks` there are and how long they play together, as
+/// `(30) 01:03:04` (tracks with no known length count as none).
+pub fn count_and_length(
+    lib: &crate::core::index::LibraryIndex,
+    tracks: &[crate::core::track::TrackId],
+) -> String {
+    let secs: f64 = tracks.iter().filter_map(|id| lib.get(*id)?.duration).sum();
+    format!("({}) {}", tracks.len(), hhmmss(secs))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -91,5 +111,13 @@ mod tests {
     fn tenths() {
         assert_eq!(fmt_tenths(164.7), "02:44.7");
         assert_eq!(fmt_tenths(-3.25), "-00:03.2");
+    }
+
+    #[test]
+    fn hours_minutes_seconds() {
+        assert_eq!(hhmmss(3784.4), "01:03:04");
+        assert_eq!(hhmmss(59.6), "00:01:00");
+        assert_eq!(hhmmss(f64::NAN), "00:00:00");
+        assert_eq!(hhmmss(36_000.0 * 3.0), "30:00:00");
     }
 }

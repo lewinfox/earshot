@@ -129,7 +129,7 @@ fn tool(ui: &mut Ui, tool: Tool, panels: &mut Panels, cx: &mut Cx) {
         Tool::Flow | Tool::Cues => {}
         Tool::TempoLock => TempoLockPanel {
             tab: &mut panels.tempo_lock,
-            roots: &panels.library.browser.folders,
+            roots: &panels.library.main.browser.folders,
         }
         .ui(ui, cx),
         Tool::Stems => StemsPanel {

@@ -1070,6 +1070,7 @@ mod tests {
             bytes: bytes.to_vec(),
             at: Instant::now(),
             did: None,
+            pressed: None,
         }
     }
 

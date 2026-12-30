@@ -128,9 +128,9 @@ pub struct FxUnitState {
     /// The tempo tapped in (Pioneer's BPM tap mode): the unit runs on it instead of
     /// following its target. `None`: it follows the target (BPM auto mode).
     pub tap_bpm: Option<f64>,
-    /// FX CUE: the effect is heard in the headphones, on its target as cued there
-    /// (before the fader). With the unit off, only the headphones hear it: an effect
-    /// tried out before it goes on the mix.
+    /// FX CUE: the effect is heard in the headphones. With the unit off, only the
+    /// headphones hear it, on its target before the fader: an effect tried out before
+    /// it goes on the mix. On, they hear what the mix has (after the fader).
     pub cue: bool,
 }
 

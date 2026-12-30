@@ -56,8 +56,9 @@ fn bin(path: &Path) -> Result<(), String> {
         return Ok(());
     }
     // (Tests delete for good: they mustn't fill the bin of whoever runs them.)
-    #[cfg(test)]
-    return std::fs::remove_file(path).map_err(|e| e.to_string());
-    #[cfg(not(test))]
-    trash::delete(path).map_err(|e| e.to_string())
+    if cfg!(test) {
+        std::fs::remove_file(path).map_err(|e| e.to_string())
+    } else {
+        trash::delete(path).map_err(|e| e.to_string())
+    }
 }

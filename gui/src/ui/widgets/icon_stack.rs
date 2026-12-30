@@ -1,20 +1,41 @@
 //! A vertical stack of icons that opens one pane at a time, like Rekordbox's: left
 //! of the library it picks the source (what we're operating on); on the right it
 //! opens side panes such as the suggestions. Clicking the open one closes it.
-//! Something dragged and held over an icon for [`SPRING`] opens its pane, so it can
-//! be dropped there.
+//! Something dragged over an icon highlights it, and held there for [`SPRING`] opens
+//! its pane, so it can be dropped there.
 
 use std::borrow::Cow;
 
-use egui::{Align2, Color32, FontId, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
+use egui::{Align2, Color32, FontId, Id, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 
 use crate::ui::theme::THEME;
 
 /// The stack's width; each icon is a square this size.
 pub const WIDTH: f32 = 30.0;
 
-/// How long a drag rests on an icon before its pane opens, s.
+/// How long a drag rests on something before it opens, s.
 const SPRING: f64 = 0.5;
+
+/// Spring-loading: true once, when a drag has been `over` the thing `id` names for
+/// [`SPRING`]. Not again until it has left and come back.
+pub fn spring(ui: &Ui, id: Id, over: bool) -> bool {
+    let id = id.with("drag-over");
+    if !over {
+        ui.data_mut(|d| d.remove::<f64>(id));
+        return false;
+    }
+    let now = ui.input(|i| i.time);
+    let start = ui.data_mut(|d| *d.get_temp_mut_or(id, now));
+    if start == f64::INFINITY {
+        return false; // opened already
+    }
+    if now - start < SPRING {
+        ui.ctx().request_repaint();
+        return false;
+    }
+    ui.data_mut(|d| d.insert_temp(id, f64::INFINITY));
+    true
+}
 
 /// One icon in a stack.
 pub struct StackItem<T> {
@@ -114,7 +135,11 @@ pub fn icon_stack_with_menu<T: Copy + PartialEq>(
                         });
                     }
                     let p = ui.painter();
-                    let fill = if on || (resp.hovered() && it.enabled) {
+                    // (Nothing else is "hovered" while something is dragged.)
+                    let dragged_over = it.enabled
+                        && egui::DragAndDrop::has_any_payload(ui.ctx())
+                        && resp.contains_pointer();
+                    let fill = if on || dragged_over || (resp.hovered() && it.enabled) {
                         THEME.panel_2
                     } else {
                         THEME.panel
@@ -123,7 +148,14 @@ pub fn icon_stack_with_menu<T: Copy + PartialEq>(
                         rect,
                         4,
                         fill,
-                        Stroke::new(1.0_f32, if on { THEME.line } else { fill }),
+                        Stroke::new(
+                            1.0_f32,
+                            match (dragged_over, on) {
+                                (true, _) => THEME.accent,
+                                (_, true) => THEME.line,
+                                _ => fill,
+                            },
+                        ),
                         StrokeKind::Inside,
                     );
                     if on {
@@ -141,7 +173,7 @@ pub fn icon_stack_with_menu<T: Copy + PartialEq>(
                             p.rect_stroke(rect, 4, THEME.cursor_stroke(), StrokeKind::Outside);
                         }
                     }
-                    let colour = match (it.enabled, on) {
+                    let colour = match (it.enabled, on || dragged_over) {
                         (false, _) => THEME.line,
                         (true, true) => THEME.text,
                         (true, false) => THEME.muted,
@@ -170,19 +202,8 @@ pub fn icon_stack_with_menu<T: Copy + PartialEq>(
                         resp.context_menu(|ui| menu(ui, it.id));
                     }
                     // Spring-loaded while something is dragged over it.
-                    let since = resp.id.with("drag-over");
-                    let dragging = egui::DragAndDrop::has_any_payload(ui.ctx());
-                    if dragging && it.enabled && !on && resp.contains_pointer() {
-                        let now = ui.input(|i| i.time);
-                        let start = ui.data_mut(|d| *d.get_temp_mut_or(since, now));
-                        if now - start >= SPRING {
-                            picked = Some(Some(it.id));
-                            ui.data_mut(|d| d.remove::<f64>(since));
-                        } else {
-                            ui.ctx().request_repaint();
-                        }
-                    } else {
-                        ui.data_mut(|d| d.remove::<f64>(since));
+                    if spring(ui, resp.id, dragged_over && !on) {
+                        picked = Some(Some(it.id));
                     }
                 }
             });

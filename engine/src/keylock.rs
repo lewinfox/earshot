@@ -139,14 +139,19 @@ impl Keylock {
     ) {
         self.phase_once = None;
         self.stretch.reset();
-        for (i, f) in self.preroll.chunks_exact_mut(2).enumerate() {
+        for (i, f) in self.preroll.as_chunks_mut::<2>().0.iter_mut().enumerate() {
             (f[0], f[1]) = fill(i);
         }
         self.stretch.seek(&self.preroll, 1.0);
         if warm > 0 {
             let len = self.preroll.len() / 2;
             let warm = warm.min(self.interval);
-            for (i, f) in self.warm[..warm * 2].chunks_exact_mut(2).enumerate() {
+            for (i, f) in self.warm[..warm * 2]
+                .as_chunks_mut::<2>()
+                .0
+                .iter_mut()
+                .enumerate()
+            {
                 (f[0], f[1]) = fill(len + i);
             }
             self.stretch.set_transpose_factor(transpose as f32, None);

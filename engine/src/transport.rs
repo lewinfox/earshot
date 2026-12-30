@@ -239,7 +239,7 @@ impl Player {
         let mut played = buf.len() / 2;
         let frames = played as f32;
         let mut ended = false;
-        for (f, frame) in buf.chunks_exact_mut(2).enumerate() {
+        for (f, frame) in buf.as_chunks_mut::<2>().0.iter_mut().enumerate() {
             let ahead = from + (lead - from) * f as f64 / frames as f64;
             let (l, r) = mix.sample(source(t.pos + ahead) * src_rate, f as f32 / frames);
             frame[0] = l;
@@ -268,7 +268,7 @@ impl Player {
         let src_rate = mix.audio.sample_rate as f64;
         let frames = (buf.len() / 2) as f32;
         let t = &mut self.transport;
-        for (i, frame) in buf.chunks_exact_mut(2).enumerate() {
+        for (i, frame) in buf.as_chunks_mut::<2>().0.iter_mut().enumerate() {
             let v = self.scratch.step(now + i as f64 / sr, sr);
             t.pos = (t.pos + v / sr).clamp(-t.lead_in, t.duration);
             (frame[0], frame[1]) = mix.sample(t.pos * src_rate, i as f32 / frames);

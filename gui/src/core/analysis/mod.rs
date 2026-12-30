@@ -303,7 +303,7 @@ impl Analyser {
     /// goes to the deck lane, ahead of everything, taking it over from the background
     /// if it was waiting or running there. One someone `asked` for goes next, ahead of
     /// background work. `force` re-analyses the grid whatever there is (in `mode`),
-    /// and anything else whose result is stale.
+    /// redraws the waveform, and does anything else whose result is stale.
     pub fn queue(
         &self,
         id: i64,
@@ -801,14 +801,14 @@ fn grid_from_result(data: &GridData, duration: f64) -> Result<(Beatgrid, GridSou
 }
 
 /// Every analyser, asked for at `priority`: what's missing, or (`force`) the grid
-/// again whatever there is and anything else that's stale.
+/// and the waveform again whatever there is and anything else that's stale.
 fn wants(priority: JobPriority, force: bool, mode: Mode) -> Vec<(AnalyserId, Req)> {
     AnalyserId::ALL
         .iter()
         .map(|&a| {
             let want = match (a, force) {
                 (_, false) => Want::Missing,
-                (AnalyserId::Grid, true) => Want::Force,
+                (AnalyserId::Grid | AnalyserId::Waveform, true) => Want::Force,
                 (_, true) => Want::Stale,
             };
             (
@@ -1032,7 +1032,7 @@ fn write_wav(path: &Path, audio: &TrackAudio, stereo: bool) -> std::io::Result<(
     w.write_all(&32u16.to_le_bytes())?;
     w.write_all(b"data")?;
     w.write_all(&(n * frame).to_le_bytes())?;
-    for f in audio.samples.chunks_exact(2) {
+    for f in audio.samples.as_chunks::<2>().0 {
         if stereo {
             w.write_all(&f[0].to_le_bytes())?;
             w.write_all(&f[1].to_le_bytes())?;

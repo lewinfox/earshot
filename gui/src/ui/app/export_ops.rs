@@ -44,7 +44,7 @@ impl EarshotApp {
                 }));
             }
         }
-        self.panels.library.external.set_drives(list.clone());
+        self.panels.library.set_drives(list.clone());
         self.drives = list;
     }
 

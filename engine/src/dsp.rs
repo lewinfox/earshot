@@ -285,7 +285,7 @@ impl Limiter {
     /// untouched).
     pub fn process(&mut self, buf: &mut [f32]) -> f32 {
         let mut lowest = 1f32;
-        for f in buf.chunks_exact_mut(2) {
+        for f in buf.as_chunks_mut::<2>().0 {
             let peak = f[0].abs().max(f[1].abs());
             let fits = if peak > LIMITER_CEILING {
                 LIMITER_CEILING / peak

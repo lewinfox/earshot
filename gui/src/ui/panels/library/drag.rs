@@ -37,7 +37,13 @@ pub enum Origin {
 #[derive(Clone, Debug, PartialEq)]
 pub enum DragPayload {
     /// Tracks, in list order: the selection, or the one row grabbed outside it.
-    Tracks { ids: Vec<TrackId>, origin: Origin },
+    Tracks {
+        ids: Vec<TrackId>,
+        origin: Origin,
+        /// Dragged from a playlist: their positions in it (`ids` can then have a
+        /// track more than once). Empty from anywhere else.
+        entries: Vec<usize>,
+    },
     /// A collection being moved round its tree.
     Collection(CollectionId),
     /// Another library's folder, playlist or crate.
@@ -54,6 +60,7 @@ impl DragPayload {
         DragPayload::Tracks {
             ids: vec![id],
             origin,
+            entries: vec![],
         }
     }
 
@@ -92,7 +99,7 @@ pub fn take_tracks(resp: &Response) -> Option<(Vec<TrackId>, Origin)> {
         return None;
     }
     match resp.dnd_release_payload::<DragPayload>()?.as_ref() {
-        DragPayload::Tracks { ids, origin } => Some((ids.clone(), *origin)),
+        DragPayload::Tracks { ids, origin, .. } => Some((ids.clone(), *origin)),
         DragPayload::Collection(_) | DragPayload::External { .. } => None,
     }
 }

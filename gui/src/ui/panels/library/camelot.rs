@@ -1,6 +1,6 @@
 //! The Camelot pane: the wheel of keys in their colours, the reference track's key
 //! marked and the harmonic moves from it highlighted (`core::suggest::Move`, named
-//! on hover). Master / A / B / Selected picks the reference, as in Suggestions (each
+//! on hover). Auto / A / B / Selected picks the reference, as in Suggestions (each
 //! pane has its own). A click on a key shows only tracks in that key in the
 //! library's track list; Ctrl (or Cmd) + click adds a key or takes it out. "BPM
 //! within ±5%" adds the reference's tempo range as a filter too (the range is the
@@ -160,12 +160,7 @@ impl CamelotUi {
         wheel.paint(ui, playing, &picked, hovered);
 
         if let Some(k) = hovered {
-            let mut tip = format!("{}  {}", key_name(k), musical_name(k));
-            if let Some(m) = playing.map(|p| Move::between(p, k)) {
-                tip += &format!("\n{}", m.describe());
-            }
-            tip += "\nClick: only this key. Ctrl+click: add or take out.";
-            resp.clone().on_hover_text_at_pointer(tip);
+            resp.clone().on_hover_text_at_pointer(key_tip(k, playing));
         }
         if resp.clicked()
             && let Some(k) = hovered
@@ -174,6 +169,138 @@ impl CamelotUi {
             table.set_keys(click(picked, k, mods.ctrl || mods.command));
         }
     }
+}
+
+/// How a key looks, on the wheel and on the strip: its colour (dimmed if it clashes
+/// with the playing key, unless it's picked; brighter under the pointer), its text's
+/// ink, and the move to it from the playing key, if there's one to name.
+struct Look {
+    colour: Color32,
+    ink: Color32,
+    label: Option<&'static str>,
+}
+
+impl Look {
+    fn of(
+        k: Camelot,
+        playing: Option<Camelot>,
+        picked: &BTreeSet<Camelot>,
+        hovered: Option<Camelot>,
+    ) -> Look {
+        let mv = playing.map(|p| Move::between(p, k));
+        let lit = mv.is_none_or(|m| m != Move::Clash) || picked.contains(&k);
+        let mut colour = key_colour(k);
+        if !lit {
+            colour = colour.gamma_multiply(DIM);
+        }
+        if hovered == Some(k) {
+            colour = colour.gamma_multiply(1.15);
+        }
+        Look {
+            colour,
+            ink: Color32::from_black_alpha(if lit { 220 } else { 140 }),
+            label: match mv {
+                Some(m) if m != Move::Clash && m != Move::Same => Some(m.label()),
+                _ => None,
+            },
+        }
+    }
+}
+
+/// A key's tooltip: its names, the move to it from the playing key, and the clicks.
+fn key_tip(k: Camelot, playing: Option<Camelot>) -> String {
+    let mut tip = format!("{}  {}", key_name(k), musical_name(k));
+    if let Some(m) = playing.map(|p| Move::between(p, k)) {
+        tip += &format!("\n{}", m.describe());
+    }
+    tip + "\nClick: only this key. Ctrl+click: add or take out."
+}
+
+/// The keys as a strip, the wheel unrolled: the majors (B) over the minors (A), 1 to
+/// 12 left to right, each a chip `w` wide.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Strip {
+    pub rect: egui::Rect,
+    w: f32,
+}
+
+impl Strip {
+    const GAP: f32 = 2.0;
+    const ROW_H: f32 = 18.0;
+
+    /// The strip at `at`, as wide as `room` allows (each chip 18 to 34 points).
+    pub fn new(at: Pos2, room: f32) -> Strip {
+        let w = ((room - 11.0 * Self::GAP) / 12.0).clamp(18.0, 34.0);
+        let size = vec2(12.0 * w + 11.0 * Self::GAP, 2.0 * Self::ROW_H + Self::GAP);
+        Strip {
+            rect: egui::Rect::from_min_size(at, size),
+            w,
+        }
+    }
+
+    /// Key `k`'s chip.
+    pub fn cell(&self, k: Camelot) -> egui::Rect {
+        let x = self.rect.left() + (k.n - 1) as f32 * (self.w + Self::GAP);
+        let y = self.rect.top()
+            + if k.minor {
+                Self::ROW_H + Self::GAP
+            } else {
+                0.0
+            };
+        egui::Rect::from_min_size(egui::pos2(x, y), vec2(self.w, Self::ROW_H))
+    }
+
+    /// The key whose chip is at `p`.
+    pub fn key_at(&self, p: Pos2) -> Option<Camelot> {
+        all_keys().find(|k| self.cell(*k).contains(p))
+    }
+}
+
+/// Every key, 1B 1A 2B ... 12A.
+fn all_keys() -> impl Iterator<Item = Camelot> + Clone {
+    (1..=12u8).flat_map(|n| [false, true].map(|minor| Camelot { n, minor }))
+}
+
+/// The key strip for a list's header: the same colours, moves and clicks as the
+/// wheel, filtering `table` the same way. `playing`: the reference's key. Returns
+/// where it was drawn.
+pub fn key_strip(ui: &mut Ui, table: &mut TableState, playing: Option<Camelot>) -> Strip {
+    let strip = Strip::new(ui.cursor().min, ui.available_width());
+    let (_, resp) = ui.allocate_exact_size(strip.rect.size(), Sense::click());
+    let picked = table.keys();
+    let hovered = resp.hover_pos().and_then(|p| strip.key_at(p));
+    let painter = ui.painter();
+    for k in all_keys() {
+        let r = strip.cell(k);
+        // (No room for the move's name: the tooltip has it, and the key is lit.)
+        let Look { colour, ink, .. } = Look::of(k, playing, &picked, hovered);
+        painter.rect_filled(r, 3.0, colour);
+        painter.text(
+            r.center(),
+            egui::Align2::CENTER_CENTER,
+            key_name(k),
+            egui::FontId::proportional(11.0),
+            ink,
+        );
+        if picked.contains(&k) {
+            let stroke = Stroke::new(2.0_f32, THEME.accent);
+            painter.rect_stroke(r, 3.0, stroke, egui::StrokeKind::Inside);
+        }
+        if playing == Some(k) {
+            let stroke = Stroke::new(2.0_f32, Color32::WHITE);
+            painter.rect_stroke(r, 3.0, stroke, egui::StrokeKind::Outside);
+        }
+    }
+    if let Some(k) = hovered {
+        resp.clone().on_hover_text_at_pointer(key_tip(k, playing));
+    }
+    if resp.clicked()
+        && let Some(k) = hovered
+    {
+        let mods = ui.input(|i| i.modifiers);
+        table.set_keys(click(picked, k, mods.ctrl || mods.command));
+    }
+    strip
 }
 
 /// The keys picked after a click on `k`: only it (or none, if it was the only one);
@@ -279,17 +406,8 @@ impl Wheel {
         hovered: Option<Camelot>,
     ) {
         let painter = ui.painter();
-        let keys = (1..=12u8).flat_map(|n| [true, false].map(|minor| Camelot { n, minor }));
-        for k in keys {
-            let mv = playing.map(|p| Move::between(p, k));
-            let lit = mv.is_none_or(|m| m != Move::Clash) || picked.contains(&k);
-            let mut colour = key_colour(k);
-            if !lit {
-                colour = colour.gamma_multiply(DIM);
-            }
-            if hovered == Some(k) {
-                colour = colour.gamma_multiply(1.15);
-            }
+        for k in all_keys() {
+            let Look { colour, ink, label } = Look::of(k, playing, picked, hovered);
             self.fill(ui, k, colour);
             painter.add(Shape::closed_line(
                 self.outline(k, 0.0),
@@ -298,15 +416,6 @@ impl Wheel {
             // Its name, and the move to it from the playing key.
             let (r0, r1) = Self::ring(k.minor);
             let centre = self.at(Self::angle(k.n), (r0 + r1) / 2.0);
-            let ink = if lit {
-                Color32::from_black_alpha(220)
-            } else {
-                Color32::from_black_alpha(140)
-            };
-            let label = match mv {
-                Some(m) if m != Move::Clash && m != Move::Same => Some(m.label()),
-                _ => None,
-            };
             let name_at = if label.is_some() {
                 centre - vec2(0.0, 6.0)
             } else {
@@ -408,6 +517,26 @@ mod tests {
 
     /// Ticked, the box keeps the list's BPM filter at the playing track's range;
     /// unticked, it takes its own filter off, but not one typed in by hand.
+    /// The strip: 1 to 12 left to right, B over A, and a point finds its chip.
+    #[test]
+    fn keys_on_the_strip() {
+        let s = Strip::new(egui::pos2(10.0, 20.0), 400.0);
+        let (one_b, one_a, twelve_a) = (k("1B"), k("1A"), k("12A"));
+        assert_eq!(s.cell(one_b).left_top(), egui::pos2(10.0, 20.0));
+        assert!(s.cell(one_a).top() > s.cell(one_b).bottom(), "A under B");
+        assert!(
+            (s.cell(twelve_a).right() - s.rect.right()).abs() < 0.01,
+            "12 last"
+        );
+        assert!(s.rect.width() <= 400.0);
+        for key in all_keys() {
+            assert_eq!(s.key_at(s.cell(key).center()), Some(key), "{key:?}");
+        }
+        assert_eq!(s.key_at(egui::pos2(0.0, 0.0)), None);
+        // Narrow: the chips shrink to 18 points, and no further.
+        assert!(Strip::new(egui::pos2(0.0, 0.0), 100.0).rect.width() >= 12.0 * 18.0);
+    }
+
     #[test]
     fn the_bpm_box_filters_the_list() {
         let mut c = CamelotUi {
@@ -415,7 +544,6 @@ mod tests {
                 id: 1,
                 bpm: Some(125.0),
                 key: parse_key("8A"),
-                energy: None,
                 deck: Some(0),
                 playing: true,
             }),

@@ -441,7 +441,7 @@ impl EarshotApp {
             }
             e => e,
         };
-        self.panels.library.external.event(e);
+        self.panels.library.external_event(e);
     }
 
     /// A library's tracks become usable like earshot's: each one earshot has (the same
@@ -493,6 +493,7 @@ impl EarshotApp {
         let music = self
             .panels
             .library
+            .main
             .browser
             .folders
             .first()
@@ -585,6 +586,7 @@ impl EarshotApp {
         let mut roots: Vec<PathBuf> = self
             .panels
             .library
+            .main
             .browser
             .folders
             .iter()
