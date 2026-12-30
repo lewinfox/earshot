@@ -2,6 +2,7 @@
 //! tracks onto the players.
 
 use super::*;
+use crate::core::collections::Rearranged;
 use crate::core::edit::EditCmd;
 use crate::core::external::ExternalCmd;
 use crate::core::outside::is_outside;
@@ -113,6 +114,18 @@ impl EarshotApp {
             return self
                 .bucket_cmd(crate::core::bucket::BucketCmd::KeepOffline { collection: id, on });
         }
+        // A playlist can have a track more than once, but not by accident.
+        let c = match c {
+            CollectionCmd::AddTracks { to, tracks } if self.is_playlist(to) => {
+                return self.ask_repeats(to, tracks, None);
+            }
+            CollectionCmd::Insert {
+                playlist,
+                tracks,
+                at,
+            } => return self.ask_repeats(playlist, tracks, Some(at)),
+            c => c,
+        };
         let store = self.lib.store.clone();
         let lib = &mut self.panels.library;
         let flow = &mut self.panels.flow;
@@ -215,30 +228,17 @@ impl EarshotApp {
             // As the playlist's whole new order, so it's one undo step.
             CollectionCmd::MoveEntries { playlist, from, to } => {
                 if let Some(c) = self.collections.get(playlist) {
-                    let tracks = crate::core::collections::move_items(&c.tracks, &from, to);
-                    if tracks != c.tracks {
-                        store.send(StoreCmd::Edit(EditCmd::SetTracks {
-                            collection: playlist,
-                            tracks,
-                        }));
-                    }
+                    let how = Rearranged::moved(&c.tracks, &from, to);
+                    self.rearrange(playlist, how);
                 }
             }
-            CollectionCmd::Insert {
-                playlist,
-                tracks,
-                at,
-            } => {
+            CollectionCmd::RemoveEntries { playlist, at } => {
                 if let Some(c) = self.collections.get(playlist) {
-                    let mut all = c.tracks.clone();
-                    let at = at.min(all.len());
-                    all.splice(at..at, tracks);
-                    store.send(StoreCmd::Edit(EditCmd::SetTracks {
-                        collection: playlist,
-                        tracks: all,
-                    }));
+                    let how = Rearranged::removed(&c.tracks, &at);
+                    self.rearrange(playlist, how);
                 }
             }
+            CollectionCmd::Insert { .. } => unreachable!("run above"),
             CollectionCmd::Rename(id, name) => {
                 if flow.flow == Some(id) {
                     flow.name = name.clone();

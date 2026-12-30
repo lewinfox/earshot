@@ -102,6 +102,8 @@ pub struct EarshotApp {
     quitting: bool,
     /// "Remove from the library? Delete the files too?" is showing, for these.
     asking_remove: Option<(Vec<i64>, bool)>,
+    /// "Already in the playlist. Add again?" is showing.
+    asking_repeats: Option<repeats::Adding>,
     /// Each player's track and the list it was loaded from, by `DeckId::index()`.
     loaded_from: [Option<(i64, LoadedFrom)>; session::SLOTS],
     /// When each deck's load button was last pressed, for a double tap (instant
@@ -472,6 +474,7 @@ impl EarshotApp {
             recording: RecordStatus::default(),
             asking_quit: false,
             asking_remove: None,
+            asking_repeats: None,
             quitting: false,
             null_audio: services.null_audio,
             midi: Midi::default(),
@@ -2010,6 +2013,7 @@ impl eframe::App for EarshotApp {
         self.lib.analyser.set_playing(playing);
         self.confirm_quit(ctx);
         self.remove_dialog(ctx);
+        self.repeats_dialog(ctx);
         self.keyboard(ctx);
         input::full_screen_key(ctx);
         self.window.fit(ctx, self.prefs.ui_scale);
@@ -2083,6 +2087,7 @@ mod input;
 mod library_ops;
 mod preview;
 pub(crate) mod remove;
+mod repeats;
 mod sampler;
 mod tempo_lock;
 #[cfg(test)]

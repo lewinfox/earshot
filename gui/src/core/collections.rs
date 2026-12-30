@@ -290,6 +290,78 @@ pub fn move_items<T: Copy>(list: &[T], picked: &[usize], to: usize) -> Vec<T> {
     rest
 }
 
+/// A playlist rearranged: its entries after, and where each was before (`None`: it's
+/// new). Its lists follow their rows by it, since two copies of a track can't be told
+/// apart by looking.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Rearranged {
+    pub tracks: Vec<TrackId>,
+    pub was: Vec<Option<usize>>,
+}
+
+impl Rearranged {
+    /// The entries at positions `picked` moved to before `to` ([`move_items`]).
+    pub fn moved(list: &[TrackId], picked: &[usize], to: usize) -> Rearranged {
+        let all: Vec<usize> = (0..list.len()).collect();
+        Self::keeping(list, move_items(&all, picked, to))
+    }
+
+    /// The entries at positions `gone` taken out.
+    pub fn removed(list: &[TrackId], gone: &[usize]) -> Rearranged {
+        Self::keeping(
+            list,
+            (0..list.len()).filter(|i| !gone.contains(i)).collect(),
+        )
+    }
+
+    /// `new` put in before position `at` (at most: the end).
+    pub fn inserted(list: &[TrackId], new: &[TrackId], at: usize) -> Rearranged {
+        let at = at.min(list.len());
+        let mut r = Self::keeping(list, (0..list.len()).collect());
+        r.tracks.splice(at..at, new.iter().copied());
+        r.was.splice(at..at, new.iter().map(|_| None));
+        r
+    }
+
+    /// From `old` to `new` when nothing says how (an undo, say): a track's first copy
+    /// is taken to be its first copy still, its second its second.
+    pub fn guess(old: &[TrackId], new: &[TrackId]) -> Rearranged {
+        let mut places = places(old);
+        for p in places.values_mut() {
+            p.reverse();
+        }
+        Rearranged {
+            tracks: new.to_vec(),
+            was: (new.iter())
+                .map(|t| places.get_mut(t).and_then(Vec::pop))
+                .collect(),
+        }
+    }
+
+    fn keeping(list: &[TrackId], order: Vec<usize>) -> Rearranged {
+        Rearranged {
+            tracks: order.iter().map(|&i| list[i]).collect(),
+            was: order.into_iter().map(Some).collect(),
+        }
+    }
+}
+
+/// Every track's positions in a playlist, first to last.
+pub fn places(list: &[TrackId]) -> HashMap<TrackId, Vec<usize>> {
+    let mut places: HashMap<TrackId, Vec<usize>> = HashMap::new();
+    for (i, t) in list.iter().enumerate() {
+        places.entry(*t).or_default().push(i);
+    }
+    places
+}
+
+/// Which of the tracks `adding` to a playlist are new to it, and which it has already
+/// (or are in `adding` before), both in order.
+pub fn split_repeats(list: &[TrackId], adding: &[TrackId]) -> (Vec<TrackId>, Vec<TrackId>) {
+    let mut seen: HashSet<TrackId> = list.iter().copied().collect();
+    adding.iter().partition(|t| seen.insert(**t))
+}
+
 impl query::Context for Collections {
     fn contains(&self, collection: CollectionId, track: TrackId) -> bool {
         self.members
@@ -767,11 +839,18 @@ pub enum CollectionCmd {
         from: Vec<usize>,
         to: usize,
     },
-    /// Put tracks into a playlist before position `at` (its length: the end).
+    /// Put tracks into a playlist before position `at` (its length: the end). Asks
+    /// first if it has any of them already.
     Insert {
         playlist: CollectionId,
         tracks: Vec<TrackId>,
         at: usize,
+    },
+    /// Take a playlist's entries at these positions out: other copies of the same
+    /// tracks stay.
+    RemoveEntries {
+        playlist: CollectionId,
+        at: Vec<usize>,
     },
     Rename(CollectionId, String),
     /// Into a folder (`None`: top level).
@@ -779,6 +858,7 @@ pub enum CollectionCmd {
     Duplicate(CollectionId),
     /// With everything inside, for a folder.
     Delete(CollectionId),
+    /// Asks first if it's a playlist that has any of them already.
     AddTracks {
         to: CollectionId,
         tracks: Vec<TrackId>,
@@ -1069,5 +1149,30 @@ mod tests {
             "bcdea",
             "out of range ignored"
         );
+    }
+
+    #[test]
+    fn a_rearranged_playlist_says_where_each_entry_was() {
+        let l = [1, 2, 1, 3];
+        let r = Rearranged::moved(&l, &[2], 0);
+        assert_eq!(r.tracks, [1, 1, 2, 3]);
+        assert_eq!(r.was, [Some(2), Some(0), Some(1), Some(3)]);
+        // One copy goes, the other stays.
+        let r = Rearranged::removed(&l, &[0]);
+        assert_eq!(r.tracks, [2, 1, 3]);
+        assert_eq!(r.was, [Some(1), Some(2), Some(3)]);
+        let r = Rearranged::inserted(&l, &[2, 9], 1);
+        assert_eq!(r.tracks, [1, 2, 9, 2, 1, 3]);
+        assert_eq!(r.was, [Some(0), None, None, Some(1), Some(2), Some(3)]);
+        assert_eq!(Rearranged::inserted(&l, &[9], 99).tracks, [1, 2, 1, 3, 9]);
+        let r = Rearranged::guess(&l, &[3, 1, 1, 1]);
+        assert_eq!(r.was, [Some(3), Some(0), Some(2), None]);
+    }
+
+    #[test]
+    fn repeats_are_told_from_new_tracks() {
+        assert_eq!(split_repeats(&[1, 2], &[3, 1, 4]), (vec![3, 4], vec![1]));
+        // Twice in what's added: the second is a repeat.
+        assert_eq!(split_repeats(&[], &[5, 5]), (vec![5], vec![5]));
     }
 }

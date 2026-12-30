@@ -361,6 +361,17 @@ impl LibraryPane {
         }
     }
 
+    /// A playlist is about to be changed this way ([`LibraryUi::rearranged`]).
+    pub fn rearranged(
+        &mut self,
+        playlist: CollectionId,
+        how: &crate::core::collections::Rearranged,
+    ) {
+        for v in self.views_mut() {
+            v.browser.rearranged(playlist, how.clone());
+        }
+    }
+
     /// Either browser lists the duplicates (so they're found again when the
     /// library changes).
     pub fn shows_duplicates(&self) -> bool {

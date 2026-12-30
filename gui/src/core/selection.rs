@@ -1,17 +1,45 @@
-//! Which tracks are selected in a list, by id rather than row, so the selection
-//! survives the list being filtered, sorted or refreshed.
+//! Which rows are selected in a list, by what they are rather than where they're
+//! drawn, so the selection survives the list being filtered, sorted or refreshed.
+//!
+//! Most lists are sets: a row is its track, there once. A playlist is an ordered list
+//! that can have a track more than once, so its rows are (position, track) pairs, and
+//! each copy is selected, dragged and removed on its own ([`Row`]).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use super::track::TrackId;
 
+/// One row of a track list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Row {
+    pub track: TrackId,
+    /// Its position in the playlist listed (however the list is sorted). `None` in
+    /// every other list, where the track alone says which row it is.
+    pub at: Option<usize>,
+}
+
+impl From<TrackId> for Row {
+    fn from(track: TrackId) -> Row {
+        Row { track, at: None }
+    }
+}
+
+/// The rows' tracks, each once.
+pub fn tracks_of(rows: &[Row]) -> Vec<TrackId> {
+    let mut seen = HashSet::new();
+    rows.iter()
+        .map(|r| r.track)
+        .filter(|t| seen.insert(*t))
+        .collect()
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Selection {
-    chosen: HashSet<TrackId>,
+    chosen: HashSet<Row>,
     /// Has keyboard focus (for "load selected" and the browse knob).
-    focus: Option<TrackId>,
+    focus: Option<Row>,
     /// Where a Shift-click range starts.
-    anchor: Option<TrackId>,
+    anchor: Option<Row>,
 }
 
 /// Modifier keys held during a click.
@@ -24,60 +52,60 @@ pub struct Mods {
 
 impl Selection {
     pub fn focused(&self) -> Option<TrackId> {
-        self.focus
+        self.focus.map(|r| r.track)
     }
 
-    pub fn contains(&self, id: TrackId) -> bool {
-        self.chosen.contains(&id)
+    pub fn contains(&self, row: Row) -> bool {
+        self.chosen.contains(&row)
     }
 
-    /// The selected tracks in `rows`' order (each once).
-    pub fn in_order(&self, rows: &[TrackId]) -> Vec<TrackId> {
+    /// The selected rows in `rows`' order (each once).
+    pub fn in_order(&self, rows: &[Row]) -> Vec<Row> {
         let mut seen = HashSet::new();
         rows.iter()
             .copied()
-            .filter(|id| self.chosen.contains(id) && seen.insert(*id))
+            .filter(|r| self.chosen.contains(r) && seen.insert(*r))
             .collect()
     }
 
-    pub fn select_only(&mut self, id: TrackId) {
-        self.chosen = HashSet::from([id]);
-        self.focus = Some(id);
-        self.anchor = Some(id);
+    pub fn select_only(&mut self, row: Row) {
+        self.chosen = HashSet::from([row]);
+        self.focus = Some(row);
+        self.anchor = Some(row);
     }
 
-    /// A click on `id`: Shift selects the range from the anchor, Ctrl adds or
+    /// A click on `row`: Shift selects the range from the anchor, Ctrl adds or
     /// removes it, a plain click selects only it.
-    pub fn click(&mut self, id: TrackId, rows: &[TrackId], m: Mods) {
-        let pos = |x: TrackId| rows.iter().position(|r| *r == x);
+    pub fn click(&mut self, row: Row, rows: &[Row], m: Mods) {
+        let pos = |x: Row| rows.iter().position(|r| *r == x);
         if m.shift
-            && let (Some(a), Some(b)) = (self.anchor.and_then(pos), pos(id))
+            && let (Some(a), Some(b)) = (self.anchor.and_then(pos), pos(row))
         {
             let (lo, hi) = (a.min(b), a.max(b));
             self.chosen = rows[lo..=hi].iter().copied().collect();
-            self.focus = Some(id);
+            self.focus = Some(row);
         } else if m.command {
-            if !self.chosen.remove(&id) {
-                self.chosen.insert(id);
+            if !self.chosen.remove(&row) {
+                self.chosen.insert(row);
             }
-            self.focus = Some(id);
-            self.anchor = Some(id);
+            self.focus = Some(row);
+            self.anchor = Some(row);
         } else {
-            self.select_only(id);
+            self.select_only(row);
         }
     }
 
     /// A right-click: inside the selection it acts on all of it; outside, on just
     /// that row.
-    pub fn right_click(&mut self, id: TrackId) {
-        if !self.chosen.contains(&id) {
-            self.select_only(id);
+    pub fn right_click(&mut self, row: Row) {
+        if !self.chosen.contains(&row) {
+            self.select_only(row);
         }
     }
 
     /// Move the focus `delta` rows (selecting just that row). Returns the row to
     /// scroll to.
-    pub fn move_focus(&mut self, delta: i32, rows: &[TrackId]) -> Option<usize> {
+    pub fn move_focus(&mut self, delta: i32, rows: &[Row]) -> Option<usize> {
         if rows.is_empty() {
             return None;
         }
@@ -89,16 +117,32 @@ impl Selection {
         Some(r)
     }
 
-    pub fn select_all(&mut self, rows: &[TrackId]) {
+    pub fn select_all(&mut self, rows: &[Row]) {
         self.chosen = rows.iter().copied().collect();
     }
 
-    /// Forget tracks no longer in the list.
-    pub fn retain(&mut self, rows: &[TrackId]) {
-        let ids: HashSet<TrackId> = rows.iter().copied().collect();
-        self.chosen.retain(|id| ids.contains(id));
-        self.focus = self.focus.filter(|f| ids.contains(f));
-        self.anchor = self.anchor.filter(|a| ids.contains(a));
+    /// Forget rows no longer in the list.
+    pub fn retain(&mut self, rows: &[Row]) {
+        let rows: HashSet<Row> = rows.iter().copied().collect();
+        self.map(|r| rows.contains(&r).then_some(r));
+    }
+
+    /// Swap every row for what `to` makes of it (`None`: forget it), after a
+    /// playlist's entries moved.
+    pub fn map(&mut self, to: impl Fn(Row) -> Option<Row>) {
+        self.chosen = self.chosen.iter().filter_map(|&r| to(r)).collect();
+        self.focus = self.focus.and_then(&to);
+        self.anchor = self.anchor.and_then(&to);
+    }
+
+    /// Another list is shown: the same tracks stay selected in it, each where it
+    /// first is.
+    pub fn move_to(&mut self, rows: &[Row]) {
+        let mut first: HashMap<TrackId, Row> = HashMap::new();
+        for &r in rows {
+            first.entry(r.track).or_insert(r);
+        }
+        self.map(|r| first.get(&r.track).copied());
     }
 }
 
@@ -106,60 +150,97 @@ impl Selection {
 mod tests {
     use super::*;
 
-    const ROWS: [TrackId; 5] = [10, 20, 30, 40, 50];
+    fn rows<const N: usize>(ids: [TrackId; N]) -> [Row; N] {
+        ids.map(Row::from)
+    }
+
+    /// A playlist's rows.
+    fn entries<const N: usize>(ids: [TrackId; N]) -> [Row; N] {
+        let mut at = 0..;
+        ids.map(|track| Row {
+            track,
+            at: at.next(),
+        })
+    }
 
     #[test]
     fn clicks_select_by_id() {
+        let all = rows([10, 20, 30, 40, 50]);
         let mut s = Selection::default();
-        s.click(20, &ROWS, Mods::default());
+        s.click(20.into(), &all, Mods::default());
         s.click(
-            40,
-            &ROWS,
+            40.into(),
+            &all,
             Mods {
                 shift: true,
                 command: false,
             },
         );
-        assert_eq!(s.in_order(&ROWS), vec![20, 30, 40]);
+        assert_eq!(s.in_order(&all), rows([20, 30, 40]));
         s.click(
-            30,
-            &ROWS,
+            30.into(),
+            &all,
             Mods {
                 shift: false,
                 command: true,
             },
         );
-        assert_eq!(s.in_order(&ROWS), vec![20, 40]);
+        assert_eq!(s.in_order(&all), rows([20, 40]));
         s.click(
-            50,
-            &ROWS,
+            50.into(),
+            &all,
             Mods {
                 shift: false,
                 command: true,
             },
         );
-        assert_eq!(s.in_order(&ROWS), vec![20, 40, 50]);
+        assert_eq!(s.in_order(&all), rows([20, 40, 50]));
         // Re-sorted list: the same tracks stay selected.
-        assert_eq!(s.in_order(&[50, 40, 30, 20, 10]), vec![50, 40, 20]);
-        s.right_click(40);
-        assert_eq!(s.in_order(&ROWS).len(), 3, "inside the selection: kept");
-        s.right_click(10);
-        assert_eq!(s.in_order(&ROWS), vec![10]);
+        assert_eq!(s.in_order(&rows([50, 40, 30, 20, 10])), rows([50, 40, 20]));
+        s.right_click(40.into());
+        assert_eq!(s.in_order(&all).len(), 3, "inside the selection: kept");
+        s.right_click(10.into());
+        assert_eq!(s.in_order(&all), rows([10]));
     }
 
     #[test]
     fn focus_moves_and_follows_filtering() {
+        let all = rows([10, 20, 30, 40, 50]);
         let mut s = Selection::default();
-        assert_eq!(s.move_focus(1, &ROWS), Some(0), "starts at the top");
-        assert_eq!(s.move_focus(2, &ROWS), Some(2));
+        assert_eq!(s.move_focus(1, &all), Some(0), "starts at the top");
+        assert_eq!(s.move_focus(2, &all), Some(2));
         assert_eq!(s.focused(), Some(30));
-        assert_eq!(s.move_focus(9, &ROWS), Some(4));
+        assert_eq!(s.move_focus(9, &all), Some(4));
         // Filtered down: the focus stays on the track, wherever it now is.
-        assert_eq!(s.move_focus(-1, &[50, 10]), Some(0));
+        assert_eq!(s.move_focus(-1, &rows([50, 10])), Some(0));
         assert_eq!(s.focused(), Some(50));
-        s.retain(&[10]);
+        s.retain(&rows([10]));
         assert_eq!(s.focused(), None);
-        assert!(s.in_order(&[10]).is_empty());
+        assert!(s.in_order(&rows([10])).is_empty());
         assert_eq!(s.move_focus(1, &[]), None);
+    }
+
+    /// A playlist's two copies of a track are two rows.
+    #[test]
+    fn a_playlists_copies_are_selected_apart() {
+        let list = entries([10, 20, 10]);
+        let mut s = Selection::default();
+        s.click(list[2], &list, Mods::default());
+        assert!(s.contains(list[2]) && !s.contains(list[0]));
+        assert_eq!(s.in_order(&list), [list[2]]);
+        // The focus gets past the second copy, not back to the first.
+        s.click(list[0], &list, Mods::default());
+        assert_eq!(s.move_focus(2, &list), Some(2));
+        assert_eq!(s.move_focus(-1, &list), Some(1));
+        s.select_all(&list);
+        assert_eq!(s.in_order(&list).len(), 3);
+        assert_eq!(tracks_of(&s.in_order(&list)), [10, 20]);
+        // Another list, where a track is only there once; and back.
+        s.click(list[2], &list, Mods::default());
+        let set = rows([20, 10]);
+        s.move_to(&set);
+        assert_eq!(s.in_order(&set), rows([10]));
+        s.move_to(&list);
+        assert_eq!(s.in_order(&list), [list[0]]);
     }
 }

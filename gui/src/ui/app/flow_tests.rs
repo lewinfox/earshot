@@ -117,7 +117,7 @@ fn a_card_dragged_off_the_canvas_has_a_ghost_and_stays_put() {
     glide(&mut h, at, library);
     assert!(h.state().panels.flow.dragged_off());
     assert!(
-        matches!(drag::payload(&h.ctx).as_deref(), Some(DragPayload::Tracks { ids, origin: Origin::Flow }) if *ids == vec![node.track]),
+        matches!(drag::payload(&h.ctx).as_deref(), Some(DragPayload::Tracks { ids, origin: Origin::Flow, .. }) if *ids == vec![node.track]),
         "it carries its track, so the shell draws the ghost"
     );
     render(&mut h, "flow-ghost");
@@ -143,6 +143,7 @@ fn dropping_tracks_on_the_canvas_adds_a_card_each() {
         DragPayload::Tracks {
             ids: tracks.clone(),
             origin: Origin::Library,
+            entries: vec![],
         },
     );
     glide(&mut h, at, at + vec2(10.0, 10.0));

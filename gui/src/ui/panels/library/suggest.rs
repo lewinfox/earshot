@@ -10,13 +10,13 @@ use egui::{Align, RichText, Ui};
 
 use super::drag::Origin;
 use super::table::{ColumnId, TableState, TableView, TrackTable};
-use super::tracks::{Media, MenuAt};
+use super::tracks::Media;
 use crate::core::bus::deck_letter;
 use crate::core::command::Command;
 use crate::core::history::{DeckNow, RefSource, RefTrack};
 use crate::core::keys::{Camelot, key_name};
 use crate::core::query::{self, Dir, Expr, Sort};
-use crate::core::selection::Selection;
+use crate::core::selection::{Row, Selection};
 use crate::core::suggest::Scored;
 use crate::core::track::TrackId;
 use crate::core::view::ViewCmd;
@@ -56,7 +56,7 @@ pub struct SuggestUi {
     /// A new tempo waiting to hold still before the list follows it, and since when.
     settling: Option<(Tempo, Instant)>,
     /// The rows shown: `list` filtered and sorted by the table.
-    rows: Vec<TrackId>,
+    rows: Vec<Row>,
     sel: Selection,
     scroll_to: Option<usize>,
     /// Where the key strip was last drawn.
@@ -146,7 +146,7 @@ impl SuggestUi {
 
     /// The list as the table shows it: filtered by its columns, sorted by its sort
     /// (or best first).
-    fn rows(&self, v: &CoreView, table: &TableState) -> Vec<TrackId> {
+    fn rows(&self, v: &CoreView, table: &TableState) -> Vec<Row> {
         let filter = table.filter().unwrap_or(Expr::ALL);
         let cx = v.lib.context(v.collections);
         let mut rows: Vec<&Scored> = self
@@ -183,7 +183,7 @@ impl SuggestUi {
                 }
             }
         }
-        rows.into_iter().map(|s| s.id).collect()
+        rows.into_iter().map(|s| s.id.into()).collect()
     }
 
     /// Returns true when the pane was clicked (so it takes keyboard focus).
@@ -228,11 +228,12 @@ impl SuggestUi {
             available: TableView::Suggest.available(),
             sel: &mut self.sel,
             origin: Origin::Suggest,
-            menu: MenuAt::default(),
+            viewing: None,
             row_height: 34.0,
             reorder: false,
             no_reorder: None,
             takes_drops: false,
+            repeats: None,
             scores: Some(&scores),
             scroll_to: self.scroll_to.take(),
             show_selection: has_focus,

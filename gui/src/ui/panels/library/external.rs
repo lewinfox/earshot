@@ -26,7 +26,7 @@ use crate::core::external::{
 };
 use crate::core::index::LibraryCmd;
 use crate::core::query::{Expr, Query, Sort};
-use crate::core::selection::Selection;
+use crate::core::selection::{Row, Selection};
 use crate::core::sources::{Source, SourceId, SourceKind};
 use crate::core::track::TrackId;
 use crate::core::view::Source as PaneSource;
@@ -34,7 +34,7 @@ use crate::ui::panels::CoreView;
 use crate::ui::panels::library::drag::DragPayload;
 use crate::ui::panels::library::drag::Origin;
 use crate::ui::panels::library::table::{TableState, TableView, TrackTable};
-use crate::ui::panels::library::tracks::{Media, MenuAt};
+use crate::ui::panels::library::tracks::Media;
 use crate::ui::theme::THEME;
 use crate::ui::widgets::{self, Button, Choice, Note, busy_line, go_cancel, muted};
 
@@ -99,7 +99,7 @@ pub struct ExtView {
     /// What the middle lists: a library, and a node in it (`None`: all its tracks).
     open: Option<(SourceId, Option<NodePath>)>,
     /// The list's rows, and what they were worked out for.
-    rows: Option<(RowsKey, Vec<TrackId>)>,
+    rows: Option<(RowsKey, Vec<Row>)>,
     sel: Selection,
     /// A track to select and scroll to once the list has it ([`ExternalUi::reveal`]).
     reveal: Option<TrackId>,
@@ -852,6 +852,7 @@ impl ExternalUi {
                 sort: sort.clone(),
             };
             let rows = v.lib.query(&q, v.collections, Some(&within));
+            let rows: Vec<Row> = rows.into_iter().map(Row::from).collect();
             view.sel.retain(&rows);
             view.rows = Some((key, rows));
         }
@@ -868,8 +869,8 @@ impl ExternalUi {
             scroll_to = view.sel.move_focus(0, &rows);
         }
         if let Some(t) = view.reveal {
-            if let Some(i) = rows.iter().position(|&r| r == t) {
-                view.sel.select_only(t);
+            if let Some(i) = rows.iter().position(|r| r.track == t) {
+                view.sel.select_only(t.into());
                 scroll_to = Some(i);
                 view.reveal = None;
             } else if table.has_filters() {
@@ -886,11 +887,12 @@ impl ExternalUi {
             available: TableView::External.available(),
             sel: &mut view.sel,
             origin: Origin::Library,
-            menu: MenuAt::default(),
+            viewing: None,
             row_height: 26.0,
             reorder: false,
             no_reorder: None,
             takes_drops: false,
+            repeats: None,
             scores: None,
             scroll_to,
             show_selection: true,

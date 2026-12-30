@@ -2,7 +2,7 @@
 //! from [`COLUMNS`] ([`ColumnDef`]), picked, ordered and sized per view
 //! ([`TableState`], saved in `UiPrefs`); sort by any column with a field, filter by
 //! any of them (status and colour by picking, the rest by typing what follows
-//! `field:` in a search); multi-select by track id; drag the selection anywhere
+//! `field:` in a search); multi-select by row ([`Row`]: a track, or a playlist's entry); drag the selection anywhere
 //! ([`DragPayload`]); drag rows to a new place in a playlist.
 //!
 //! The table draws rows it's given; the owner works them out (filters, sort) from
@@ -16,12 +16,13 @@ use serde::{Deserialize, Serialize};
 
 use super::drag::{self, DragPayload, Origin};
 use super::tracks::{Media, MenuAt, status_mark, title_cell, track_menu};
+use crate::core::collections::CollectionId;
 use crate::core::command::Command;
 use crate::core::edit::{self, EditCmd};
 use crate::core::index::LibraryCmd;
 use crate::core::keys::{Camelot, key_name};
 use crate::core::query::{self, Dir, Expr, Field, Op, Sort, Value};
-use crate::core::selection::{Mods, Selection};
+use crate::core::selection::{Mods, Row, Selection, tracks_of};
 use crate::core::sources::Source;
 use crate::core::suggest::Scored;
 use crate::core::track::{Status, Track, TrackId};
@@ -34,7 +35,7 @@ use crate::ui::widgets::{Intent, Pill, key_chip};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum ColumnId {
-    /// The row's place in the list (a playlist's order).
+    /// The row's place in the list; in a playlist, its position there.
     Index,
     Status,
     /// For a track in a bucket: whether it has been downloaded.
@@ -84,15 +85,18 @@ pub struct Cell<'a> {
     /// The list's selection and rows, for an edit made in a cell (it applies to
     /// the selection when the row is in it).
     pub sel: &'a Selection,
-    pub rows: &'a [TrackId],
+    pub rows: &'a [Row],
+    /// Where else its track is in the playlist listed, and here: its positions, if
+    /// it's there more than once.
+    pub copies: &'a [usize],
     pub out: &'a mut Vec<Command>,
 }
 
 impl Cell<'_> {
     /// The tracks an edit in this cell applies to.
     pub fn targets(&self) -> Vec<TrackId> {
-        if self.sel.contains(self.t.id) {
-            self.sel.in_order(self.rows)
+        if self.sel.contains(self.rows[self.row]) {
+            tracks_of(&self.sel.in_order(self.rows))
         } else {
             vec![self.t.id]
         }
@@ -173,7 +177,30 @@ pub const COLUMNS: [ColumnDef; 22] = [
         Some(Field::Title),
         200.0,
         false,
-        |ui, c| title_cell(ui, c.t, c.v.history.was_played(c.t.id), c.two_lines),
+        |ui, c| {
+            let played = c.v.history.was_played(c.t.id);
+            if c.copies.len() < 2 {
+                return title_cell(ui, c.t, played, c.two_lines);
+            }
+            // In the playlist more than once: how many times, at the right.
+            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                let n = c.copies.len();
+                let at: Vec<String> = c.copies.iter().map(|i| (i + 1).to_string()).collect();
+                let mark = RichText::new(format!("×{n}")).small().color(THEME.warn);
+                ui.add(
+                    egui::Label::new(mark)
+                        .selectable(false)
+                        .sense(Sense::hover()),
+                )
+                .on_hover_text(format!(
+                    "In this playlist {n} times: numbers {}",
+                    at.join(", ")
+                ));
+                ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| {
+                    title_cell(ui, c.t, played, c.two_lines)
+                });
+            });
+        },
     ),
     col(
         ColumnId::Artist,
@@ -896,15 +923,15 @@ impl Tables {
 pub struct TrackTable<'a> {
     /// Unique among tables on screen.
     pub id: &'static str,
-    pub rows: &'a [TrackId],
+    pub rows: &'a [Row],
     pub state: &'a mut TableState,
     /// Which columns it can show.
     pub available: &'static [ColumnId],
     pub sel: &'a mut Selection,
     /// Where drags from it come from.
     pub origin: Origin,
-    /// For the track menu's "Remove from".
-    pub menu: MenuAt,
+    /// The crate, playlist or Flow listed, for the track menu's "Remove from".
+    pub viewing: Option<CollectionId>,
     pub row_height: f32,
     /// Rows can be dragged to a new place (a playlist shown in its own order).
     pub reorder: bool,
@@ -913,6 +940,8 @@ pub struct TrackTable<'a> {
     pub no_reorder: Option<String>,
     /// Tracks from elsewhere can be dropped on it (a crate, playlist or Flow).
     pub takes_drops: bool,
+    /// A playlist's tracks that are in it more than once, and where.
+    pub repeats: Option<&'a HashMap<TrackId, Vec<usize>>>,
     /// Suggestions by track, for the tempo change and mix columns.
     pub scores: Option<&'a HashMap<TrackId, Scored>>,
     pub scroll_to: Option<usize>,
@@ -936,9 +965,9 @@ pub struct TableOut {
 
 /// What a row asked for, carried out after the table is drawn.
 enum RowAct {
-    Click(TrackId, Mods),
-    RightClick(TrackId),
-    Drag(TrackId),
+    Click(Row, Mods),
+    RightClick(Row),
+    Drag(Row),
 }
 
 impl TrackTable<'_> {
@@ -956,11 +985,12 @@ impl TrackTable<'_> {
             available,
             sel,
             origin,
-            menu,
+            viewing,
             row_height,
             reorder,
             no_reorder,
             takes_drops,
+            repeats,
             scores,
             scroll_to,
             show_selection,
@@ -1075,9 +1105,10 @@ impl TrackTable<'_> {
                     .body(|body| {
                         body.rows(row_height, rows.len(), |mut row| {
                             let i = row.index();
-                            let tid = rows[i];
+                            let entry = rows[i];
+                            let tid = entry.track;
                             let Some(t) = v.lib.get(tid) else { return };
-                            row.set_selected(show_selection && sel.contains(tid));
+                            row.set_selected(show_selection && sel.contains(entry));
                             // No highlight for the row under the mouse: it flickers down the
                             // list as the pointer crosses it, and says nothing (the selection
                             // and the tracks on the decks have their own marks).
@@ -1099,6 +1130,9 @@ impl TrackTable<'_> {
                                         two_lines,
                                         sel,
                                         rows,
+                                        copies: repeats
+                                            .and_then(|r| r.get(&tid))
+                                            .map_or(&[], Vec::as_slice),
                                         out: &mut *out,
                                     };
                                     (def(c).cell)(ui, &mut cell);
@@ -1112,7 +1146,7 @@ impl TrackTable<'_> {
                             if resp.clicked() {
                                 let m = resp.ctx.input(|i| i.modifiers);
                                 acts.push(RowAct::Click(
-                                    tid,
+                                    entry,
                                     Mods {
                                         shift: m.shift,
                                         command: m.command,
@@ -1123,21 +1157,23 @@ impl TrackTable<'_> {
                                 out.push(LibraryCmd::Load(tid).into());
                             }
                             if resp.secondary_clicked() {
-                                acts.push(RowAct::RightClick(tid));
+                                acts.push(RowAct::RightClick(entry));
                             }
                             if resp.drag_started() && !stream {
-                                acts.push(RowAct::Drag(tid));
+                                acts.push(RowAct::Drag(entry));
                             }
                             if resp.dragged() {
                                 resp.ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
                             }
                             resp.context_menu(|ui| {
-                                let ids = if sel.contains(tid) {
+                                let on = if sel.contains(entry) {
                                     sel.in_order(rows)
                                 } else {
-                                    vec![tid]
+                                    vec![entry]
                                 };
-                                track_menu(ui, &ids, v, menu, out);
+                                let entries = if entry.at.is_some() { &on[..] } else { &[] };
+                                let at = MenuAt { viewing, entries };
+                                track_menu(ui, &tracks_of(&on), v, at, out);
                             });
                         });
                     });
@@ -1177,29 +1213,38 @@ impl TrackTable<'_> {
         // The rows'.
         for a in acts {
             match a {
-                RowAct::Click(tid, m) => {
-                    sel.click(tid, rows, m);
+                RowAct::Click(row, m) => {
+                    sel.click(row, rows, m);
                     res.clicked = true;
                 }
-                RowAct::RightClick(tid) => {
-                    sel.right_click(tid);
+                RowAct::RightClick(row) => {
+                    sel.right_click(row);
                     res.clicked = true;
                 }
-                RowAct::Drag(tid) => {
+                RowAct::Drag(row) => {
                     // The list takes focus, so a load from the drag knows where from.
                     res.clicked = true;
-                    if !sel.contains(tid) {
-                        sel.select_only(tid);
+                    if !sel.contains(row) {
+                        sel.select_only(row);
                     }
-                    let ids = sel.in_order(rows);
-                    egui::DragAndDrop::set_payload(ui.ctx(), DragPayload::Tracks { ids, origin });
+                    let picked = sel.in_order(rows);
+                    let payload = DragPayload::Tracks {
+                        ids: picked.iter().map(|r| r.track).collect(),
+                        origin,
+                        entries: picked.iter().filter_map(|r| r.at).collect(),
+                    };
+                    egui::DragAndDrop::set_payload(ui.ctx(), payload);
                 }
             }
         }
 
         // Dropping on the table: reorder our own rows, or take others'.
         if let Some(p) = drag::payload(ui.ctx())
-            && let DragPayload::Tracks { ids, origin: from } = p.as_ref()
+            && let DragPayload::Tracks {
+                ids,
+                origin: from,
+                entries,
+            } = p.as_ref()
             && let Some(at) = ui.ctx().pointer_hover_pos().filter(|p| area.contains(*p))
         {
             let ours = *from == origin;
@@ -1238,11 +1283,10 @@ impl TrackTable<'_> {
                 if ui.input(|i| i.pointer.any_released()) {
                     egui::DragAndDrop::clear_payload(ui.ctx());
                     if ours {
-                        let picked: Vec<usize> = (0..rows.len())
-                            .filter(|&i| ids.contains(&rows[i]))
-                            .collect();
+                        // (Its rows are its entries, in order: a row's place is a
+                        // position.)
                         let to = place.unwrap_or(rows.len());
-                        res.moved = Some((picked, to));
+                        res.moved = Some((entries.clone(), to));
                     } else {
                         res.dropped = Some((ids.clone(), place));
                     }
@@ -1645,7 +1689,9 @@ pub fn ago(unix: i64) -> String {
 }
 
 fn index_cell(ui: &mut Ui, c: &mut Cell) {
-    muted_cell(ui, &(c.row + 1).to_string());
+    // A playlist's own number, however it's sorted.
+    let at = c.rows[c.row].at.unwrap_or(c.row);
+    muted_cell(ui, &(at + 1).to_string());
 }
 
 fn wave_cell(ui: &mut Ui, c: &mut Cell) {

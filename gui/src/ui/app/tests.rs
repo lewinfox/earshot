@@ -2295,6 +2295,119 @@ fn playlist_rows_reorder_beside_the_browse_pane() {
     assert_eq!(h.state().collections.get(list).unwrap().tracks, before);
 }
 
+/// A playlist can have a track twice: adding one it has asks first, and then each copy
+/// is selected, moved and removed on its own.
+#[test]
+fn a_playlists_copies_of_a_track_are_handled_apart() {
+    use super::repeats::{ADD_AGAIN, ONLY_NEW};
+    let mut h = start("playlist-repeats");
+    h.state_mut().dispatch(ViewCmd::Aside(None).into());
+    let ids = ids(&h);
+    let (a, b, c) = (ids[0], ids[1], ids[2]);
+    let list = make(&mut h, CollectionKind::Playlist, "Gig", vec![a, b]);
+    h.state_mut()
+        .dispatch(ViewCmd::Source(Some(Source::Playlists)).into());
+    h.state_mut().dispatch(CollectionCmd::Show(list).into());
+    steps(&mut h, 4);
+    let entries = |a: &EarshotApp| a.collections.get(list).unwrap().tracks.clone();
+    let add = |h: &mut H, tracks: Vec<i64>| {
+        h.state_mut()
+            .dispatch(CollectionCmd::AddTracks { to: list, tracks }.into());
+        steps(h, 3);
+    };
+
+    // One it has: asked, and Cancel leaves it alone.
+    add(&mut h, vec![a]);
+    render(&mut h, "playlist-repeats-ask");
+    h.get_by_label("Already in \"Gig\". Add it again?");
+    assert!(h.query_by_label(ONLY_NEW).is_none());
+    h.get_by_label("Cancel").click();
+    steps(&mut h, 3);
+    assert!(h.state().asking_repeats.is_none());
+    assert_eq!(entries(h.state()), [a, b]);
+
+    // Some new: only those, if wanted. One it doesn't have isn't asked about.
+    add(&mut h, vec![b, c]);
+    h.get_by_label(ONLY_NEW).click();
+    settle_until(&mut h, |s| entries(s) == [a, b, c]);
+    add(&mut h, vec![ids[3]]);
+    assert!(h.state().asking_repeats.is_none());
+    settle_until(&mut h, |s| entries(s) == [a, b, c, ids[3]]);
+    h.state_mut().dispatch(Command::Undo);
+    settle_until(&mut h, |s| entries(s) == [a, b, c]);
+
+    // (The decks have buttons called that too.)
+    let marks = |h: &H| h.query_all_by_label("×2").count();
+    steps(&mut h, 3);
+    let others = marks(&h);
+
+    // Put in at a place, on purpose.
+    h.state_mut().dispatch(
+        CollectionCmd::Insert {
+            playlist: list,
+            tracks: vec![a],
+            at: 2,
+        }
+        .into(),
+    );
+    steps(&mut h, 3);
+    h.get_by_label(ADD_AGAIN).click();
+    settle_until(&mut h, |s| entries(s) == [a, b, a, c]);
+    steps(&mut h, 3);
+
+    // A click takes one copy, not both.
+    let rows = |h: &H, id| {
+        let mut r: Vec<egui::Rect> = h
+            .get_all_by_label(&title(h, id))
+            .map(|n| n.rect())
+            .filter(|r| r.left() < 1000.0)
+            .collect();
+        r.sort_by(|a, b| a.top().total_cmp(&b.top()));
+        r
+    };
+    let picked = |h: &H| h.state().panels.library.main.browser.selected_entries();
+    let copies = rows(&h, a);
+    assert_eq!(copies.len(), 2, "{copies:?}");
+    assert_eq!(marks(&h), others + 2, "both are marked");
+    // The second one dragged to the top: only it moves, and it stays selected.
+    let to = Pos2::new(copies[0].center().x, copies[0].top());
+    drag(&mut h, copies[1].center(), to, |h| {
+        assert_eq!(picked(h), [2]);
+    });
+    settle_until(&mut h, |s| entries(s) == [a, a, b, c]);
+    steps(&mut h, 3);
+    assert_eq!(picked(&h), [0]);
+    render(&mut h, "playlist-repeats");
+
+    // Below the others again, then one is removed from the menu: the other stays.
+    h.state_mut().dispatch(
+        CollectionCmd::MoveEntries {
+            playlist: list,
+            from: vec![0],
+            to: 3,
+        }
+        .into(),
+    );
+    settle_until(&mut h, |s| entries(s) == [a, b, a, c]);
+    steps(&mut h, 3);
+    assert_eq!(picked(&h), [2], "the same copy");
+    let second = rows(&h, a)[1].center();
+    h.hover_at(second);
+    h.step();
+    h.get_all_by_label(&title(&h, a))
+        .max_by(|x, y| x.rect().top().total_cmp(&y.rect().top()))
+        .unwrap()
+        .click_secondary();
+    steps(&mut h, 3);
+    h.get_by_label("Remove from \"Gig\"").click();
+    settle_until(&mut h, |s| entries(s) == [a, b, c]);
+    steps(&mut h, 3);
+    assert!(picked(&h).is_empty(), "the other copy isn't picked instead");
+    assert_eq!(marks(&h), others);
+    h.state_mut().dispatch(Command::Undo);
+    settle_until(&mut h, |s| entries(s) == [a, b, a, c]);
+}
+
 /// Folders in a section: made, nested and their contents listed; a playlist can't
 /// go in a crate folder.
 #[test]

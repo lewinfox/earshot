@@ -169,6 +169,7 @@ fn menu(
         v,
         MenuAt {
             viewing: v.open_flow,
+            entries: &[],
         },
         out,
     );

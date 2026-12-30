@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 
 use super::query::{self, Query};
+use super::selection::Row;
 use super::store::LibTrack;
 use super::suggest::Candidate;
 use super::track::{AnalysisState, Status, Track, TrackId};
@@ -245,20 +246,49 @@ impl LibraryIndex {
         cx: &dyn query::Context,
         within: Option<&[TrackId]>,
     ) -> Vec<TrackId> {
-        let cx = self.context(cx);
-        let keep = |t: &&Track| !self.is_hidden(t.id) && query::eval(&q.expr, t, &cx);
-        let mut out: Vec<&Track> = match within {
-            Some(ids) => ids
-                .iter()
-                .filter_map(|id| self.get(*id))
-                .filter(keep)
-                .collect(),
-            None => self.tracks.iter().filter(keep).collect(),
+        let found = match within {
+            Some(ids) => {
+                let there = ids.iter().filter_map(|id| self.get(*id));
+                self.find(q, cx, there.enumerate())
+            }
+            None => self.find(q, cx, self.tracks.iter().enumerate()),
         };
+        found.into_iter().map(|(_, t)| t.id).collect()
+    }
+
+    /// [`Self::query`] of a playlist's `entries`: the ones that match, each with its
+    /// position in the playlist.
+    pub fn query_entries(
+        &self,
+        q: &Query,
+        cx: &dyn query::Context,
+        entries: &[TrackId],
+    ) -> Vec<Row> {
+        let there = (entries.iter().enumerate()).filter_map(|(at, id)| Some((at, self.get(*id)?)));
+        self.find(q, cx, there)
+            .into_iter()
+            .map(|(at, t)| Row {
+                track: t.id,
+                at: Some(at),
+            })
+            .collect()
+    }
+
+    /// The numbered tracks that match, sorted by the query's sort.
+    fn find<'a>(
+        &'a self,
+        q: &Query,
+        cx: &dyn query::Context,
+        tracks: impl Iterator<Item = (usize, &'a Track)>,
+    ) -> Vec<(usize, &'a Track)> {
+        let cx = self.context(cx);
+        let mut out: Vec<(usize, &Track)> = tracks
+            .filter(|(_, t)| !self.is_hidden(t.id) && query::eval(&q.expr, t, &cx))
+            .collect();
         if !q.sort.0.is_empty() {
-            out.sort_by(|a, b| query::compare(&q.sort, a, b, &cx));
+            out.sort_by(|(_, a), (_, b)| query::compare(&q.sort, a, b, &cx));
         }
-        out.into_iter().map(|t| t.id).collect()
+        out
     }
 }
 
