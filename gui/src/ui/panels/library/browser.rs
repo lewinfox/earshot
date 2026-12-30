@@ -425,18 +425,27 @@ impl LibraryUi {
             .collect();
     }
 
-    /// The list is a playlist in its own order, so its rows are its entries and can
-    /// be dragged to a new place.
-    fn reorderable(&self, v: &CoreView, table: &TableState) -> bool {
-        self.collection()
+    /// Whether the list's rows can be dragged to a new place: `None` if it isn't a
+    /// playlist (it has no order of its own), `Some(Ok)` if it's a playlist in its own
+    /// order (its rows are its entries), else why not, in words.
+    fn reorder(&self, v: &CoreView, table: &TableState) -> Option<Result<(), String>> {
+        let c = self
+            .collection()
             .and_then(|id| v.collections.get(id))
-            // (Not while some of its tracks are left out: rows aren't its entries then.)
-            .is_some_and(|c| {
-                c.kind == CollectionKind::Playlist && !c.tracks.iter().any(|t| v.lib.is_hidden(*t))
-            })
-            && self.query == Query::default()
-            && table.sort.is_none()
-            && !table.has_filters()
+            .filter(|c| c.kind == CollectionKind::Playlist)?;
+        let mut why = Vec::new();
+        // (Not while some of its tracks are left out: rows aren't its entries then.)
+        if c.tracks.iter().any(|t| v.lib.is_hidden(*t)) {
+            why.push("missing tracks that are only in a bucket, while offline".to_string());
+        }
+        if self.query != Query::default() {
+            why.push("searched".to_string());
+        }
+        why.extend(table.out_of_order());
+        Some(match why.is_empty() {
+            true => Ok(()),
+            false => Err(why.join(", ")),
+        })
     }
 
     // ---- the Explorer -------------------------------------------------------------------
@@ -897,7 +906,9 @@ impl LibraryUi {
             self.sel.select_all(&self.shown);
         }
         let viewing = self.collection();
-        let reorder = self.reorderable(v, table);
+        let order = self.reorder(v, table);
+        let reorder = matches!(order, Some(Ok(())));
+        let no_reorder = order.and_then(Result::err);
         let takes_drops = viewing
             .and_then(|id| v.collections.get(id))
             .is_some_and(|c| c.kind.takes_tracks());
@@ -912,6 +923,7 @@ impl LibraryUi {
             menu: MenuAt { viewing },
             row_height: 26.0,
             reorder,
+            no_reorder,
             takes_drops,
             scores: None,
             scroll_to: self.scroll_to.take(),

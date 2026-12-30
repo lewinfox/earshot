@@ -740,6 +740,32 @@ impl TableState {
         Ok(Expr::And(all))
     }
 
+    /// What keeps the list out of its own order, in words: its sort and filters
+    /// ("sorted by BPM", "filtered by key 8A"). `None`: nothing.
+    pub fn out_of_order(&self) -> Option<String> {
+        let mut why = Vec::new();
+        if let Some((c, _)) = self.sort {
+            why.push(format!("sorted by {}", def(c).name));
+        }
+        let filters: Vec<String> = self
+            .filters
+            .iter()
+            .filter(|(_, f)| !f.is_empty())
+            .map(|(c, f)| match f {
+                Filter::Keys(keys) => {
+                    let names: Vec<String> = keys.iter().map(|k| key_name(*k)).collect();
+                    format!("key {}", names.join(", "))
+                }
+                Filter::Text(t) => format!("{} {}", def(*c).name, t.trim()),
+                _ => def(*c).name.to_string(),
+            })
+            .collect();
+        if !filters.is_empty() {
+            why.push(format!("filtered by {}", filters.join(" and ")));
+        }
+        (!why.is_empty()).then(|| why.join(", "))
+    }
+
     pub fn has_filters(&self) -> bool {
         self.filters.iter().any(|(_, f)| !f.is_empty())
     }
@@ -882,6 +908,9 @@ pub struct TrackTable<'a> {
     pub row_height: f32,
     /// Rows can be dragged to a new place (a playlist shown in its own order).
     pub reorder: bool,
+    /// Why they can't, where they could otherwise (a playlist sorted, searched or
+    /// filtered): shown by the pointer when they're dragged over it.
+    pub no_reorder: Option<String>,
     /// Tracks from elsewhere can be dropped on it (a crate, playlist or Flow).
     pub takes_drops: bool,
     /// Suggestions by track, for the tempo change and mix columns.
@@ -930,6 +959,7 @@ impl TrackTable<'_> {
             menu,
             row_height,
             reorder,
+            no_reorder,
             takes_drops,
             scores,
             scroll_to,
@@ -1173,6 +1203,12 @@ impl TrackTable<'_> {
             && let Some(at) = ui.ctx().pointer_hover_pos().filter(|p| area.contains(*p))
         {
             let ours = *from == origin;
+            if ours
+                && !reorder
+                && let Some(why) = &no_reorder
+            {
+                cant_reorder(ui, at, why);
+            }
             if (ours && reorder) || (!ours && takes_drops) {
                 let place = drop_place(&row_rects, at.y);
                 let line_y = match place {
@@ -1215,6 +1251,27 @@ impl TrackTable<'_> {
         }
         res
     }
+}
+
+/// A note by the pointer (at `at`): the rows dragged over their own list can't go in
+/// a new place, and why.
+fn cant_reorder(ui: &Ui, at: egui::Pos2, why: &str) {
+    let text = format!("Can't reorder: the list is {why}");
+    let layer = egui::LayerId::new(egui::Order::Tooltip, ui.id().with("cant-reorder"));
+    let painter = ui.ctx().layer_painter(layer);
+    let galley = painter.layout(
+        text,
+        egui::FontId::proportional(13.0),
+        Color32::from_gray(20),
+        320.0,
+    );
+    // Above the pointer: the dragged tracks' label is below it.
+    let pad = vec2(8.0, 5.0);
+    let size = galley.size() + 2.0 * pad;
+    let min = at + vec2(12.0, -size.y - 12.0);
+    let rect = egui::Rect::from_min_size(min, size);
+    painter.rect_filled(rect, 4.0, THEME.warn);
+    painter.galley(min + pad, galley, Color32::from_gray(20));
 }
 
 /// The place a drop at height `y` goes before: the row whose top half it's over, the
@@ -1742,6 +1799,27 @@ fn mix_cell(ui: &mut Ui, c: &mut Cell) {
 
 #[cfg(test)]
 mod tests {
+    /// What keeps a list out of its own order, in words.
+    #[test]
+    fn out_of_order_says_why() {
+        use crate::core::keys::parse_key;
+        let mut t = TableView::Playlist.default_state();
+        assert_eq!(t.out_of_order(), None);
+        t.set_keys([parse_key("8A").unwrap(), parse_key("9A").unwrap()].into());
+        assert_eq!(t.out_of_order().as_deref(), Some("filtered by key 8A, 9A"));
+        t.set_text_filter(ColumnId::Bpm, Some(" 120-126 ".into()));
+        t.sort = Some((ColumnId::Title, query::Dir::Asc));
+        assert_eq!(
+            t.out_of_order().as_deref(),
+            Some("sorted by Title, filtered by key 8A, 9A and BPM 120-126")
+        );
+        // An empty filter is none.
+        t.set_keys(Default::default());
+        t.set_text_filter(ColumnId::Bpm, Some("  ".into()));
+        t.sort = None;
+        assert_eq!(t.out_of_order(), None);
+    }
+
     use super::*;
 
     #[test]

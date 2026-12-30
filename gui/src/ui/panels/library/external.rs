@@ -889,6 +889,7 @@ impl ExternalUi {
             menu: MenuAt::default(),
             row_height: 26.0,
             reorder: false,
+            no_reorder: None,
             takes_drops: false,
             scores: None,
             scroll_to,

@@ -2212,6 +2212,89 @@ fn the_suggestions_filter_by_key() {
     assert_eq!(count(&h), all);
 }
 
+/// A playlist's rows reorder with the Browse pane open beside it (on Playlists).
+#[test]
+fn playlist_rows_reorder_beside_the_browse_pane() {
+    use crate::core::view::Aside;
+    let mut h = start("reorder-browse");
+    let ids = ids(&h);
+    let list = make(&mut h, CollectionKind::Playlist, "Gig", ids[..3].to_vec());
+    h.state_mut()
+        .dispatch(ViewCmd::Source(Some(Source::Playlists)).into());
+    h.state_mut()
+        .dispatch(ViewCmd::Aside(Some(Aside::Browse)).into());
+    h.state_mut()
+        .dispatch(ViewCmd::BrowseSource(Some(Source::Playlists)).into());
+    h.state_mut().dispatch(CollectionCmd::Show(list).into());
+    steps(&mut h, 4);
+    render(&mut h, "reorder-browse");
+    let rows = |h: &H, id| {
+        let mut r: Vec<egui::Rect> = h
+            .get_all_by_label(&title(h, id))
+            .map(|n| n.rect())
+            .collect();
+        r.sort_by(|a, b| a.left().total_cmp(&b.left()));
+        r
+    };
+    let last = rows(&h, ids[2])[0].center();
+    let first = rows(&h, ids[0])[0];
+    drag(
+        &mut h,
+        last,
+        Pos2::new(first.center().x, first.top()),
+        |_| {},
+    );
+    settle_until(&mut h, |a| {
+        a.collections.get(list).unwrap().tracks == vec![ids[2], ids[0], ids[1]]
+    });
+
+    // And in the Browse pane, on the same playlist.
+    let other = make(&mut h, CollectionKind::Playlist, "Other", ids[..3].to_vec());
+    h.state_mut().panels.library.browse.browser.set_scope(
+        crate::ui::panels::library::browser::Scope::Collection(other),
+    );
+    steps(&mut h, 4);
+    render(&mut h, "reorder-browse-right");
+    let right = |h: &H, id| *rows(h, id).last().unwrap();
+    let last = right(&h, ids[2]).center();
+    let first = right(&h, ids[0]);
+    assert!(last.x > 900.0, "in the Browse pane: {last:?}");
+    drag(
+        &mut h,
+        last,
+        Pos2::new(first.center().x, first.top()),
+        |_| {},
+    );
+    settle_until(&mut h, |a| {
+        a.collections.get(other).unwrap().tracks == vec![ids[2], ids[0], ids[1]]
+    });
+
+    // Filtered by key, even one every track is in: no new place, and a note says why.
+    use crate::ui::panels::library::table::TableView;
+    let key = h.state().index.get(ids[0]).unwrap().key.expect("analysed");
+    h.state_mut()
+        .panels
+        .library
+        .main
+        .tables
+        .get_mut(TableView::Playlist)
+        .set_keys([key].into());
+    steps(&mut h, 3);
+    let before = h.state().collections.get(list).unwrap().tracks.clone();
+    let last = rows(&h, before[2])[0].center();
+    let first = rows(&h, before[0])[0];
+    drag(
+        &mut h,
+        last,
+        Pos2::new(first.center().x, first.top()),
+        |h| {
+            render(h, "reorder-filtered");
+        },
+    );
+    steps(&mut h, 3);
+    assert_eq!(h.state().collections.get(list).unwrap().tracks, before);
+}
+
 /// Folders in a section: made, nested and their contents listed; a playlist can't
 /// go in a crate folder.
 #[test]

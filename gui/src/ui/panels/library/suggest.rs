@@ -231,6 +231,7 @@ impl SuggestUi {
             menu: MenuAt::default(),
             row_height: 34.0,
             reorder: false,
+            no_reorder: None,
             takes_drops: false,
             scores: Some(&scores),
             scroll_to: self.scroll_to.take(),
