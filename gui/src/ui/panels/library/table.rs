@@ -742,6 +742,11 @@ impl TableState {
             .insert(at, (ColumnId::Download, def(ColumnId::Download).width));
     }
 
+    /// Its sort as a list's order: a ranked list's own column's, or its field's.
+    pub fn order(&self) -> super::rows::Order {
+        super::rows::Order::of(self.sort, self.sort())
+    }
+
     /// The sort for `core::query` (empty: the list's own order).
     pub fn sort(&self) -> Sort {
         match self.sort {
@@ -1118,6 +1123,11 @@ impl TrackTable<'_> {
                             let stream = t.stream.is_some();
                             for &(c, _) in &shown {
                                 row.col(|ui| {
+                                    // Scrolled out of the pane sideways: nothing to
+                                    // draw (nor a widget where it can't be seen).
+                                    if !ui.is_rect_visible(ui.max_rect()) {
+                                        return;
+                                    }
                                     if stream {
                                         ui.multiply_opacity(STREAM_OPACITY);
                                     }

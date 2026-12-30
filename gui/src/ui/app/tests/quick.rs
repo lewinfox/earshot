@@ -37,6 +37,16 @@ fn new_tracks_get_a_quick_grid_and_full_analysis_replaces_it() {
         assert!(!t.analysed(), "not the full analysis");
         assert_eq!(h.state().index.status(t), Status::Quick);
     }
+    // And a waveform each, from the same decode (the thumbnails in the track list
+    // and on Flow cards).
+    let reader = h.state().lib.store.reader.clone();
+    let bins = earshot_engine::waveform::BINS_PER_SECOND;
+    settle_until(&mut h, |a| {
+        a.index
+            .tracks()
+            .iter()
+            .all(|t| reader.waveform(t.id, bins).ok().flatten().is_some())
+    });
     // Its BPM is written into the file's tags, like any other. (The fixture files
     // are shared and read-only: this test's own copy of one, analysed again.)
     let t = h.state().index.tracks()[0].clone();

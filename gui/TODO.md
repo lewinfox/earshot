@@ -33,9 +33,9 @@ The first pass was only checked off-screen (kittest renders and frame timing).
 - [x] Canvas on egui's `Scene`: drag the background to pan, wheel to zoom, drag cards
       to move them. Cards show art, title, artist, BPM, key,
       energy and time, with curved edges between them.
-- [x] Add tracks with *Add track* (search), by dragging from the list, or with
+- [x] Add tracks by dragging from the list, or with
       right-click > *Add to Flow* (works on a multi-selection).
-- [x] "+" on each card opens nine suggestions; picking one
+- [x] "+" on each card opens suggestions, nine to a page; picking one
       adds a connected card. Tracks already in the Flow are left out.
 - [x] Play button previews the track in the headphones (stop square while playing,
       progress along the card's bottom). Double-click or right-click loads to a deck.

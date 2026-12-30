@@ -1,9 +1,9 @@
 //! Above the canvas: the Flow's title (type to rename it; the library's tree follows
 //! as you type), what's on it (tracks, length, BPM range) and the buttons.
 
-use egui::{Align, RichText, Ui, vec2};
+use egui::{Align, RichText, Ui};
 
-use super::{FlowUi, Pop};
+use super::FlowUi;
 use crate::core::collections::{CollectionCmd, GraphOp};
 use crate::core::command::Command;
 use crate::core::track::Track;
@@ -109,16 +109,6 @@ impl FlowUi {
         }
         ui.add(Toggle::new(&mut self.full, "Full screen"))
             .on_hover_text("Hide the player while planning");
-        let add = ui.add(Button::new("Add track"));
-        if add.clicked() {
-            self.pop = match self.pop {
-                Some(Pop::Search(_)) => None,
-                _ => {
-                    self.focus_search = true;
-                    Some(Pop::Search(add.rect.right_bottom() + vec2(0.0, 4.0)))
-                }
-            };
-        }
     }
 }
 

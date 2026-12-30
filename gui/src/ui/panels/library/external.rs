@@ -25,7 +25,7 @@ use crate::core::external::{
     Target,
 };
 use crate::core::index::LibraryCmd;
-use crate::core::query::{Expr, Query, Sort};
+use crate::core::query::{Expr, Sort};
 use crate::core::selection::{Row, Selection};
 use crate::core::sources::{Source, SourceId, SourceKind};
 use crate::core::track::TrackId;
@@ -33,6 +33,7 @@ use crate::core::view::Source as PaneSource;
 use crate::ui::panels::CoreView;
 use crate::ui::panels::library::drag::DragPayload;
 use crate::ui::panels::library::drag::Origin;
+use crate::ui::panels::library::rows::{self, Among};
 use crate::ui::panels::library::table::{TableState, TableView, TrackTable};
 use crate::ui::panels::library::tracks::Media;
 use crate::ui::theme::THEME;
@@ -847,12 +848,8 @@ impl ExternalUi {
                 .iter()
                 .filter_map(|t| ids.and_then(|m| m.get(&t.id)).copied())
                 .collect();
-            let q = Query {
-                expr: filter.clone().unwrap_or(Expr::ALL),
-                sort: sort.clone(),
-            };
-            let rows = v.lib.query(&q, v.collections, Some(&within));
-            let rows: Vec<Row> = rows.into_iter().map(Row::from).collect();
+            let expr = filter.clone().unwrap_or(Expr::ALL);
+            let rows = rows::rows(v, Among::Tracks(&within), &expr, &table.order());
             view.sel.retain(&rows);
             view.rows = Some((key, rows));
         }

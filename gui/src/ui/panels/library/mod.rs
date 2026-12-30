@@ -32,6 +32,7 @@ pub mod camelot;
 pub mod collections;
 pub mod drag;
 pub mod external;
+pub mod rows;
 pub mod suggest;
 pub mod table;
 pub mod tracks;
@@ -44,12 +45,13 @@ use self::external::{ExtView, ExternalUi, Middle, NodeKey};
 use self::suggest::SuggestUi;
 use self::table::{TableView, Tables};
 use self::tracks::Media;
-use super::flow::FlowUi;
+use super::flow::{FlowUi, GridFilter};
 use super::{Cx, Panel, RightPanes, drag_to_resize};
 use crate::core::collections::{CollectionCmd, CollectionId, CollectionKind, Collections, Section};
 use crate::core::command::{Command, ViewCmd};
 use crate::core::external::{ExternalEvent, NodePath};
 use crate::core::outside::is_outside;
+use crate::core::selection::tracks_of;
 use crate::core::sources::SourceId;
 use crate::core::track::TrackId;
 use crate::core::view::{Aside, Pane, Region, Source};
@@ -958,17 +960,49 @@ impl LibraryPane {
     }
 
     /// The Camelot pane over the track list it filters, in one column (Prepare's
-    /// Flow tab, where the two share a tab): the wheel takes up to half the height.
+    /// Flow tab, where the two share a tab). The pane is as tall as its share of the
+    /// column as last dragged (its bottom edge drags), and the wheel fits it: a
+    /// shorter pane makes the wheel narrower too, however wide the column.
     pub fn camelot_over_list(&mut self, ui: &mut Ui, cx: &mut Cx) {
-        let w = ui.available_width();
-        let h = (ui.available_height() / 2.0).max(200.0);
-        ui.allocate_ui_with_layout(
-            egui::vec2(w, h),
-            egui::Layout::top_down(egui::Align::Min),
-            |ui| self.camelot(ui, cx),
+        let total = ui.available_height();
+        let share = cx.prefs.layout().sizes.camelot;
+        // Room for its controls and a small wheel; and for a few rows of the list.
+        let h = (total * share)
+            .min(total - CAMELOT_LIST_MIN_H)
+            .max(CAMELOT_MIN_H);
+        let rect = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(ui.available_width(), h));
+        let mut pane = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(rect)
+                .layout(egui::Layout::top_down(egui::Align::Min)),
         );
+        pane.set_clip_rect(rect.intersect(ui.clip_rect()));
+        self.camelot(&mut pane, cx);
+        drag_to_resize(&mut pane, Edge::Bottom, Region::CamelotWheel, total, cx);
+        ui.advance_cursor_after_rect(rect);
         ui.separator();
         self.middle(ui, Which::Main, cx);
+    }
+
+    /// What a pane lists now, for the Flow's "+" grid: the Suggestions pane's rows, or
+    /// the Camelot pane's (the library's list, through the filters the wheel puts on
+    /// it). Each track once.
+    pub fn grid_list(&mut self, from: GridFilter, cx: &Cx) -> Vec<TrackId> {
+        let v = &cx.core;
+        match from {
+            GridFilter::None => vec![],
+            GridFilter::Suggested => tracks_of(
+                &self
+                    .suggest
+                    .rows(v, self.main.tables.get_mut(TableView::Suggest)),
+            ),
+            GridFilter::Camelot => {
+                let main = &mut self.main;
+                let table = main.tables.get_mut(main.browser.view(v));
+                main.browser.refresh(v, table);
+                main.browser.tracks()
+            }
+        }
     }
 
     /// A pane on the right, opened from its icon stack (the Flow tab shows the
@@ -1189,6 +1223,11 @@ impl LibraryPane {
         }
     }
 }
+
+/// The least the Camelot pane over its list is tall (its controls and a small
+/// wheel), and the least it leaves the list.
+const CAMELOT_MIN_H: f32 = 200.0;
+const CAMELOT_LIST_MIN_H: f32 = 120.0;
 
 /// How far the list's scroll bar keeps from the resize handle on its right: more
 /// than the handle's grab radius plus the pointer's search radius.

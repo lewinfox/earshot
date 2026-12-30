@@ -369,6 +369,8 @@ pub struct Sizes {
     pub flow_library: f32,
     /// The cue list beside the library (Prepare's Cues tab), of the two's width.
     pub cues: f32,
+    /// The Camelot wheel over its track list (the Flow tab), of the two's height.
+    pub camelot: f32,
 }
 
 impl Default for Sizes {
@@ -381,6 +383,7 @@ impl Default for Sizes {
             browse_source: 0.3,
             flow_library: 0.42,
             cues: 0.22,
+            camelot: 0.45,
         }
     }
 }
@@ -404,6 +407,7 @@ impl Sizes {
             browse_source: share(self.browse_source, d.browse_source),
             flow_library: share(self.flow_library, d.flow_library),
             cues: share(self.cues, d.cues),
+            camelot: share(self.camelot, d.camelot),
         }
     }
 }

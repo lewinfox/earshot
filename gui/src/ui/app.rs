@@ -1674,6 +1674,7 @@ impl EarshotApp {
                     Region::BrowseSource => sizes.browse_source = size,
                     Region::FlowLibrary => sizes.flow_library = size,
                     Region::Cues => sizes.cues = size,
+                    Region::CamelotWheel => sizes.camelot = size,
                 }
             }
         }

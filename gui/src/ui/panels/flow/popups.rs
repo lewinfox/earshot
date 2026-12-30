@@ -1,43 +1,56 @@
-//! The canvas's popups: the "+" suggestions beside a card (nine tiles), and "Add track", a library search for a starting card.
+//! The canvas's popup: the "+" suggestions beside a card, a [`CardGrid`] of what
+//! could follow it: its own suggestions, or ("Use") what the Suggestions or Camelot
+//! pane lists now. Tracks already in the Flow are left out.
 
-use egui::{Align, Align2, Pos2, Rect, RichText, Sense, Stroke, Ui, UiBuilder, vec2};
+use egui::{Align, Align2, Pos2, Rect, RichText, Ui, vec2};
 
-use super::cards::{art, chips_row};
-use super::{FlowUi, POP_W, PickStamp, Pop};
+use super::grid::{CardGrid, GRID_W};
+use super::{FlowUi, GridFilter, PickStamp, Pop};
 use crate::core::collections::{GraphOp, NodeId};
+use crate::core::command::Command;
 use crate::core::history::RefTrack;
-use crate::core::query;
-use crate::core::track::{Track, TrackId};
-use crate::ui::panels::CoreView;
+use crate::core::track::TrackId;
 use crate::ui::panels::library::tracks::Media;
+use crate::ui::panels::{CoreView, PreviewState};
 use crate::ui::theme::THEME;
-use crate::ui::widgets::Button;
+use crate::ui::widgets::{Button, Seg, segmented};
 
 impl FlowUi {
-    /// The open popup, if any.
-    pub(super) fn popups(&mut self, ui: &Ui, canvas: Rect, v: &CoreView, media: &Media) {
-        match self.pop {
-            Some(Pop::Suggest(id)) => {
-                let Some(n) = self.graph.node(id) else {
-                    return;
-                };
-                // Beside the "+", or left of the card when there's no room.
-                let r = self.rect(n);
-                let right = self.to_screen * (r.right_center() + vec2(26.0, 0.0));
-                let at = if right.x + POP_W + 20.0 <= canvas.right() {
-                    (right, Align2::LEFT_CENTER)
-                } else {
-                    let left = self.to_screen * (r.left_center() - vec2(14.0, 0.0));
-                    (left, Align2::RIGHT_CENTER)
-                };
-                let (track, node) = (n.track, n.id);
-                self.suggest_pop(ui, canvas, at, node, track, v, media);
-            }
-            Some(Pop::Search(at)) => self.search_pop(ui, canvas, at, v),
-            None => {}
-        }
+    /// The open popup, if any. `list`: the tracks of the pane the grid uses
+    /// ([`FlowUi::grid_wants`]).
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn popups(
+        &mut self,
+        ui: &Ui,
+        canvas: Rect,
+        v: &CoreView,
+        media: &mut Media,
+        preview: Option<PreviewState>,
+        list: Option<&[TrackId]>,
+        out: &mut Vec<Command>,
+    ) {
+        let Some(Pop::Suggest(id)) = self.pop else {
+            self.page = None;
+            return;
+        };
+        let Some(n) = self.graph.node(id) else {
+            return;
+        };
+        // Beside the "+", or left of the card when there's no room.
+        let r = self.rect(n);
+        let right = self.to_screen * (r.right_center() + vec2(26.0, 0.0));
+        let at = if right.x + GRID_W + 20.0 <= canvas.right() {
+            (right, Align2::LEFT_CENTER)
+        } else {
+            let left = self.to_screen * (r.left_center() - vec2(14.0, 0.0));
+            (left, Align2::RIGHT_CENTER)
+        };
+        let (track, node) = (n.track, n.id);
+        self.suggest_pop(ui, canvas, at, node, track, v, media, preview, list, out);
     }
 
+    /// The "+" suggestions: what could follow the card's track, as a grid of cards a
+    /// page at a time.
     #[allow(clippy::too_many_arguments)]
     fn suggest_pop(
         &mut self,
@@ -47,30 +60,46 @@ impl FlowUi {
         node: NodeId,
         track: TrackId,
         v: &CoreView,
-        media: &Media,
+        media: &mut Media,
+        preview: Option<PreviewState>,
+        list: Option<&[TrackId]>,
+        out: &mut Vec<Command>,
     ) {
         let Some(t) = v.lib.get(track) else { return };
-        let stamp = PickStamp {
-            track,
-            lib: v.lib.rev(),
-            history: v.history.rev(),
-            exclude: self.graph.tracks(),
-            range: (v.bpm_range * 1000.0).round() as i64,
+        // Another card's popup starts at its first page.
+        let mut page = match self.page {
+            Some((n, page)) if n == node => page,
+            _ => 0,
         };
-        if self.picks_for.as_ref() != Some(&stamp) {
-            // Tracks already in the Flow are left out; tracks played this session
-            // still count as played.
-            self.picks = v.history.suggest(
-                v.lib,
-                &RefTrack::of(t),
-                &stamp.exclude,
-                9,
-                false,
-                v.bpm_range,
-                &Default::default(),
-            );
-            self.picks_for = Some(stamp);
-        }
+        let in_flow = self.graph.tracks();
+        let tracks: Vec<TrackId> = match list {
+            Some(l) => l.iter().copied().filter(|t| !in_flow.contains(t)).collect(),
+            None => {
+                let stamp = PickStamp {
+                    track,
+                    lib: v.lib.rev(),
+                    history: v.history.rev(),
+                    exclude: in_flow,
+                    range: (v.bpm_range * 1000.0).round() as i64,
+                };
+                if self.picks_for.as_ref() != Some(&stamp) {
+                    // All of them, ranked: the grid pages through them. Tracks played
+                    // this session still count as played.
+                    let picks = v.history.suggest(
+                        v.lib,
+                        &RefTrack::of(t),
+                        &stamp.exclude,
+                        usize::MAX,
+                        false,
+                        v.bpm_range,
+                        &Default::default(),
+                    );
+                    self.picks = picks.into_iter().map(|s| s.id).collect();
+                    self.picks_for = Some(stamp);
+                }
+                self.picks.clone()
+            }
+        };
         let mut picked = None;
         let mut close = false;
         egui::Area::new(ui.id().with("flow-suggest"))
@@ -80,8 +109,13 @@ impl FlowUi {
             .constrain_to(canvas)
             .show(ui.ctx(), |ui| {
                 egui::Frame::popup(ui.style()).show(ui, |ui| {
-                    ui.set_width(POP_W);
+                    ui.set_width(GRID_W);
                     ui.horizontal(|ui| {
+                        ui.label(RichText::new("Use").color(THEME.muted));
+                        if let Some(f) = segmented(ui, self.grid_filter, &grid_filters()) {
+                            self.grid_filter = f;
+                            page = 0;
+                        }
                         ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                             if ui.add(Button::subtle("Close")).clicked() {
                                 close = true;
@@ -89,30 +123,29 @@ impl FlowUi {
                         });
                     });
                     ui.add_space(4.0);
-                    if self.picks.is_empty() {
-                        ui.label(
-                            RichText::new(
-                                "No suggestions: the library needs more tracks with BPM and key.",
-                            )
-                            .color(THEME.muted),
-                        );
-                    }
-                    let w = (POP_W - 2.0 * 6.0) / 3.0;
-                    for row in self.picks.chunks(3) {
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 6.0;
-                            for s in row {
-                                if let Some(c) = v.lib.get(s.id) {
-                                    let art = media.art(ui.ctx(), c.id);
-                                    if pick_tile(ui, w, c, art).clicked() {
-                                        picked = Some(s.id);
-                                    }
-                                }
+                    if tracks.is_empty() {
+                        let why = match self.grid_filter {
+                            GridFilter::None => {
+                                "No suggestions: the library needs more tracks with BPM and key."
                             }
-                        });
+                            GridFilter::Suggested => {
+                                "The Suggestions pane lists nothing (that isn't in the Flow)."
+                            }
+                            GridFilter::Camelot => {
+                                "The Camelot pane's list has nothing (that isn't in the Flow)."
+                            }
+                        };
+                        ui.label(RichText::new(why).color(THEME.muted));
                     }
+                    picked = CardGrid {
+                        tracks: &tracks,
+                        page: &mut page,
+                        preview,
+                    }
+                    .show(ui, v, media, out);
                 });
             });
+        self.page = Some((node, page));
         if let Some(track) = picked {
             self.edit(GraphOp::AddChild {
                 parent: node,
@@ -124,116 +157,15 @@ impl FlowUi {
             self.pop = None;
         }
     }
-
-    fn search_pop(&mut self, ui: &Ui, canvas: Rect, at: Pos2, v: &CoreView) {
-        let mut picked = None;
-        egui::Area::new(ui.id().with("flow-search"))
-            .order(egui::Order::Foreground)
-            .pivot(Align2::RIGHT_TOP)
-            .fixed_pos(at)
-            .constrain_to(canvas)
-            .show(ui.ctx(), |ui| {
-                egui::Frame::popup(ui.style()).show(ui, |ui| {
-                    ui.set_width(440.0);
-                    let r = ui.add(
-                        egui::TextEdit::singleline(&mut self.search)
-                            .hint_text("Search the library   bpm:120-126  key:8A")
-                            .desired_width(f32::INFINITY),
-                    );
-                    if std::mem::take(&mut self.focus_search) {
-                        r.request_focus();
-                    }
-                    let q = match query::parse(&self.search) {
-                        Ok(q) => q,
-                        Err(e) => {
-                            ui.label(RichText::new(e.to_string()).color(THEME.bad));
-                            return;
-                        }
-                    };
-                    egui::ScrollArea::vertical()
-                        .max_height(canvas.height() * 0.6)
-                        .show(ui, |ui| {
-                            for id in v.lib.query(&q, v.collections, None).into_iter().take(50) {
-                                let Some(t) = v.lib.get(id) else { continue };
-                                if search_row(ui, t).clicked() {
-                                    picked = Some(id);
-                                }
-                            }
-                        });
-                });
-            });
-        if let Some(id) = picked {
-            self.edit(GraphOp::AddRoot(id));
-            self.pop = None;
-        }
-    }
 }
 
-/// A search result: title and artist, outlined while hovered.
-fn search_row(ui: &mut Ui, t: &Track) -> egui::Response {
-    let row = ui.horizontal(|ui| {
-        ui.add(
-            egui::Label::new(format!("{}  {}", t.title, t.artist))
-                .truncate()
-                .selectable(false),
-        );
-    });
-    let row = ui
-        .interact(row.response.rect, row.response.id, Sense::click())
-        .on_hover_cursor(egui::CursorIcon::PointingHand);
-    if row.hovered() {
-        ui.painter().rect_stroke(
-            row.rect.expand(1.0),
-            3,
-            Stroke::new(1.0_f32, THEME.accent),
-            egui::StrokeKind::Outside,
-        );
-    }
-    row
-}
-
-/// A suggestion in the "+" grid: art, title, artist and chips.
-fn pick_tile(ui: &mut Ui, w: f32, t: &Track, tex: Option<egui::TextureId>) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(vec2(w, 70.0), Sense::click());
-    let resp = resp
-        .on_hover_text(&t.path)
-        .on_hover_cursor(egui::CursorIcon::PointingHand);
-    ui.painter().rect(
-        rect,
-        7,
-        THEME.card,
-        Stroke::new(
-            1.0_f32,
-            if resp.hovered() {
-                THEME.accent
-            } else {
-                THEME.card_line
-            },
+/// None / Suggested / Camelot: where the "+" grid's tracks come from.
+fn grid_filters() -> [Seg<'static, GridFilter>; 3] {
+    [
+        Seg::new(GridFilter::None, "None").tip("This card's own suggestions"),
+        Seg::new(GridFilter::Suggested, "Suggested").tip("What the Suggestions pane lists now"),
+        Seg::new(GridFilter::Camelot, "Camelot").tip(
+            "What the Camelot pane's list shows now (the library through the wheel's keys and BPM)",
         ),
-        egui::StrokeKind::Inside,
-    );
-    let mut ui = ui.new_child(
-        UiBuilder::new()
-            .max_rect(rect.shrink(5.0))
-            .layout(egui::Layout::top_down(Align::Min)),
-    );
-    ui.spacing_mut().item_spacing = vec2(7.0, 4.0);
-    ui.horizontal(|ui| {
-        art(ui, 28.0, t, tex);
-        ui.vertical(|ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            ui.add(
-                egui::Label::new(RichText::new(&t.title).strong().size(12.0))
-                    .truncate()
-                    .selectable(false),
-            );
-            ui.add(
-                egui::Label::new(RichText::new(&t.artist).size(11.0).color(THEME.muted))
-                    .truncate()
-                    .selectable(false),
-            );
-        });
-    });
-    chips_row(&mut ui, t, |_| {});
-    resp
+    ]
 }

@@ -4,13 +4,14 @@
 use egui::emath::TSTransform;
 use egui::{Align2, FontId, Pos2, Rect, Response, Ui};
 
-use super::cards::{CardAction, CardState, card};
+use super::cards::{CardAction, GraphNode, TrackCard};
 use super::{FlowUi, Moving, Pop, Port, ZOOM, camera};
 use crate::core::collections::FlowCmd;
 use crate::core::collections::GraphOp;
 use crate::core::command::{Command, PreviewCmd};
 use crate::core::external::ExternalCmd;
 use crate::core::outside::is_outside;
+use crate::core::track::TrackId;
 use crate::ui::panels::library::drag::{self, DragPayload, Origin};
 use crate::ui::panels::library::tracks::Media;
 use crate::ui::panels::{CoreView, PreviewState};
@@ -19,13 +20,15 @@ use crate::ui::theme::THEME;
 
 impl FlowUi {
     /// The toolbar and the canvas below it. `preview`: the track playing in the
-    /// headphones, and how far through it is.
+    /// headphones, and how far through it is. `list`: the tracks of the pane the "+"
+    /// grid uses ([`FlowUi::grid_wants`]).
     pub fn show(
         &mut self,
         ui: &mut Ui,
         v: &CoreView,
         media: &mut Media,
         preview: Option<PreviewState>,
+        list: Option<&[TrackId]>,
         out: &mut Vec<Command>,
     ) {
         // To stop the preview if its card goes (removed, or Reset).
@@ -100,7 +103,7 @@ impl FlowUi {
             ui.painter().text(
                 canvas.center(),
                 Align2::CENTER_CENTER,
-                "Add a track to start: Add track above, drag tracks here from the library,\n\
+                "Add a track to start: drag tracks here from the library,\n\
                  or right-click a track > Add to Flow.",
                 FontId::proportional(13.0),
                 THEME.muted,
@@ -120,7 +123,7 @@ impl FlowUi {
         self.act(ui, canvas, acts, out);
 
         self.minimap(ui, canvas, preview);
-        self.popups(ui, canvas, v, media);
+        self.popups(ui, canvas, v, media, preview, list, out);
 
         if had_preview
             && let Some(p) = preview
@@ -143,6 +146,7 @@ impl FlowUi {
         acts: &mut Vec<CardAction>,
         out: &mut Vec<Command>,
     ) -> Option<crate::core::collections::NodeId> {
+        grid(ui, self.to_screen.scaling);
         self.edges(ui);
         let mut link_target = None;
         if let (Some((from, port)), Some(at)) = (self.linking, at) {
@@ -155,23 +159,25 @@ impl FlowUi {
                 .map(|n| n.id);
             self.new_link(ui, from, port, at);
         }
-        let ctx = ui.ctx().clone();
         for n in &self.graph.nodes {
             let Some(t) = v.lib.get(n.track) else {
                 continue;
             };
             let rect = self.rect(n);
-            let state = CardState {
+            TrackCard {
+                t,
                 rect,
                 preview: preview.filter(|p| p.id == t.id),
-                link_target: link_target == Some(n.id),
-                selected: self.selected == Some(n.id),
-                // Near enough to reach the corner button.
-                near: at.is_some_and(|p| rect.expand(14.0).contains(p)),
-                thumb: media.thumb(&ctx, t.id),
-                art: media.art(&ctx, t.id),
-            };
-            card(ui, &self.graph, n, t, v, state, acts, out);
+                graph: Some(GraphNode {
+                    graph: &self.graph,
+                    node: n,
+                    link_target: link_target == Some(n.id),
+                    selected: self.selected == Some(n.id),
+                    // Near enough to reach the corner button.
+                    near: at.is_some_and(|p| rect.expand(14.0).contains(p)),
+                }),
+            }
+            .show(ui, v, media, acts, out);
         }
         link_target
     }
@@ -241,6 +247,9 @@ impl FlowUi {
                     self.edit(op);
                 }
                 CardAction::Plus(id) => {
+                    // Its card is selected too: the Suggestions pane follows it (and
+                    // so the grid's "Suggested").
+                    self.selected = Some(id);
                     self.pop = match self.pop {
                         Some(Pop::Suggest(p)) if p == id => None,
                         _ => Some(Pop::Suggest(id)),
@@ -286,6 +295,39 @@ impl FlowUi {
                 }
                 CardAction::Bake(id) => self.bake(self.graph.path_through(id), out),
             }
+        }
+    }
+}
+
+/// The canvas's grid: a faint square every this many canvas points, and a stronger
+/// line every [`GRID_MAJOR`] of them.
+const GRID: f32 = 40.0;
+const GRID_MAJOR: usize = 5;
+
+/// A faint grid under the cards, over what's in view (in canvas points, so it pans
+/// and zooms with them): where the canvas is and how the cards are laid out. Its
+/// lines are a pixel wide at any zoom; the fine ones go when they'd crowd together.
+fn grid(ui: &Ui, zoom: f32) {
+    let view = ui.clip_rect();
+    let p = ui.painter();
+    let width = 1.0 / zoom.max(0.01);
+    for (step, colour) in [
+        (GRID, THEME.line.gamma_multiply(0.35)),
+        (GRID * GRID_MAJOR as f32, THEME.line.gamma_multiply(0.5)),
+    ] {
+        if step * zoom < 12.0 {
+            continue;
+        }
+        let stroke = egui::Stroke::new(width, colour);
+        let mut x = (view.left() / step).floor() * step;
+        while x <= view.right() {
+            p.vline(x, view.y_range(), stroke);
+            x += step;
+        }
+        let mut y = (view.top() / step).floor() * step;
+        while y <= view.bottom() {
+            p.hline(view.x_range(), y, stroke);
+            y += step;
         }
     }
 }

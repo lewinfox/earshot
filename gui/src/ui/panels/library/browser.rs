@@ -10,6 +10,7 @@ use std::collections::HashMap;
 use egui::{Align, RichText, Ui};
 
 use super::drag::Origin;
+use super::rows::{self, Among, Order};
 use super::table::{ColumnId, Filter, TableState, TableView, TrackTable};
 use super::tracks::Media;
 use crate::core::collections::{CollectionCmd, CollectionId, CollectionKind, Rearranged, places};
@@ -222,6 +223,11 @@ impl LibraryUi {
     pub fn set_duplicates(&mut self, groups: Vec<Vec<TrackId>>) {
         self.duplicates = Some(groups);
         self.rev += 1;
+    }
+
+    /// The tracks listed, in order, each once (a playlist can have one twice).
+    pub fn tracks(&self) -> Vec<TrackId> {
+        tracks_of(&self.shown)
     }
 
     /// The rows shown, in order.
@@ -470,16 +476,18 @@ impl LibraryUi {
             .and_then(|id| v.collections.get(id))
             .filter(|c| c.kind == CollectionKind::Playlist)
             .map(|c| (c.id, c.tracks.clone()));
-        self.shown = match &playlist {
-            Some((_, entries)) => v.lib.query_entries(&q, v.collections, entries),
-            None => {
-                let mut found = v.lib.query(&q, v.collections, within.as_deref());
-                if self.scope == Scope::Duplicates {
-                    found = keep_groups_together(&found, self.duplicates.as_deref().unwrap_or(&[]));
-                }
-                found.into_iter().map(Row::from).collect()
-            }
+        let among = match (&playlist, &within) {
+            (Some((_, entries)), _) => Among::Entries(entries),
+            (None, Some(tracks)) => Among::Tracks(tracks),
+            (None, None) => Among::Library,
         };
+        self.shown = rows::rows(v, among, &q.expr, &Order::from(q.sort));
+        if self.scope == Scope::Duplicates {
+            let found: Vec<TrackId> = self.shown.iter().map(|r| r.track).collect();
+            let groups = self.duplicates.as_deref().unwrap_or(&[]);
+            let together = keep_groups_together(&found, groups);
+            self.shown = together.into_iter().map(Row::from).collect();
+        }
         self.follow_selection(playlist);
         self.unanalysed = tracks_of(&self.shown)
             .into_iter()

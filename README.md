@@ -191,10 +191,11 @@ its budget, with slow-callback and xrun counts. The footer is a MIDI monitor.
   none playing, the one loaded last, then the selected track) at its
   actual pitch (pitch shifts the key, since there is no keylock yet). They're ranked by
   key and tempo. Tracks played this session are dimmed and ranked lower.
-- **Flow** (tab beside _Tracks_): build a set as a chain of cards. _Add track_, drag
-  from the list or right-click → _Add to Flow_ places a card; the **+** on a card
-  opens nine suggested next tracks, and picking one adds a
-  joined card. Drag from a **+** to another card to link them. ▶ previews a card in the
+- **Flow** (tab beside _Tracks_): build a set as a chain of cards. Drag from the
+  list or right-click → _Add to Flow_ to place a card; the **+** on a card opens
+  suggested next tracks, nine to a page (its own, or what the _Suggestions_ or
+  _Camelot_ tab lists), and picking one adds a joined card. The library, the
+  suggestions and the Camelot wheel share the pane on the left, a tab each. Drag from a **+** to another card to link them. ▶ previews a card in the
   headphones; double-click or right-click loads it to a deck. Drag the background to
   pan, wheel to zoom; _Full screen_ hides the decks. The Flow is kept between runs.
 - **Energy** is a stand-in for now: loudness of the busy parts plus brightness,

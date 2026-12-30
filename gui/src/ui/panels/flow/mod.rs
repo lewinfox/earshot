@@ -12,7 +12,7 @@
 //! - [`toolbar`]: the title (editable) and the buttons above the canvas.
 //! - [`cards`], [`edges`], [`minimap`]: drawing.
 //! - [`camera`]: where the canvas looks, and when that's saved.
-//! - [`popups`]: the "+" suggestions and the "Add track" search.
+//! - [`popups`], [`grid`]: the "+" suggestions, as pages of cards.
 //!
 //! Every change to the graph goes through [`FlowUi::edit`].
 
@@ -20,6 +20,7 @@ mod camera;
 mod canvas;
 mod cards;
 mod edges;
+mod grid;
 mod minimap;
 mod popups;
 pub mod tab;
@@ -37,7 +38,6 @@ use crate::core::collections::{
     CollectionId, FlowCmd, FlowGraph, FlowNode, GraphOp, NodeId, Spacing,
 };
 use crate::core::command::Command;
-use crate::core::suggest::Scored;
 use crate::core::track::TrackId;
 
 const NODE_W: f32 = 236.0;
@@ -51,8 +51,6 @@ const SPACING: Spacing = Spacing {
     col: NODE_W + GAP_X,
     row: NODE_H + GAP_Y,
 };
-/// Width of the "+" suggestions popup.
-const POP_W: f32 = 600.0;
 const ZOOM: std::ops::RangeInclusive<f32> = 0.25..=1.5;
 
 /// A card's top-left corner, as stored.
@@ -61,10 +59,21 @@ fn pos(n: &FlowNode) -> Pos2 {
 }
 
 enum Pop {
-    /// Nine suggestions after this card.
+    /// Suggestions after this card.
     Suggest(NodeId),
-    /// Search the library for a starting track, below this point.
-    Search(Pos2),
+}
+
+/// Where the "+" grid's tracks come from.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum GridFilter {
+    /// Its own suggestions for the card.
+    #[default]
+    None,
+    /// What the Suggestions pane lists now.
+    Suggested,
+    /// What the Camelot pane's list shows now (the library's, through the wheel's
+    /// filters).
+    Camelot,
 }
 
 /// What the "+" suggestions were worked out for.
@@ -110,11 +119,14 @@ pub struct FlowUi {
     /// Hide the player while planning.
     pub full: bool,
     pop: Option<Pop>,
-    search: String,
-    focus_search: bool,
-    /// Suggestions for the open "+" popup, and what they were computed for.
-    picks: Vec<Scored>,
+    /// Where the "+" grid's tracks come from.
+    grid_filter: GridFilter,
+    /// Suggestions for the open "+" popup, best first, and what they were computed
+    /// for.
+    picks: Vec<TrackId>,
     picks_for: Option<PickStamp>,
+    /// The page of them shown, for the card the popup is open on (`None`: the first).
+    page: Option<(NodeId, usize)>,
     /// A link being dragged: from this card, starting at its out ("+") or in port.
     linking: Option<(NodeId, Port)>,
     /// The card clicked on last; Delete or Backspace removes it.
@@ -133,10 +145,10 @@ impl Default for FlowUi {
             to_screen: TSTransform::IDENTITY,
             full: false,
             pop: None,
-            search: String::new(),
-            focus_search: false,
+            grid_filter: GridFilter::default(),
             picks: vec![],
             picks_for: None,
+            page: None,
             linking: None,
             selected: None,
             moving: None,
@@ -190,10 +202,7 @@ impl FlowUi {
         if gone(self.selected) {
             self.selected = None;
         }
-        if gone(match self.pop {
-            Some(Pop::Suggest(id)) => Some(id),
-            _ => None,
-        }) {
+        if gone(self.pop.as_ref().map(|Pop::Suggest(id)| *id)) {
             self.pop = None;
         }
         self.linking = None;
@@ -216,6 +225,12 @@ impl FlowUi {
     /// something.
     pub fn camera_wait(&self, now: f64) -> Option<Duration> {
         self.camera.wait(now)
+    }
+
+    /// The pane the "+" grid wants its tracks from this frame (`None`: it's closed,
+    /// or uses its own suggestions).
+    pub fn grid_wants(&self) -> Option<GridFilter> {
+        (self.pop.is_some() && self.grid_filter != GridFilter::None).then_some(self.grid_filter)
     }
 
     /// The track on the selected card (for suggestions after "Selected").
@@ -316,6 +331,7 @@ impl FlowUi {
     /// Open the "+" suggestions on the first card (for the screenshot test).
     pub fn open_first_suggestions(&mut self) {
         self.pop = self.graph.nodes.first().map(|n| Pop::Suggest(n.id));
+        self.selected = self.graph.nodes.first().map(|n| n.id);
     }
 
     pub fn fit(&mut self) {
